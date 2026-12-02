@@ -2,9 +2,8 @@
 //! `notify-send` uses, without spawning a subprocess or a winit window.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use zbus::blocking::{Connection, Proxy};
