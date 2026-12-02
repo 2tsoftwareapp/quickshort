@@ -38,8 +38,8 @@ jobs:
       - name: OCR real-engine test (no silent skips)
         run: QS_OCR_TEST_REQUIRED=1 cargo test -p qs-ocr
 
-  # Headless on-device verify for the album chrome: a real X server
-  # (Xvfb, depth-32 ARGB + XShape) hosts the `--chrome` demo and the
+  # Headless on-device verify for the actions card: a real X server
+  # (Xvfb, depth-32 ARGB + XShape) hosts the `--card` demo and the
   # root window is screenshotted — the artifact is the visual proof
   # that the X11 backend renders the fan.
   linux-x11-smoke:
@@ -57,26 +57,23 @@ jobs:
             xvfb x11-apps x11-utils xdotool imagemagick fonts-dejavu-core libxkbcommon-x11-0
       - name: build
         run: cargo build -p qs-app
-      - name: run the album demo under Xvfb
+      - name: run the card demo under Xvfb
         run: |
           xvfb-run -a -s "-screen 0 1024x768x24" bash -c '
-            xdpyinfo | grep -iE "depths|XShape|COMPOSITE" > /tmp/chrome-app.log
-            ./target/debug/quickshort --chrome >> /tmp/chrome-app.log 2>&1 &
+            ./target/debug/quickshort --card > /tmp/card-app.log 2>&1 &
             APP=$!
             sleep 4
-            # hover the edge sliver to re-open the fan, then shoot
-            xdotool mousemove 795 90 mousemove 790 90 sleep 1.5
-            xwininfo -root -tree >> /tmp/chrome-app.log
-            import -window root /tmp/chrome-x11.png
+            xwininfo -root -tree >> /tmp/card-app.log
+            import -window root /tmp/card-x11.png
             kill $APP 2>/dev/null || true
           '
-          cat /tmp/chrome-app.log
+          cat /tmp/card-app.log
       - uses: actions/upload-artifact@v4
         with:
-          name: chrome-x11-smoke
+          name: card-x11-smoke
           path: |
-            /tmp/chrome-x11.png
-            /tmp/chrome-app.log
+            /tmp/card-x11.png
+            /tmp/card-app.log
           if-no-files-found: error
 
   # Same idea on the compositor side: headless Weston hosts the demo,
@@ -109,31 +106,30 @@ jobs:
             WESTON=$!
             sleep 3
             ( cd /tmp && WAYLAND_DISPLAY=wl-test XDG_SESSION_TYPE=wayland \
-              "$GITHUB_WORKSPACE/target/debug/quickshort" --chrome > /tmp/chrome-wl.log 2>&1 ) &
+              "$GITHUB_WORKSPACE/target/debug/quickshort" --card > /tmp/card-wl.log 2>&1 ) &
             APP=$!
-            # shots land at 0/1/2s; capture at ~3s while the fan is open
             sleep 3
-            import -window root /tmp/chrome-wl.png
+            import -window root /tmp/card-wl.png
             kill $APP $WESTON 2>/dev/null || true
           '
-          identify /tmp/chrome-wl.png || true
-          cat /tmp/chrome-wl.log
+          identify /tmp/card-wl.png || true
+          cat /tmp/card-wl.log
           echo "--- weston ---"
           cat /tmp/weston.log
           echo "--- env ---"
           cat /tmp/env.log 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
-          name: chrome-wayland-smoke
+          name: card-wayland-smoke
           path: |
-            /tmp/chrome-wl.png
-            /tmp/chrome-wl.log
+            /tmp/card-wl.png
+            /tmp/card-wl.log
             /tmp/weston.log
             /tmp/env.log
           if-no-files-found: warn
       - name: dump logs on failure
         if: failure()
-        run: cat /tmp/chrome-wl.log /tmp/weston.log 2>/dev/null | tail -60
+        run: cat /tmp/card-wl.log /tmp/weston.log 2>/dev/null | tail -60
 
   windows:
     if: github.event_name == 'workflow_dispatch'
