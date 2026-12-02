@@ -25,6 +25,22 @@ pub const ID_EVIDENCE_START: &str = "evidence_start";
 pub const ID_EVIDENCE_NEXT: &str = "evidence_next";
 pub const ID_EVIDENCE_END: &str = "evidence_end";
 
+/// Render a `global-hotkey` chord for people, not parsers:
+/// "CmdOrCtrl+Shift+S" -> "Ctrl+Shift+S" (or "⌘⇧S" on macOS).
+pub fn display_hotkey(chord: &str) -> String {
+    if cfg!(target_os = "macos") {
+        chord
+            .replace("CmdOrCtrl", "\u{2318}")
+            .replace("Shift", "\u{21e7}")
+            .replace("Alt", "\u{2325}")
+            .replace('+', "")
+    } else {
+        chord
+            .replace("CmdOrCtrl", "Ctrl")
+            .replace("Super", "Win")
+    }
+}
+
 /// Rebuild the tray menu. `recents` = newest-first saved PNGs;
 /// `pending_update` = version waiting to be installed (changes the
 /// "Check for Updates…" item into a one-click updater); `evidence` = label
@@ -38,13 +54,13 @@ pub fn build_menu(
     let menu = Menu::new();
     let capture = MenuItem::with_id(
         ID_CAPTURE,
-        format!("Capture Region    {}", cfg.hotkey),
+        format!("Capture Region    {}", display_hotkey(&cfg.hotkey)),
         true,
         None,
     );
     let capture_full = MenuItem::with_id(
         ID_CAPTURE_FULL,
-        format!("Capture Full Screen    {}", cfg.hotkey_full),
+        format!("Capture Full Screen    {}", display_hotkey(&cfg.hotkey_full)),
         true,
         None,
     );

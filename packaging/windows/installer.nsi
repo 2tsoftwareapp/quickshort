@@ -72,6 +72,12 @@ Section "Install"
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" \
     "NoRepair" 1
 
+  ; .qsdoc documents open in the editor on double-click
+  WriteRegStr HKCR ".qsdoc" "" "Quickshort.Document"
+  WriteRegStr HKCR "Quickshort.Document" "" "Quickshort Document"
+  WriteRegStr HKCR "Quickshort.Document\DefaultIcon" "" "$INSTDIR\qs-editor.exe,0"
+  WriteRegStr HKCR "Quickshort.Document\shell\open\command" "" '"$INSTDIR\qs-editor.exe" "%1"'
+
 SectionEnd
 
 Section "Uninstall"
@@ -84,6 +90,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk"
   Delete "$SMPROGRAMS\${APPNAME}\Uninstall ${APPNAME}.lnk"
   RMDir "$SMPROGRAMS\${APPNAME}"
+  DeleteRegKey HKCR ".qsdoc"
+  DeleteRegKey HKCR "Quickshort.Document"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
   DeleteRegKey HKCU "Software\${APPNAME}"
 SectionEnd

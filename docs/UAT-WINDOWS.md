@@ -7,7 +7,7 @@ có danh sách blocker cụ thể. Thời lượng dự kiến ~30 phút.
 ## 0. Chuẩn bị
 
 - [ ] Xác định phiên bản đang cài (nếu có): Settings → Apps → Quickshort, hoặc
-  `%LOCALAPPDATA%\Programs\Quickshort\version` — ghi lại version cũ.
+  `C:\Program Files\Quickshort` (installer ghi vào Program Files) — ghi lại version cũ.
 - [ ] Tải installer mới nhất:
 
 ```powershell
@@ -57,7 +57,7 @@ Invoke-WebRequest -Uri "https://github.com/2tsoftwareapp/quickshort/releases/dow
 ## 5. OCR (Windows.Media.Ocr)
 
 1. Capture một vùng có chữ (theo bước 3).
-2. Trên toolbar overlay bấm **OCR** (hoặc `T`).
+2. Trên toolbar overlay bấm **OCR** (hoặc `Ctrl+T`).
 3. **Expected**: toast báo đã copy text; paste vào Notepad ra đúng chữ trong ảnh.
 4. **Đây là validation quan trọng** — OCR Windows trước giờ mới compile-verify,
    chưa chạy thật. Ghi lại cả trường hợp engine báo thiếu language pack nếu có.
