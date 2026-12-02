@@ -148,7 +148,7 @@ rm "$HOME/Library/Application Support/quickshort/config.toml"
 
 ## 6. Giới hạn đã biết (đừng báo là bug)
 
-- **OCR Linux/Windows** mới được compile-verify, chưa chạy thật: máy này không có `tesseract`, không có Windows.
+- **OCR Windows** mới được compile-verify, chưa chạy thật trên máy Windows. OCR Linux đã chạy thật trong CI: `tesseract-ocr` + `tesseract-ocr-eng` được cài trong verify workflow và `QS_OCR_TEST_REQUIRED=1 cargo test -p qs-ocr` biến mọi silent skip thành failure.
 - **Hover đề xuất khung Smart Move** chưa có UAT tự động ở mức con trỏ (harness headless không dựng được cửa sổ app); phần vẽ đã nằm trong UAT viewport.
 - **Find** không sửa chữ, không đọc clipboard — chỉ điều hướng trong ảnh đang mở.
 - **Copy text theo vùng** lấy dòng có *tâm* nằm trong khung; dòng nằm nửa trong nửa ngoài sẽ bị bỏ.

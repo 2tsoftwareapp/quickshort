@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-20
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: Remaining non-Critical gaps from `specs/001-snagit-ui-parity/audit.md` after feature 002:
 Fill/Flood, Smart Move, Colorize/Color Replacement, and Quick Style favourites/search.

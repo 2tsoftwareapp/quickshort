@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-25
 
-**Status**: Draft — implementation approved by maintainer
+**Status**: Implemented — release assets are Developer ID signed and notarized
 
 **Input**: User description: "I have an Apple Developer account; use it if needed. Proceed, using browser automation if needed."
 

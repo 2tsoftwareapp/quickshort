@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-snagit-ui-parity`  
 **Created**: 2026-11-19  
-**Status**: Draft  
+**Status**: Implemented  
 **Input**: Audit & plan to upgrade Quickshort UI to a polished studio-grade experience and achieve Snagit feature parity.
 
 ## User Scenarios & Testing *(mandatory)*

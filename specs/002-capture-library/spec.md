@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-20
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: User description: "Pull latest code and load specs-kit to init and continue project — next gap from `specs/001-snagit-ui-parity/audit.md` (Library: search by date, app, tag, file type — the one remaining Critical item)."
 

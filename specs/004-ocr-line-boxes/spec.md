@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-20
 
-**Status**: Draft — Phases 1–4 implemented; geometry on macOS (run), Linux and Windows (compile-verified)
+**Status**: Implemented — geometry verified at runtime on macOS and Linux (tesseract in CI); Windows compile-verified, on-device validation pending
 
 **Input**: The gap declared out of scope in `specs/003-annotation-parity/plan.md`: `qs-ocr` exposes
 `extract_text` only, so Smart Move needs a user-dragged box and there is no way to copy the text
