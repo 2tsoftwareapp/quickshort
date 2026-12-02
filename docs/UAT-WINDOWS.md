@@ -1,121 +1,120 @@
-# Windows UAT Script — smoke test cho v1.0.0
+# Windows UAT Script — smoke test for v1.0.0
 
-Checklist thực thi tuyến tính trên máy Windows thật (10/11). Mỗi bước có **hành động**,
-**expected** và **evidence** cần lưu lại. Mục tiêu: đủ bằng chứng để tag `v1.0.0` hoặc
-có danh sách blocker cụ thể. Thời lượng dự kiến ~30 phút.
+A linear checklist to execute on a real Windows machine (10/11). Each step has an
+**action**, an **expected** result, and the **evidence** to capture. Goal: enough
+evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 minutes.
 
-## 0. Chuẩn bị
+## 0. Preparation
 
-- [ ] Xác định phiên bản đang cài (nếu có): Settings → Apps → Quickshort, hoặc
-  `C:\Program Files\Quickshort` (installer ghi vào Program Files) — ghi lại version cũ.
-- [ ] Tải installer mới nhất:
+- [ ] Identify the installed version (if any): Settings → Apps → Quickshort, or
+  `C:\Program Files\Quickshort` (the installer writes to Program Files) — record the old version.
+- [ ] Download the latest installer:
 
 ```powershell
 Invoke-WebRequest -Uri "https://github.com/2tsoftwareapp/quickshort/releases/download/v0.4.3/Quickshort-Windows-Setup.exe" -OutFile "$env:USERPROFILE\Downloads\Quickshort-Windows-Setup.exe"
 ```
 
-- [ ] Ghi nhận hệ thống: Windows 10 hay 11, build (`winver`), scale factor của màn hình
-  chính (100%/125%/150%/200%), single hay multi-monitor.
+- [ ] Record system facts: Windows 10 or 11, build (`winver`), primary monitor
+  scale factor (100%/125%/150%/200%), single or multi-monitor.
 
 ## 1. Install + SmartScreen
 
-1. Chạy `Quickshort-Windows-Setup.exe` từ Explorer (double-click).
-2. **Expected**: SmartScreen xuất hiện "Windows protected your PC" (vì installer chưa signed).
-3. Bấm **More info → Run anyway**.
-4. **Expected**: installer NSIS chạy xong không lỗi; app tự khởi động sau install.
-5. **Evidence**: screenshot màn hình SmartScreen + màn hình installer hoàn tất.
+1. Run `Quickshort-Windows-Setup.exe` from Explorer (double-click).
+2. **Expected**: SmartScreen shows "Windows protected your PC" (installer is unsigned).
+3. Click **More info → Run anyway**.
+4. **Expected**: the NSIS installer completes without errors; the app launches after install.
+5. **Evidence**: screenshots of the SmartScreen prompt and the finished installer.
 
 ## 2. First launch + tray
 
-1. **Expected**: icon Quickshort xuất hiện trong system tray (có thể trong overflow "^").
-2. **Không được có** hộp thoại lỗi nào sau khởi động — đặc biệt chú ý hiện tượng
-  "input trap" (v0.4.2 đã fix: máy như không nhận chuột/phím sau install).
-3. Click icon tray → menu hiện: Capture, Fullscreen, Recent Captures, Settings,
-  Check for Updates, Quit.
-4. **Evidence**: screenshot tray menu mở.
+1. **Expected**: the Quickshort icon appears in the system tray (possibly in the "^" overflow).
+2. **No error dialogs** may appear after startup — watch especially for the
+   "input trap" regression (fixed in v0.4.2: the machine acted as if mouse/keyboard were dead after install).
+3. Click the tray icon → menu shows: Capture, Fullscreen, Recent Captures, Settings,
+   Check for Updates, Quit.
+4. **Evidence**: screenshot of the open tray menu.
 
 ## 3. Region capture end-to-end
 
-1. Mở sẵn một cửa sổ có text (trình duyệt/Notepad).
-2. Bấm **PrintScreen** (hoặc Ctrl+Shift+S nếu PrintScreen bị app khác chiếm).
-3. **Expected**: overlay chọn vùng hiện, màn hình tối đi ngoài vùng chọn.
-4. Kéo chọn một vùng có chữ → toolbar annotation hiện.
-5. Vẽ thử: 1 arrow, 1 rect, 1 step number, thử blur một vùng nhỏ, undo 1 lần.
-6. Bấm **Enter** (Done).
+1. Open a window with text (browser/Notepad).
+2. Press **PrintScreen** (or Ctrl+Shift+S if PrintScreen is owned by another app).
+3. **Expected**: the region-selection overlay appears, the screen dims outside the selection.
+4. Drag over a region containing text → the annotation toolbar appears.
+5. Draw: 1 arrow, 1 rect, 1 step number; blur a small area; undo once.
+6. Press **Enter** (Done).
 7. **Expected**:
-   - File PNG xuất hiện trong `%USERPROFILE%\Pictures\quickshort\`
-   - Quick-access card hiện với thumbnail (Copy/Open/Share)
-   - Ảnh đã copy vào clipboard — paste thử vào Notepad/Word được
-8. **Evidence**: file PNG trên disk + screenshot card.
+   - A PNG file appears in `%USERPROFILE%\Pictures\quickshort\`
+   - The quick-access card appears with a thumbnail (Copy/Open/Share)
+   - The image is on the clipboard — pasting into Notepad/Word works
+8. **Evidence**: the PNG on disk + a screenshot of the card.
 
 ## 4. Fullscreen capture
 
-1. Bấm **Ctrl+Shift+F**.
-2. **Expected**: ảnh full màn hình lưu thẳng vào thư mục captures, không qua overlay.
-3. Mở ảnh kiểm tra: đúng độ phân giải vật lý, không mờ do scale.
+1. Press **Ctrl+Shift+F**.
+2. **Expected**: a full-screen image is saved straight to the captures folder, no overlay.
+3. Open the image: correct physical resolution, no scaling blur.
 
 ## 5. OCR (Windows.Media.Ocr)
 
-1. Capture một vùng có chữ (theo bước 3).
-2. Trên toolbar overlay bấm **OCR** (hoặc `Ctrl+T`).
-3. **Expected**: toast báo đã copy text; paste vào Notepad ra đúng chữ trong ảnh.
-4. **Đây là validation quan trọng** — OCR Windows trước giờ mới compile-verify,
-   chưa chạy thật. Ghi lại cả trường hợp engine báo thiếu language pack nếu có.
-5. **Evidence**: đoạn text paste được + screenshot toast.
+1. Capture a region containing text (as in step 3).
+2. On the overlay toolbar click **OCR** (or `Ctrl+T`).
+3. **Expected**: a toast confirms the text was copied; pasting into Notepad yields the text in the image.
+4. **This is critical validation** — Windows OCR was compile-verified only until now.
+   Also record any "language pack missing" engine error.
+5. **Evidence**: the pasted text + a screenshot of the toast.
 
 ## 6. Album chrome + Share Link
 
-1. Chụp 2–3 capture để có nhiều ảnh.
-2. Mở album/chrome fan (theo cách của app — tray hoặc cạnh màn hình).
-3. **Expected**: thumbnails của các capture vừa rồi xếp fan đúng, không lỗi render.
-4. Click phải một thumbnail → **Share Link**.
-5. **Expected**: link `share.2tsoftware.app` copy vào clipboard; mở trình duyệt xem được ảnh.
-6. Share lần nữa → **Revoke**; mở lại link → **expected**: không còn xem được.
-7. **Evidence**: link share + screenshot ảnh xem được trong browser + sau revoke.
+1. Take 2–3 captures so several images exist.
+2. Open the album/chrome fan (however the app exposes it — tray or screen edge).
+3. **Expected**: thumbnails of the recent captures fan out correctly, no render glitches.
+4. Right-click a thumbnail → **Share Link**.
+5. **Expected**: a `share.2tsoftware.app` link is copied to the clipboard; opening it in a browser shows the image.
+6. Share again → **Revoke**; reopen the link → **expected**: no longer viewable.
+7. **Evidence**: the share link + browser screenshots of the image before and after revoke.
 
 ## 7. Editor `.qsdoc`
 
-1. Capture vùng → bấm **E** mở editor.
-2. **Expected**: editor mở với annotation vẫn là layer editable.
-3. Save As → đặt tên `.qsdoc` — kiểm tra **file dialog** (nay đi qua rfd 0.17):
-   mở được, chọn thư mục được, save được.
-4. Mở lại file `.qsdoc` đó bằng double-click trong Explorer.
-5. **Test duplicate-open (fix v0.4.2)**: mở cùng một file `.qsdoc` hai lần nhanh —
-   **expected**: chỉ một cửa sổ editor cho file đó, không spawn trùng.
-6. **Evidence**: screenshot editor với layers panel.
+1. Capture a region → press **E** to open the editor.
+2. **Expected**: the editor opens with annotations still editable as layers.
+3. Save As → name it `.qsdoc` — exercise the **file dialog** (now via rfd 0.17):
+   it opens, folders are navigable, saving works.
+4. Reopen that `.qsdoc` by double-clicking it in Explorer.
+5. **Duplicate-open test (v0.4.2 fix)**: open the same `.qsdoc` twice in quick succession —
+   **expected**: only one editor window for that file, no duplicate spawn.
+6. **Evidence**: screenshot of the editor with the layers panel.
 
-## 8. Recording (nếu có ffmpeg)
+## 8. Recording (if ffmpeg is present)
 
-1. Kiểm tra `ffmpeg -version` trong PowerShell.
-2. Nếu có: chọn vùng → Record → quay ~5s → stop.
-3. **Expected**: file `.mp4` trong thư mục captures, mở được, không rác frame.
-4. Nếu không có ffmpeg: bấm Record — **expected**: báo lỗi rõ ràng, không crash.
+1. Check `ffmpeg -version` in PowerShell.
+2. If present: select a region → Record → capture ~5s → stop.
+3. **Expected**: an `.mp4` in the captures folder, playable, no corrupt frames.
+4. If ffmpeg is missing: press Record — **expected**: a clear error message, no crash.
 
 ## 9. Check for Updates
 
 1. Tray → **Check for Updates**.
-2. **Expected**: báo "đang ở bản mới nhất" (vì đang chạy bản mới nhất) hoặc dialog
-   update hợp lệ — quan trọng nhất là không crash, không treo.
+2. **Expected**: reports "you are on the latest version" (since we run the latest) or a
+   valid update dialog — what matters is no crash, no hang.
 
-## 10. Khởi động lại máy (nếu làm được)
+## 10. Reboot (if possible)
 
-1. Bật "Launch at login" trong Settings → khởi động lại Windows.
-2. **Expected**: sau login, app tự chạy, tray có mặt, **không input trap**
-  (regression test cho fix v0.4.2), hotkey dùng được ngay.
+1. Enable "Launch at login" in Settings → reboot Windows.
+2. **Expected**: after login the app starts, the tray icon is present, **no input trap**
+   (regression test for the v0.4.2 fix), hotkeys work immediately.
 
-## Evidence cần thu thập khi có lỗi
+## Evidence to collect when something fails
 
-- File log: nội dung console khi chạy `quickshort.exe` từ PowerShell với
-  `$env:RUST_LOG="debug"` nếu tái hiện được.
-- Ảnh chụp màn hình lỗi + bước tái hiện.
-- `%USERPROFILE%\Pictures\quickshort\` — trạng thái file sau lỗi.
-- Windows build, scale factor, GPU (nếu lỗi render).
+- Console output of `quickshort.exe` run from PowerShell with `$env:RUST_LOG="debug"` when reproducible.
+- A screenshot of the failure + reproduction steps.
+- `%USERPROFILE%\Pictures\quickshort\` — file state after the failure.
+- Windows build, scale factor, GPU (for render failures).
 
-## Ma trận tuỳ chọn (nếu có thời gian)
+## Optional matrix (time permitting)
 
-| Case | Cần test |
+| Case | What to verify |
 |---|---|
-| Scale 100% vs 150% | capture đúng vùng chọn, không lệch pixel |
-| Multi-monitor | kéo vùng chọn xuyên hai màn hình |
-| Ứng dụng fullscreen (video/game) | capture vẫn hoạt động |
-| Lock screen sau idle | app không crash khi máy lock/unlock |
+| Scale 100% vs 150% | capture matches the selected region, no pixel offset |
+| Multi-monitor | drag a selection across two monitors |
+| Fullscreen apps (video/game) | capture still works |
+| Lock screen after idle | app survives lock/unlock without crashing |
