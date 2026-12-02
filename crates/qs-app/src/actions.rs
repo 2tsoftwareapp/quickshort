@@ -40,7 +40,6 @@ pub enum Outcome {
 pub struct Dispatch {
     pub outcome: Outcome,
     pub img: RgbaImage,
-    pub sel: qs_core::Rect,
 }
 
 /// Per-call inputs for [`dispatch`] — named because there are ten of them.
@@ -166,7 +165,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             _ => {}
         }
     }
-    Ok(Dispatch { outcome, img, sel })
+    Ok(Dispatch { outcome, img })
 }
 
 /// Record a capture in the library index.
@@ -186,7 +185,7 @@ pub fn record_saved(dir: &Path, path: &Path, provenance: qs_library::Provenance)
 pub fn provenance_now(mode: qs_library::CaptureMode) -> qs_library::Provenance {
     qs_library::Provenance {
         mode,
-        source_app: crate::chrome::frontmost_app_name(),
+        source_app: crate::frontmost::frontmost_app_name(),
     }
 }
 

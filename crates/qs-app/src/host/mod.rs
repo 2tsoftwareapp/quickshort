@@ -14,7 +14,6 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::actions::{self, Dispatch, Outcome, SaveTarget};
-use crate::chrome::{self, Chrome, ChromeCmd, ChromeEv, Land, ShotKind};
 use crate::config::{AfterCapture, Config};
 use crate::pin::Pin;
 use crate::quick_access::{QaAction, QuickAccess};
@@ -40,16 +39,9 @@ pub(crate) enum HostEvent {
     Done(Result<Dispatch, String>),
     /// A share upload kicked off from the quick-access card finished.
     QuickShare(Result<crate::share::SharedLink, String>),
-    /// A share upload kicked off from an album thumb finished — carries
-    /// the shot coords so the ↗ chip can light up on the right thumb.
-    ShareDone(Result<crate::share::SharedLink, String>, WindowId, usize),
     /// A revoke finished — Ok carries the share URL so the ledger +
     /// the shot's ↗ chip can both drop it.
-    RevokeDone(
-        Result<(), String>,
-        crate::share::ShareEntry,
-        Option<(WindowId, usize)>,
-    ),
+    RevokeDone(Result<(), String>, crate::share::ShareEntry),
     /// Scroll-capture worker finished — the stitched tall image or error,
     /// plus the selection for the fly-in origin.
     ScrollDone(Result<image::RgbaImage, String>, qs_core::Rect),
@@ -66,8 +58,6 @@ pub(crate) enum HostEvent {
     },
     /// Update install finished — relaunch on success.
     UpdateInstall(Result<PathBuf, String>),
-    /// Input raised by a chrome-layer view (stack hover/clicks/keys).
-    Chrome(WindowId, ChromeEv),
 }
 
 /// Run the resident tray app. Blocks until Quit.
@@ -136,11 +126,8 @@ struct Host {
     settings: Option<Settings>,
     next_appearance_poll: Instant,
     toast: Option<Toast>,
-    /// Post-capture thumbnail card — fallback where the chrome layer
-    /// isn't implemented yet (Windows/Linux until their backends land).
+    /// Post-capture thumbnail card with the quick actions.
     card: Option<QuickAccess>,
-    /// Album stack surfaces — one transparent window per monitor.
-    chrome: Chrome,
     /// Floating always-on-top reference images.
     pins: Vec<Pin>,
     /// Recording stop card + the flag its worker watches. The window is
@@ -162,24 +149,6 @@ struct Host {
 
 impl Host {
     fn new(cfg: Config, proxy: EventLoopProxy<HostEvent>) -> Self {
-        let px = proxy.clone();
-        #[cfg(target_os = "linux")]
-        {
-            let px_gtk = px.clone();
-            crate::chrome::gtk_album::set_chrome_push(std::sync::Arc::new(move |wid, ev| {
-                let _ = px_gtk.send_event(HostEvent::Chrome(wid, ev));
-            }));
-        }
-        let chrome = Chrome::new(
-            cfg.accent_rgb(),
-            &cfg.popup_pos,
-            Box::new(move |wid| {
-                let px = px.clone();
-                std::rc::Rc::new(move |ev| {
-                    let _ = px.send_event(HostEvent::Chrome(wid, ev));
-                })
-            }),
-        );
         Self {
             cfg,
             proxy,
@@ -197,7 +166,6 @@ impl Host {
             next_appearance_poll: Instant::now(),
             toast: None,
             card: None,
-            chrome,
             pins: Vec::new(),
             rec: None,
             pending_update: None,
@@ -270,7 +238,6 @@ impl Host {
     /// called after the settings window mutates `cfg`.
     fn apply_cfg(&mut self, el: &ActiveEventLoop, before: &Config) {
         self.cfg.save_changes(before);
-        self.chrome.set_popup_pos(&self.cfg.popup_pos);
         let (region, full) = (self.cfg.hotkey.clone(), self.cfg.hotkey_full.clone());
         self.rebind_slot(el, &region, false);
         self.rebind_slot(el, &full, true);
@@ -287,35 +254,6 @@ impl Host {
             g.suspend(self.hotkey_suspended);
         }
         self.rebuild_menu();
-    }
-
-
-
-
-
-
-
-    fn on_chrome_ev(&mut self, el: &ActiveEventLoop, id: WindowId, ev: ChromeEv) {
-
-        let Some((wid, cmd)) = self.chrome.event(id, ev) else {
-            return;
-        };
-        match cmd {
-            ChromeCmd::MenuAction { idx, id } => self.on_chrome_menu(el, wid, idx, id),
-            ChromeCmd::Remove(i) => {
-                self.chrome.remove(wid, i);
-                self.chrome.sweep();
-            }
-            ChromeCmd::ClearAll => {
-                self.chrome.clear_all(wid);
-                self.chrome.sweep();
-            }
-            ChromeCmd::Redraw => {} // handled inside Chrome::event
-            // consumed inside the backend — beginDraggingSession
-            // already ran; this arm only satisfies exhaustiveness
-            ChromeCmd::DragBegin { .. } => {}
-        }
-            
     }
 }
 
@@ -469,16 +407,11 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::ScrollDone(res, sel) => self.on_scroll_done(el, res, sel),
             HostEvent::RecDone(res, sel) => self.on_rec_done(el, res, sel),
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
-            HostEvent::ShareDone(res, wid, idx) => self.on_share_done(el, res, wid, idx),
-            HostEvent::RevokeDone(res, e, shot) => self.on_revoke_done(el, res, e, shot),
-            HostEvent::Chrome(id, ev) => self.on_chrome_ev(el, id, ev),
+            HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
         }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.chrome.window_event(id, &event) {
-            return;
-        }
         if let Some(i) = self.pins.iter().position(|p| p.win_id() == id) {
             if self.pins[i].window_event(event) {
                 self.pins.remove(i);
@@ -680,25 +613,12 @@ impl ApplicationHandler<HostEvent> for Host {
             let w = r.pump();
             wake = Some(wake.map_or(w, |x| x.min(w)));
         }
-        // Album chrome shares winit's Wayland display — pumping it during
-        // region selection steals compositor time and makes the drag janky.
-        if self.overlay.is_none() {
-            if let Some(w) = self.chrome.pump() {
-                wake = Some(wake.map_or(w, |x| x.min(w)));
-            }
-        }
         el.set_control_flow(match wake {
             Some(w) => ControlFlow::WaitUntil(w),
             None => ControlFlow::Wait,
         });
     }
 
-    fn exiting(&mut self, _el: &ActiveEventLoop) {
-        // Wl::drop sends wl_buffer/wl_region destroys over winit's
-        // wl_display — valid only while the loop is still connected,
-        // so the windows must die here, not in Demo/Host teardown.
-        self.chrome.wins.clear();
-    }
 }
 
 /// File name for toasts and notifications.

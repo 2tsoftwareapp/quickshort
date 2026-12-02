@@ -86,126 +86,8 @@ impl Host {
         }
     }
 
-    /// Run a context-menu action the in-chrome menu emitted.
-    pub(super) fn on_chrome_menu(&mut self, el: &ActiveEventLoop, wid: WindowId, idx: usize, id: &str) {
-        match id {
-            chrome::MENU_REVEAL => {
-                if let Some(p) = self.chrome.shot(wid, idx).and_then(|s| s.path.clone()) {
-                    actions::open_path(&p);
-                }
-            }
-            chrome::MENU_COPY => {
-                if let Some(img) = self.chrome.shot(wid, idx).map(|s| s.img.clone()) {
-                    actions::copy_image(&img, false);
-                }
-            }
-            chrome::MENU_SAVE => {
-                let shot = self.chrome.shot(wid, idx);
-                let mode = shot.map(|s| s.capture_mode()).unwrap_or_default();
-                let img = shot.map(|s| s.img.clone());
-                if let Some(img) = img {
-                    let dir = self.cfg.save_dir();
-                    match actions::save_to_dir(&img, &dir) {
-                        Ok(p) => {
-                            actions::record_saved(
-                                &dir,
-                                &p,
-                                qs_library::Provenance {
-                                    mode,
-                                    source_app: chrome::frontmost_app_name(),
-                                },
-                            );
-                            if let Some(s) = self.chrome.shot_mut(wid, idx) {
-                                s.path = Some(p);
-                            }
-                            self.rebuild_menu();
-                            self.toast_done(el, "Screenshot saved".to_string(), true);
-                        }
-                        Err(e) => self.toast_done(el, format!("Save failed: {e}"), false),
-                    }
-                }
-            }
-            chrome::MENU_PIN => {
-                if let Some(img) = self.chrome.shot(wid, idx).map(|s| s.img.clone()) {
-                    match Pin::open(el, &img) {
-                        Ok(p) => self.pins.push(p),
-                        Err(e) => log::warn!("pin: {e:#}"),
-                    }
-                }
-            }
-            chrome::MENU_BEAUTIFY => {
-                // a beautified copy lands as its own shot — the original
-                // stays untouched, like the card's flow
-                if let Some(img) = self.chrome.shot(wid, idx).map(|s| s.img.clone()) {
-                    let pretty = qs_core::beautify(&img);
-                    let _ = self.chrome.land(
-                        el,
-                        Land {
-                            img: pretty,
-                            kind: chrome::ShotKind::Saved,
-                            path: None,
-                            sel: None,
-                            instant: false,
-                            dur_s: None,
-                            shared: None,
-                        },
-                    );
-                }
-            }
-            chrome::MENU_SHARE => {
-                if let Some(img) = self.chrome.shot(wid, idx).map(|s| (*s.img).clone()) {
-                    let sm = self
-                        .share
-                        .get_or_insert_with(crate::share::ShareManager::new)
-                        .clone();
-                    let px = self.proxy.clone();
-                    std::thread::spawn(move || {
-                        let res = sm.share(&img).map_err(|e| e.to_string());
-                        let _ = px.send_event(HostEvent::ShareDone(res, wid, idx));
-                    });
-                }
-            }
-            chrome::MENU_REVOKE => {
-                if let Some(e) = self.chrome.shot(wid, idx).and_then(|s| s.shared.clone()) {
-                    self.revoke(el, e, Some((wid, idx)));
-                }
-            }
-            chrome::MENU_OPEN => {
-                // Open the shot in Quickshort Editor (or OS default image editor).
-                // Unsaved shots go to a cache-dir PNG first so the editor gets a path.
-                let shot_path = self.chrome.shot(wid, idx).and_then(|s| s.path.clone());
-                let mut p = shot_path;
-                if p.is_none() {
-                    if let Some(img) = self.chrome.shot(wid, idx).map(|s| s.img.clone()) {
-                        let dir = dirs::cache_dir()
-                            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-                            .join("quickshort");
-                        match actions::save_to_dir(&img, &dir) {
-                            Ok(saved) => p = Some(saved),
-                            Err(e) => log::warn!("open: save failed: {e:#}"),
-                        }
-                    }
-                }
-                if let Some(p) = p {
-                    actions::open_editor(&p);
-                }
-            }
-            chrome::MENU_DEL => {
-                self.chrome.remove(wid, idx);
-                self.chrome.sweep();
-            }
-            chrome::MENU_CLEAR => {
-                self.chrome.clear_all(wid);
-                self.chrome.sweep();
-            }
-            _ => {}
-        }
-    }
-
     /// Open the post-capture thumbnail card; falls back to the plain toast
     /// when the window can't be created.
-    #[cfg(not(target_os = "linux"))]
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn open_card(
         &mut self,
         el: &ActiveEventLoop,
@@ -255,7 +137,7 @@ impl Host {
                                 &p,
                                 qs_library::Provenance {
                                     mode: qs_library::CaptureMode::Unknown,
-                                    source_app: chrome::frontmost_app_name(),
+                                    source_app: crate::frontmost::frontmost_app_name(),
                                 },
                             );
                             c.set_saved(p);
@@ -302,7 +184,7 @@ impl Host {
                 }
                 QaAction::Revoke => {
                     if let Some(e) = self.card_share.take() {
-                        self.revoke(el, e, None);
+                        self.revoke(el, e);
                     }
                 }
                 QaAction::Close => unreachable!(),
