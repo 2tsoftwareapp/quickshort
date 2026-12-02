@@ -148,6 +148,7 @@ rm "$HOME/Library/Application Support/quickshort/config.toml"
 
 ## 6. Giới hạn đã biết (đừng báo là bug)
 
+- **File dialog Linux** (Save As / Open / Export trong editor, chọn thư mục trong Settings) giờ đi qua xdg-desktop-portal thống nhất cho cả app lẫn editor — cần smoke-test thủ công một lần trên Linux thật (GNOME/KDE), đặc biệt trên compositor nhỏ như sway/Hyprland nơi portal có thể chưa cấu hình.
 - **OCR Windows** mới được compile-verify, chưa chạy thật trên máy Windows. OCR Linux đã chạy thật trong CI: `tesseract-ocr` + `tesseract-ocr-eng` được cài trong verify workflow và `QS_OCR_TEST_REQUIRED=1 cargo test -p qs-ocr` biến mọi silent skip thành failure.
 - **Hover đề xuất khung Smart Move** chưa có UAT tự động ở mức con trỏ (harness headless không dựng được cửa sổ app); phần vẽ đã nằm trong UAT viewport.
 - **Find** không sửa chữ, không đọc clipboard — chỉ điều hướng trong ảnh đang mở.
