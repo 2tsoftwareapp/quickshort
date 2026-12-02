@@ -30,6 +30,11 @@ fn run_tesseract(png: &[u8], extra: &[&str], configs: &[&str]) -> Result<String>
     args.extend_from_slice(configs);
     let mut child = Command::new("timeout")
         .args(&args)
+        // Tesseract spins up OpenMP worker threads per process; a few
+        // concurrent recognitions on a small machine oversubscribe the CPUs
+        // and the spin-waiting inflates the cost by an order of magnitude
+        // (measured: 4 parallel runs take 18s vs 0.3s single-threaded each).
+        .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
