@@ -40,9 +40,10 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, UpdateLayeredWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    UpdateLayeredWindow, GWL_EXSTYLE, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -153,16 +154,6 @@ pub struct ChromeWin {
 }
 
 impl ChromeWin {
-
-
-
-
-
-
-
-
-
-
     /// Send a ChromeEv through the host's proxy sink (set by `land`).
     fn emit(&self, ev: ChromeEv) {
         if let Some(s) = &*self.sink.borrow() {
@@ -250,16 +241,6 @@ impl ChromeWin {
         }
     }
 
-
-
-
-
-
-
-
-
-
-
     /// Context menus on Windows go through muda's window handle, not a
     /// native view — nothing to hand out (host cfg-gates use to macOS).
     pub fn view_ptr(&self) -> *const c_void {
@@ -304,28 +285,8 @@ impl PlatformChrome for ChromeWin {
             anyhow::bail!("not a Win32 window");
         };
         let hwnd = HWND(h.hwnd.get() as *mut c_void);
-
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                ex | WS_EX_LAYERED.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
-            );
-            // pin the window rect exactly to the monitor — layered
-            // hit-testing is per-pixel alpha inside this rect, so slack
-            // here would eat clicks meant for the windows beneath
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                mp.x,
-                mp.y,
-                ms.width as i32,
-                ms.height as i32,
-                SWP_NOACTIVATE,
-            )
-            .context("chrome window placement")?;
-        }
+        let rect = (mp.x, mp.y, ms.width as i32, ms.height as i32);
+        make_layered(hwnd, rect)?;
 
         let mut w = Self {
             win,
@@ -352,7 +313,22 @@ impl PlatformChrome for ChromeWin {
         // push a frame before the window shows — a layered window that
         // has never seen UpdateLayeredWindow can flash opaque black
         w.present();
-        w.win.set_visible(true);
+        // Show through Win32, NOT `win.set_visible(true)`: winit rebuilds
+        // GWL_EXSTYLE from its own flags on every flag change (visibility
+        // included), which strips LAYERED and TOOLWINDOW. What's left is a
+        // plain topmost monitor-sized window that DWM draws fully
+        // transparent yet hit-tests everywhere — every click and key on
+        // the desktop lands in it (the Windows "input trap"), and it shows
+        // up on the taskbar as "quickshort chrome". winit's flags therefore
+        // still say hidden: never call a winit window setter on `win`.
+        // SW_SHOWNOACTIVATE — landing a shot must not take keyboard focus
+        // from the app the user is in.
+        unsafe {
+            let _ = ShowWindow(w.hwnd, SW_SHOWNOACTIVATE);
+        }
+        // the style must have survived the show; bail (→ quick-access
+        // card fallback) rather than leave an input-eating window up
+        make_layered(w.hwnd, rect)?;
         Ok(w)
     }
 
@@ -526,6 +502,36 @@ impl PlatformChrome for ChromeWin {
     }
 }
 
+/// Make `hwnd` a layered, taskbar-less popup pinned exactly to `rect`
+/// (x, y, w, h in physical px). Fails if the style didn't stick — the
+/// caller then falls back to the quick-access card rather than leaving
+/// an opaque-to-input window over the whole monitor.
+fn make_layered(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) -> Result<()> {
+    let want = WS_EX_LAYERED.0 as isize | WS_EX_TOOLWINDOW.0 as isize;
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | want);
+        // pin the window rect exactly to the monitor — layered
+        // hit-testing is per-pixel alpha inside this rect, so slack
+        // here would eat clicks meant for the windows beneath.
+        // FRAMECHANGED: extended-style changes only take effect once
+        // SetWindowPos is told the frame changed.
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+        .context("chrome window placement")?;
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & want != want {
+            anyhow::bail!("chrome window lost WS_EX_LAYERED/WS_EX_TOOLWINDOW");
+        }
+    }
+    Ok(())
+}
 
 /// No direct "reduce motion" switch exists on Windows; the closest is
 /// "Animate controls and elements inside windows" (Performance Options),
