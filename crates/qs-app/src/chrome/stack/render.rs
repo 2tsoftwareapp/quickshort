@@ -482,7 +482,7 @@ pub(super) fn pack_image(img: &RgbaImage) -> Vec<u32> {
 pub(super) fn make_thumb(img: &RgbaImage, kind: ShotKind, scale: f64) -> (Vec<u32>, usize, usize) {
     let aspect = img.width() as f64 / img.height() as f64;
     let (tw, th) = ((TW * scale) as usize, (TH * scale) as usize);
-    let letter = aspect < 0.5 || aspect > 3.0 || kind == ShotKind::Scroll;
+    let letter = !(0.5..=3.0).contains(&aspect) || kind == ShotKind::Scroll;
     let (iw, ih) = (img.width() as usize, img.height() as usize);
     let mut out = vec![0u32; tw * th]; // transparent → #050505 mat drawn at blit
     let pack = |x: usize, y: usize| -> u32 {

@@ -665,11 +665,10 @@ Self {
 
         match decision {
             // a cancelled Save-As leaves the document unsaved: keep the window
-            Some(CloseDecision::Save) => {
-                if self.save().is_ok() && !self.doc.unsaved {
-                    self.finish_close(ctx);
-                }
+            Some(CloseDecision::Save) if self.save().is_ok() && !self.doc.unsaved => {
+                self.finish_close(ctx);
             }
+            Some(CloseDecision::Save) => {}
             Some(CloseDecision::Discard) => {
                 self.clear_autosave();
                 self.mark_saved();

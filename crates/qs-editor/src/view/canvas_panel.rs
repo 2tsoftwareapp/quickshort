@@ -765,7 +765,7 @@ impl EditorApp {
                                 alpha_fg,
                             ),
                         );
-                        if elapsed < 0.16 || elapsed >= 2.2 {
+                        if !(0.16..2.2).contains(&elapsed) {
                             ctx.request_repaint();
                         } else {
                             ctx.request_repaint_after(std::time::Duration::from_secs_f32(
