@@ -63,15 +63,15 @@ Invoke-WebRequest -Uri "https://github.com/2tsoftwareapp/quickshort/releases/dow
    Also record any "language pack missing" engine error.
 5. **Evidence**: the pasted text + a screenshot of the toast.
 
-## 6. Album chrome + Share Link
+## 6. Actions card + Share Link
 
-1. Take 2–3 captures so several images exist.
-2. Open the album/chrome fan (however the app exposes it — tray or screen edge).
-3. **Expected**: thumbnails of the recent captures fan out correctly, no render glitches.
-4. Right-click a thumbnail → **Share Link**.
-5. **Expected**: a `share.2tsoftware.app` link is copied to the clipboard; opening it in a browser shows the image.
-6. Share again → **Revoke**; reopen the link → **expected**: no longer viewable.
-7. **Evidence**: the share link + browser screenshots of the image before and after revoke.
+1. Capture a region and finish with **Enter** — the actions card appears with the thumbnail.
+2. **Expected**: the card shows Copy / Save / Share / Pin / Edit pills; feedback for a click appears as a toast, nothing lingers in the screen corner.
+3. Click **Share** on the card.
+4. **Expected**: a `share.2tsoftware.app` link is copied to the clipboard; opening it in a browser shows the image.
+5. Click Share again (it becomes Revoke) — reopen the link → **expected**: no longer viewable.
+6. Open an older capture from the tray's **Recent Captures** menu.
+7. **Evidence**: the share link + browser screenshots before/after revoke + a screenshot of the card.
 
 ## 7. Editor `.qsdoc`
 
