@@ -7,6 +7,7 @@ relay issue volume.
 
 ## 1. Windows smoke test (~15 min, blocks the tag)
 
+Full step-by-step script with evidence collection: `docs/UAT-WINDOWS.md`.
 On a real Windows machine:
 
 - [ ] `winget`-free install: run `Quickshort-Windows-Setup.exe` from
