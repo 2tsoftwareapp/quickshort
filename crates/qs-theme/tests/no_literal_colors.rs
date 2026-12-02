@@ -20,7 +20,6 @@ const MIGRATED: &[&str] = &[
     "qs-app/src/quick_access.rs",
     "qs-app/src/recstop.rs",
     "qs-app/src/pin.rs",
-    "qs-app/src/chrome.rs",
     "qs-app/src/ui.rs",
     "qs-overlay/src/toolbar.rs",
     "qs-overlay/src/sdf.rs",
