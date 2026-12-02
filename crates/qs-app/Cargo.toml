@@ -40,6 +40,9 @@ base64 = "0.23"
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 tempfile = "3"
 muda = "0.21.0"
@@ -58,7 +61,6 @@ futures-lite = "2"
 # winit's own wl_display (wayland-sys is dlopen'd so the binary still
 # starts without libwayland), XPutImage on X11 via a private xcb conn
 raw-window-handle = "0.6"
-libc = "0.2"
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
@@ -78,4 +80,4 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.56.0"
 raw-window-handle = "0.6"
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }

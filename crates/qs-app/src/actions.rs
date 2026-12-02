@@ -62,6 +62,14 @@ pub struct DispatchArgs<'a> {
     pub provenance: qs_library::Provenance,
 }
 
+type StitchOutput = Option<(RgbaImage, f64)>;
+
+fn join_stitch_worker(handle: std::thread::JoinHandle<StitchOutput>) -> Result<StitchOutput> {
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("stitch worker panicked"))
+}
+
 /// Stitch the selection, bake annotations, run the action.
 pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
     let DispatchArgs {
@@ -77,9 +85,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
         provenance,
     } = args;
     log::info!("dispatch {action:?}");
-    let img = std::thread::spawn(move || qs_core::stitch(&frames, sel))
-        .join()
-        .expect("stitch worker panicked");
+    let img = join_stitch_worker(std::thread::spawn(move || qs_core::stitch(&frames, sel)))?;
     let Some((mut img, scale)) = img else {
         anyhow::bail!("selection {sel:?} covers no monitor");
     };
@@ -127,7 +133,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             // the flattened PNG lands like a normal Save (recents, shelf,
             // other apps); the `.qsdoc` beside it keeps every annotation
             // editable — the editor saves both back
-            let base = base.expect("base kept for Edit");
+            let base = base.context("edit dispatch missing its clean base image")?;
             let p = save(&img, target)?;
             let doc = crate::to_doc::from_overlay(base.width(), base.height(), scale, sel, annots);
             let dp = qs_doc::qsdoc::sibling_path(&p);
@@ -269,20 +275,58 @@ pub fn storage_stats(dir: &Path) -> (usize, u64) {
     (n, bytes)
 }
 
-/// (total, available) bytes of the volume holding `dir` — `df -Pk` is
-/// POSIX and saves a libc/Foundation dep just for statfs.
+/// (total, available) bytes of the volume holding `dir`.
+#[cfg(unix)]
 pub fn disk_stats(dir: &Path) -> Option<(u64, u64)> {
-    let out = std::process::Command::new("df")
-        .arg("-Pk")
-        .arg(dir)
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout);
-    let f: Vec<&str> = line.lines().nth(1)?.split_whitespace().collect();
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    let block = if stat.f_frsize != 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
     Some((
-        f.get(1)?.parse::<u64>().ok()? * 1024,
-        f.get(3)?.parse::<u64>().ok()? * 1024,
+        stat.f_blocks as u64 * block,
+        stat.f_bavail as u64 * block,
     ))
+}
+
+/// (total, available) bytes of the volume holding `dir`.
+#[cfg(windows)]
+pub fn disk_stats(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available = 0u64;
+    let mut total = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut available as *mut u64),
+            Some(&mut total as *mut u64),
+            None,
+        )
+        .ok()?;
+    }
+    Some((total, available))
+}
+
+/// (total, available) bytes of the volume holding `dir`.
+#[cfg(not(any(unix, windows)))]
+pub fn disk_stats(_dir: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// Delete captures older than `keep_days`; 0 disables the sweep. Returns
@@ -724,6 +768,28 @@ fn warn_editor_unavailable(p: &Path, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stitch_worker_panic_is_returned_as_an_error() {
+        let handle = std::thread::spawn(|| -> StitchOutput {
+            panic!("simulated stitch failure");
+        });
+        let Err(err) = join_stitch_worker(handle) else {
+            panic!("panicking worker must not produce a stitch result");
+        };
+        assert_eq!(err.to_string(), "stitch worker panicked");
+    }
+
+    #[test]
+    fn disk_stats_reports_the_current_volume() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let Some((total, available)) = disk_stats(dir.path()) else {
+            panic!("disk stats unavailable for {}", dir.path().display());
+        };
+        assert!(total > 0, "total volume size must be positive");
+        assert!(available > 0, "available volume size must be positive");
+        assert!(available <= total, "available bytes cannot exceed total bytes");
+    }
 
     #[test]
     fn editor_spawn_debounces_rapid_calls_on_same_path() {
