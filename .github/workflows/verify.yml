@@ -28,11 +28,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-3-dev libayatana-appindicator3-dev \
-            libgtk-layer-shell-dev libpipewire-0.3-dev libclang-dev pkg-config
-      - name: check + test
+            libgtk-layer-shell-dev libpipewire-0.3-dev libclang-dev pkg-config \
+            tesseract-ocr tesseract-ocr-eng
+      - name: check + lint + test
         run: |
           cargo check --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+      - name: OCR real-engine test (no silent skips)
+        run: QS_OCR_TEST_REQUIRED=1 cargo test -p qs-ocr
 
   # Headless on-device verify for the album chrome: a real X server
   # (Xvfb, depth-32 ARGB + XShape) hosts the `--chrome` demo and the

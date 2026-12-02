@@ -3,6 +3,13 @@
 
 use image::RgbaImage;
 
+/// CI sets this once a real engine + language pack are installed, turning the
+/// soft skips below into hard failures — locally the test still passes on
+/// machines without tesseract.
+fn required() -> bool {
+    std::env::var_os("QS_OCR_TEST_REQUIRED").is_some()
+}
+
 #[test]
 fn text_and_geometry_agree_on_the_same_image() {
     // A blank frame: Vision finds nothing, which is the one case that behaves
@@ -27,7 +34,12 @@ fn text_and_geometry_agree_on_the_same_image() {
             }
         }
         // No language pack / no engine on this machine: both sides report it.
-        (Err(_), Err(_)) => {}
+        (Err(t), Err(l)) => {
+            assert!(
+                !required(),
+                "QS_OCR_TEST_REQUIRED is set but both entry points failed: {t:?} / {l:?}"
+            );
+        }
         (text, lines) => panic!("text and geometry disagree: {text:?} vs {lines:?}"),
     }
 }
@@ -42,13 +54,22 @@ fn geometry_of_real_ui_text_sits_inside_the_image() {
         "/../../docs/shots/settings-general.png"
     );
     let Ok(img) = image::open(path) else {
+        assert!(!required(), "settings screenshot missing at {path}");
         return; // screenshot not checked out
     };
     let img = img.to_rgba8();
     let Ok(lines) = qs_ocr::extract_lines(&img, "eng") else {
+        assert!(
+            !required(),
+            "QS_OCR_TEST_REQUIRED is set but extract_lines failed — is tesseract-ocr-eng installed?"
+        );
         return; // no OCR engine / language pack on this machine
     };
     if lines.is_empty() {
+        assert!(
+            !required(),
+            "QS_OCR_TEST_REQUIRED is set but the engine read nothing off the settings screenshot"
+        );
         return; // engine ran but read nothing
     }
 
