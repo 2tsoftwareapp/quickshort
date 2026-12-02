@@ -17,7 +17,6 @@ qs-overlay = { path = "crates/qs-overlay" }
 qs-doc = { path = "crates/qs-doc" }
 qs-render = { path = "crates/qs-render" }
 qs-edit = { path = "crates/qs-edit" }
-qs-editor = { path = "crates/qs-editor" }
 qs-icons = { path = "crates/qs-icons" }
 qs-library = { path = "crates/qs-library" }
 qs-theme = { path = "crates/qs-theme" }
