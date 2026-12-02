@@ -1,5 +1,5 @@
-//! Menu actions — tray menu, chrome thumb context menu and the
-//! quick-access card (the TrayAction arm of the user_event match).
+//! Menu actions — tray menu and the quick-access card
+//! (the TrayAction arm of the user_event match).
 
 use super::*;
 
@@ -156,7 +156,7 @@ impl Host {
                 QaAction::Pin => pin = true,
                 QaAction::Edit => {
                     // unsaved cards go through a cache PNG so the editor
-                    // has a path — same as the shelf's Open
+                    // has a path
                     let p = c.saved_path().or_else(|| {
                         let dir = dirs::cache_dir()
                             .unwrap_or_else(|| PathBuf::from("/tmp"))

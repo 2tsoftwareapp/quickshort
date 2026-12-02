@@ -34,7 +34,7 @@ pub enum Outcome {
 }
 
 /// `dispatch` output: the outcome plus the image it was produced from —
-/// the resident app's post-capture UI (chrome stack, or the quick-access
+/// the resident app's post-capture UI (the quick-access
 /// card fallback) needs the pixels for its thumbnail, the selection for
 /// the fly-in animation, and follow-up actions (copy/save/share/pin).
 pub struct Dispatch {
@@ -129,7 +129,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             Outcome::Copied(saved)
         }
         Action::Edit => {
-            // the flattened PNG lands like a normal Save (recents, shelf,
+            // the flattened PNG lands like a normal Save (recents, actions card,
             // other apps); the `.qsdoc` beside it keeps every annotation
             // editable — the editor saves both back
             let base = base.context("edit dispatch missing its clean base image")?;

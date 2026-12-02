@@ -1,5 +1,5 @@
 //! Shared UI kit for the softbuffer windows (settings today; the toast and
-//! shelf can adopt it next). `Painter` holds the primitives (fill, stroke,
+//! `Painter` holds the primitives (fill, stroke,
 //! text, glyphs) and the components built on them (card, switch, swatch,
 //! keycaps, buttons). Every colour comes from `qs_theme::pal()`.
 
@@ -632,7 +632,7 @@ pub(crate) fn hotkey_tokens(s: &str) -> Vec<String> {
 }
 
 // canvas primitives ----------------------------------------------------------
-// Free functions over a `Canvas` for the small popups (toast, shelf, REC pill,
+// Free functions over a `Canvas` for the small popups (toast, REC pill,
 // pin) that need no font or accent state. Pixels are sampled at
 // `px / scale` (no half-pixel offset) — the convention those windows were
 // drawn with, so moving them here is pixel-identical.
@@ -792,7 +792,7 @@ pub(crate) fn pill(
 #[cfg(test)]
 mod prim_tests {
     //! The popup primitives replaced hand-rolled loops in toast/pin/recstop/
-    //! shelf. These references are the old toast code, verbatim; the shared
+    //! popups. These references are the old toast code, verbatim; the shared
     //! versions must paint the same pixels at 1x and 2x.
     use super::*;
     use qs_overlay::sdf::{ellipse_sdf, fill_cov, seg_sdf, stroke_cov};
