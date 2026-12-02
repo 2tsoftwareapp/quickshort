@@ -80,7 +80,9 @@ fn recognize(img: &RgbaImage, lang: &str) -> Result<OcrResult> {
     let buf = writer.DetachBuffer()?;
 
     let bitmap = SoftwareBitmap::Create(BitmapPixelFormat::Bgra8, w, h)?;
-    bitmap.CopyToBuffer(&buf)?;
+    // fill the bitmap FROM our pixels — CopyToBuffer goes the other way and
+    // left the engine an all-zero image ("No text found" on every capture)
+    bitmap.CopyFromBuffer(&buf)?;
 
     // OcrEngine is single-language — the first listed code wins
     let tag = lang
