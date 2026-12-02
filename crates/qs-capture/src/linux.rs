@@ -27,45 +27,6 @@ pub enum SessionKind {
     X11,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hyprland_with_unset_session_type_uses_native_capture() {
-        assert!(matches!(
-            auto_session_kind(None, true, "Hyprland"),
-            SessionKind::Hyprland
-        ));
-        assert!(matches!(
-            auto_session_kind(Some("wayland"), true, "Hyprland"),
-            SessionKind::Hyprland
-        ));
-        assert!(matches!(
-            auto_session_kind(None, true, "KDE"),
-            SessionKind::Portal
-        ));
-        // Hyprland sessions often carry GNOME in the desktop list (portal/
-        // theming) — Hyprland must win, it's the real compositor
-        assert!(matches!(
-            auto_session_kind(Some("wayland"), true, "GNOME:Hyprland"),
-            SessionKind::Hyprland
-        ));
-    }
-
-    #[test]
-    fn xwayland_display_does_not_override_wayland_socket() {
-        assert!(matches!(
-            auto_session_kind(Some("x11"), true, "Hyprland"),
-            SessionKind::X11
-        ));
-        assert!(matches!(
-            auto_session_kind(None, false, "Hyprland"),
-            SessionKind::X11
-        ));
-    }
-}
-
 /// Is `name` owned on the session bus? Probe for portal/mutter backends —
 /// the services only exist on desktops that provide them.
 fn bus_has_owner(name: &str) -> bool {
@@ -213,5 +174,44 @@ impl ScreenCapture for FallbackCapture {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyprland_with_unset_session_type_uses_native_capture() {
+        assert!(matches!(
+            auto_session_kind(None, true, "Hyprland"),
+            SessionKind::Hyprland
+        ));
+        assert!(matches!(
+            auto_session_kind(Some("wayland"), true, "Hyprland"),
+            SessionKind::Hyprland
+        ));
+        assert!(matches!(
+            auto_session_kind(None, true, "KDE"),
+            SessionKind::Portal
+        ));
+        // Hyprland sessions often carry GNOME in the desktop list (portal/
+        // theming) — Hyprland must win, it's the real compositor
+        assert!(matches!(
+            auto_session_kind(Some("wayland"), true, "GNOME:Hyprland"),
+            SessionKind::Hyprland
+        ));
+    }
+
+    #[test]
+    fn xwayland_display_does_not_override_wayland_socket() {
+        assert!(matches!(
+            auto_session_kind(Some("x11"), true, "Hyprland"),
+            SessionKind::X11
+        ));
+        assert!(matches!(
+            auto_session_kind(None, false, "Hyprland"),
+            SessionKind::X11
+        ));
     }
 }

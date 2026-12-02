@@ -191,7 +191,7 @@ fn to_rgba(data: &[u8], w: u32, h: u32, depth: u8) -> Result<RgbaImage> {
     match depth {
         24 | 32 if data.len() >= px * 4 => {
             let mut out = RgbaImage::new(w, h);
-            for (dst, src) in out.pixels_mut().zip(data.chunks_exact(4)) {
+            for (dst, src) in out.pixels_mut().zip(data.as_chunks::<4>().0.iter()) {
                 *dst = image::Rgba([src[2], src[1], src[0], 255]);
             }
             Ok(out)
@@ -199,7 +199,7 @@ fn to_rgba(data: &[u8], w: u32, h: u32, depth: u8) -> Result<RgbaImage> {
         16 if data.len() >= px * 2 => {
             // RGB565
             let mut out = RgbaImage::new(w, h);
-            for (dst, src) in out.pixels_mut().zip(data.chunks_exact(2)) {
+            for (dst, src) in out.pixels_mut().zip(data.as_chunks::<2>().0.iter()) {
                 let v = u16::from_le_bytes([src[0], src[1]]);
                 let r = ((v >> 11) & 0x1f) as u8;
                 let g = ((v >> 5) & 0x3f) as u8;

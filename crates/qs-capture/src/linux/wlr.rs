@@ -130,27 +130,29 @@ fn shm_to_rgba(
     match fmt {
         // B,G,R,(X|A) in memory
         F::Argb8888 | F::Xrgb8888 => {
-            for p in px.chunks_exact_mut(4) {
+            for p in px.as_chunks_mut::<4>().0.iter_mut() {
                 p.swap(0, 2);
                 p[3] = 255;
             }
         }
         // R,G,B,(X|A) in memory — already RGBA order
         F::Abgr8888 | F::Xbgr8888 => {
-            for p in px.chunks_exact_mut(4) {
+            for p in px.as_chunks_mut::<4>().0.iter_mut() {
                 p[3] = 255;
             }
         }
         // (X|A),R,G,B in memory — rotate left
         F::Rgbx8888 | F::Rgba8888 => {
-            for p in px.chunks_exact_mut(4) {
-                p.copy_from_slice(&[p[1], p[2], p[3], 255]);
+            for p in px.as_chunks_mut::<4>().0.iter_mut() {
+                let old = *p;
+                p.copy_from_slice(&[old[1], old[2], old[3], 255]);
             }
         }
         // (X|A),B,G,R in memory
         F::Bgrx8888 | F::Bgra8888 => {
-            for p in px.chunks_exact_mut(4) {
-                p.copy_from_slice(&[p[3], p[1], p[2], 255]);
+            for p in px.as_chunks_mut::<4>().0.iter_mut() {
+                let old = *p;
+                p.copy_from_slice(&[old[3], old[1], old[2], 255]);
             }
         }
         other => bail!("zwlr shm format {other:?} unsupported"),

@@ -324,7 +324,6 @@ impl Run {
             let _ = el;
             self.toast = None;
             crate::linux_notify::send(msg, ok);
-            return;
         }
         #[cfg(not(target_os = "linux"))]
         match &mut self.toast {
@@ -395,7 +394,6 @@ impl Run {
         {
             let _ = (d, saved);
             self.notify(el, &msg, true);
-            return;
         }
         #[cfg(not(target_os = "linux"))]
         self.show_capture_feedback(el, d.img, &msg, saved);

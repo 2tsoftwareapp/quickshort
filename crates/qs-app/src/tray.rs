@@ -146,6 +146,8 @@ pub mod linux_tray {
     use std::cell::RefCell;
     use std::sync::{mpsc, OnceLock};
 
+    /// control-channel messages — one per user action, size is irrelevant
+    #[allow(clippy::large_enum_variant)]
     pub enum TrayMsg {
         Menu {
             cfg: Config,
@@ -242,6 +244,7 @@ pub mod linux_tray {
     }
 
     /// Run `f` on the tray GTK thread (after `spawn`).
+    #[allow(dead_code)]
     pub fn gtk_invoke<F: FnOnce() + Send + 'static>(f: F) {
         if let Some(ctx) = CTX.get() {
             ctx.invoke(f);

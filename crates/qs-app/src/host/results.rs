@@ -380,7 +380,6 @@ match res {
             let ok = !msg.contains("No text found");
             log::info!("linux: post-capture toast ({msg})");
             self.toast_done(el, msg.to_string(), ok);
-            return;
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -467,7 +466,6 @@ match res {
             let _ = el;
             self.toast = None;
             crate::linux_notify::send(&msg, ok);
-            return;
         }
         #[cfg(not(target_os = "linux"))]
         match &mut self.toast {

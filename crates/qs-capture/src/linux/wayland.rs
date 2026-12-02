@@ -672,14 +672,16 @@ fn to_rgba(
     match fmt {
         F::RGBA => {}
         F::RGBx | F::BGRx | F::xBGR | F::BGRA | F::ABGR | F::xRGB | F::ARGB => {
-            for p in px.chunks_exact_mut(4) {
+            for p in px.as_chunks_mut::<4>().0.iter_mut() {
                 match fmt {
                     F::BGRA | F::BGRx | F::xBGR => p.swap(0, 2),
                     F::ABGR => {
-                        p.copy_from_slice(&[p[3], p[2], p[1], p[0]]);
+                        let old = *p;
+                        p.copy_from_slice(&[old[3], old[2], old[1], old[0]]);
                     }
                     F::xRGB | F::ARGB => {
-                        p.copy_from_slice(&[p[1], p[2], p[3], p[0]]);
+                        let old = *p;
+                        p.copy_from_slice(&[old[1], old[2], old[3], old[0]]);
                     }
                     _ => {}
                 }
@@ -718,7 +720,7 @@ struct Mon {
 }
 
 fn display_config(conn: &Connection) -> Result<Vec<Mon>> {
-    let proxy = Proxy::new(&conn, CFG, CFG_PATH, CFG)?;
+    let proxy = Proxy::new(conn, CFG, CFG_PATH, CFG)?;
     let (_, monitors, logical, _): CurrentState = proxy.call("GetCurrentState", &())?;
 
     let mut mode_of: HashMap<String, (u32, u32)> = HashMap::new();

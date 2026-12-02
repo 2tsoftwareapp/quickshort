@@ -276,7 +276,11 @@ pub fn storage_stats(dir: &Path) -> (usize, u64) {
 }
 
 /// (total, available) bytes of the volume holding `dir`.
+///
+/// The `as u64` casts are load-bearing: statvfs fields are u32 on macOS but
+/// u64 on Linux, so exactly one platform always looks "redundant" to clippy.
 #[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
 pub fn disk_stats(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -287,14 +291,11 @@ pub fn disk_stats(dir: &Path) -> Option<(u64, u64)> {
     }
     let stat = unsafe { stat.assume_init() };
     let block = if stat.f_frsize != 0 {
-        stat.f_frsize
+        stat.f_frsize as u64
     } else {
-        stat.f_bsize
+        stat.f_bsize as u64
     };
-    Some((
-        stat.f_blocks as u64 * block,
-        stat.f_bavail as u64 * block,
-    ))
+    Some((stat.f_blocks as u64 * block, stat.f_bavail as u64 * block))
 }
 
 /// (total, available) bytes of the volume holding `dir`.

@@ -39,6 +39,8 @@ pub fn drain_pending() {
 }
 
 enum GtkMsg {
+    /// construction is wired up per-DE; dormant on backends that never pick Gtk
+    #[allow(dead_code)]
     Create {
         lw: f64,
         lh: f64,
@@ -62,7 +64,9 @@ enum GtkMsg {
 struct Surface {
     area: gtk::DrawingArea,
     pixels: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    #[allow(dead_code)]
     pw: i32,
+    #[allow(dead_code)]
     ph: i32,
 }
 
@@ -123,7 +127,6 @@ fn create_surface(
             let model = mon.model().map(|s| s.to_string());
             let geo = mon.geometry();
             let hit = mon_name
-                .as_deref()
                 .zip(model.as_deref())
                 .is_some_and(|(a, b)| a == b)
                 || mon_name.is_none() && geo.x() == mon_x && geo.y() == mon_y;
@@ -223,6 +226,8 @@ pub struct GtkLayer {
 }
 
 impl GtkLayer {
+    /// dormant until a DE path selects the gtk layer backend
+    #[allow(dead_code)]
     pub fn new(
         _corner: Corner,
         lw: f64,

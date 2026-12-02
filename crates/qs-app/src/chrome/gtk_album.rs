@@ -77,6 +77,8 @@ struct AlbumSurface {
     window: gtk::Window,
     area: gtk::DrawingArea,
     pixels: Arc<Mutex<Vec<u8>>>,
+    /// retained for future DPI-aware redraws
+    #[allow(dead_code)]
     scale: f64,
     wid: Option<WindowId>,
 }
@@ -186,7 +188,6 @@ fn create_window(
             let model = mon.model().map(|s| s.to_string());
             let geo = mon.geometry();
             let hit = mon_name
-                .as_deref()
                 .zip(model.as_deref())
                 .is_some_and(|(a, b)| a == b)
                 || mon_name.is_none() && geo.x() == mon_x && geo.y() == mon_y;
@@ -238,7 +239,6 @@ fn create_window(
             | gdk::EventMask::LEAVE_NOTIFY_MASK,
     );
     area.connect_motion_notify_event({
-        let id = id;
         move |_, event| {
             let (x, y) = event.position();
             let x = x / scale_in;
@@ -252,7 +252,6 @@ fn create_window(
         }
     });
     area.connect_leave_notify_event({
-        let id = id;
         move |_, _| {
             SURFACES.with(|m| {
                 if let Some(wid) = m.borrow().get(&id).and_then(|s| s.wid) {
@@ -263,7 +262,6 @@ fn create_window(
         }
     });
     area.connect_button_press_event({
-        let id = id;
         move |_, event| {
             let (x, y) = event.position();
             let x = x / scale_in;
@@ -282,7 +280,6 @@ fn create_window(
         }
     });
     area.connect_button_release_event({
-        let id = id;
         move |_, event| {
             let (x, y) = event.position();
             let x = x / scale_in;
@@ -400,6 +397,7 @@ impl GtkAlbum {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn present(
         &mut self,
         buf: &[u32],

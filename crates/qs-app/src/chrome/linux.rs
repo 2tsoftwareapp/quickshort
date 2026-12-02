@@ -30,6 +30,8 @@ use super::{ChromeCmd, ChromeEv, Corner, FRect, Key, Land, PlatformChrome, Stack
 
 /* ==================== window ==================== */
 
+type EvSink = Rc<dyn Fn(ChromeEv)>;
+
 /// One chrome surface per monitor.
 pub struct ChromeWin {
     win: Rc<Window>,
@@ -37,7 +39,7 @@ pub struct ChromeWin {
     pub stack: Stack,
     /// premul `A<<24|B<<16|G<<8|R` — memory RGBA, the wl_shm ABGR8888 layout
     buf: Vec<u32>,
-    sink: RefCell<Option<Rc<dyn Fn(ChromeEv)>>>,
+    sink: RefCell<Option<EvSink>>,
     /// last cursor position in surface-local physical px — MouseInput
     /// carries no position, so Down/Up replay this
     cursor: PhysicalPosition<f64>,
@@ -72,6 +74,8 @@ pub struct ChromeWin {
 /// private xcb connection.
 enum Imp {
     Wl(Wl),
+    /// construction is per-DE; dormant on Wayland/X11 paths
+    #[allow(dead_code)]
     Gtk(super::gtk_layer::GtkLayer),
     X11(X11),
     /// GTK utility overlay on the tray thread (GNOME — no "Unknown" app).
@@ -334,6 +338,7 @@ impl ChromeWin {
 
 
     /// unused outside macOS — the host cfg-gates the call site
+    #[allow(dead_code)]
     pub fn view_ptr(&self) -> *const c_void {
         std::ptr::null()
     }
@@ -654,6 +659,7 @@ impl PlatformChrome for ChromeWin {
 
 
 impl Imp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         win: &Window,
         mon: &MonitorHandle,
@@ -702,6 +708,7 @@ impl Imp {
         matches!(self, Self::Wl(w) if w.layer_mode())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn present(
         &mut self,
         buf: &[u32],

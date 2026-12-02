@@ -87,6 +87,8 @@ pub(crate) fn layer_anchor_full() -> Anchor {
     Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right
 }
 
+/// corner-docked positioning — scaffolding for the docked palette layout
+#[allow(dead_code)]
 pub(crate) fn layer_anchor(corner: Corner) -> Anchor {
     let mut a = Anchor::empty();
     match corner {
@@ -101,6 +103,7 @@ pub(crate) fn layer_anchor(corner: Corner) -> Anchor {
     a
 }
 
+#[allow(dead_code)]
 pub(crate) fn layer_margins(corner: Corner) -> (i32, i32, i32, i32) {
     let m = 20;
     match corner {
@@ -205,6 +208,7 @@ impl Wl {
 
     /// Present on winit's wl_surface (corner shelf window) when layer-shell
     /// isn't offered — no roundtrip (winit already owns the registry).
+    #[allow(dead_code)]
     pub(crate) fn new_foreign(display: *mut c_void, surface: *mut c_void) -> Result<Self> {
         let backend =
             unsafe { wayland_backend::client::Backend::from_foreign_display(display.cast()) };
@@ -337,7 +341,7 @@ impl Wl {
             .as_ref()
             .context("layer surface missing")?
             .id()
-            .as_ptr() as *mut wl_proxy;
+            .as_ptr();
         log::info!(
             "chrome: layer-shell album docked ({}×{} logical)",
             lw, lh
@@ -423,7 +427,7 @@ impl Wl {
     ) -> Option<usize> {
         let need = (w * h) as usize * 4;
         let free = self.state.bufs.iter().position(|b| {
-            b.as_ref().map_or(true, |b| {
+            b.as_ref().is_none_or(|b| {
                 !b.busy && !b.dead && b.size == need && b.w == w && b.h == h
             })
         });
