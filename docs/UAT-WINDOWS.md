@@ -19,6 +19,12 @@ evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 min
 gh run download 47003913582 --repo 2tsoftwareapp/quickshort --name dist-windows
 ```
 
+  Once `v1.0.0` is published, download the release installer instead:
+
+```powershell
+Invoke-WebRequest -Uri "https://github.com/2tsoftwareapp/quickshort/releases/download/v1.0.0/Quickshort-Windows-Setup.exe" -OutFile "$env:USERPROFILE\Downloads\Quickshort-Windows-Setup.exe"
+```
+
 - [ ] Record system facts: Windows 10 or 11, build (`winver`), primary monitor
   scale factor (100%/125%/150%/200%), single or multi-monitor.
 

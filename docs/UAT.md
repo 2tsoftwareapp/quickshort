@@ -44,7 +44,7 @@ Chạy app nền và chụp:
 ## 2. UAT tự động (không cần bấm tay)
 
 ```bash
-cargo test --workspace                        # toàn bộ: 298 test
+cargo test --workspace                        # full workspace suite
 cargo test -p qs-editor --test uat_e2e        # 4 test UI ở 4 viewport × 2 theme
 cargo test -p qs-editor --test ocr_hints      # OCR thật trên ảnh trong repo (~3s)
 cargo test -p qs-render                       # pixel test cho fill / smart move / colorize
