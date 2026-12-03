@@ -4,6 +4,10 @@
 
 **Region screenshots with annotations and OCR — native Rust, all the way down.**
 
+<a href="https://2tsoftwareapp.github.io/quickshort/assets/demo.mp4"><img src="docs/assets/demo-poster.jpg" width="720" alt="Watch the Quickshort demo video (52 s)"></a>
+
+[▶ Watch the 52-second demo](https://2tsoftwareapp.github.io/quickshort/assets/demo.mp4)
+
 [![Release](https://img.shields.io/github/v/release/2tsoftwareapp/quickshort?include_prereleases&label=release)](https://github.com/2tsoftwareapp/quickshort/releases)
 [![Build](https://github.com/2tsoftwareapp/quickshort/actions/workflows/release.yml/badge.svg)](https://github.com/2tsoftwareapp/quickshort/actions/workflows/release.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

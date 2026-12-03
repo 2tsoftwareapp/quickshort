@@ -56,15 +56,15 @@ curl -sL https://github.com/2tsoftwareapp/quickshort/releases/download/v1.0.0/qu
 - [ ] `packaging/aur/PKGBUILD` → `sha256sums`, publish as
       `quickshort-bin` on aur.archlinux.org (needs an AUR account)
 
-## 5. Demo video (after #2, before posting)
+## 5. Demo video
 
-`appshot-video/` renders already (`bun run build`). 60–90 s, VI voice +
-EN subs:
+Done: the 52 s keynote film (English, 1080p, music and sound effects) is on
+the landing page and linked from the README.
 
-1. hotkey → drag region → annotate
-2. Share Link → browser opens `share.2tsoftware.app` URL
-3. album fan → right-click → Revoke Link
-4. end card: `github.com/2tsoftwareapp/quickshort`
+- Re-render: `cd appshot-video && npm run build:keynote` (4K:
+  `build:keynote:4k`), then encode into `docs/assets/` — see
+  `appshot-video/src/keynote/README.md`.
+- Attach `appshot-video/out/Keynote-Markup.mp4` to the launch posts.
 
 ## 6. Launch posts (after #5)
 
