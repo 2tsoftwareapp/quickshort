@@ -43,7 +43,14 @@ pub fn inside(pts: &[(f32, f32)], x: f32, y: f32) -> bool {
     c
 }
 
-include!(concat!(env!("OUT_DIR"), "/icons_gen.rs"));
+// Flattened arcs land on coordinates such as 3.14, which clippy reads as an
+// approximation of PI.
+#[allow(clippy::approx_constant)]
+mod generated {
+    use super::StrokePath;
+    include!(concat!(env!("OUT_DIR"), "/icons_gen.rs"));
+}
+pub use generated::*;
 
 /// Line tool — no Lucide equivalent: a diagonal segment with square dots at
 /// both endpoints (distinguishes it from Arrow).

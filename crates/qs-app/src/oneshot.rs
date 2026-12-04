@@ -25,7 +25,7 @@ use crate::toast::Toast;
 enum Ev {
     Done(Result<Dispatch, String>),
     ScrollDone(Result<RgbaImage, String>),
-    RecDone(Result<(RgbaImage, PathBuf, u64), String>),
+    RecDone(Result<(RgbaImage, PathBuf, u64), String>, crate::record::GifResult),
     ShareDone(Result<crate::share::SharedLink, String>),
 }
 
@@ -36,6 +36,7 @@ struct Run {
     popup_pos: String,
     target: SaveTarget,
     copy_after_save: bool,
+    record_gif: bool,
     /// Settings → After capture = "Open in editor"
     after_editor: bool,
     ocr_lang: String,
@@ -67,6 +68,13 @@ impl ApplicationHandler<Ev> for Run {
                         self.start_action(el, sel, action, annots)
                     }
                     OverlayEvent::Cancelled => self.frames = None,
+                    OverlayEvent::ColorPicked(hex) => {
+                        self.frames = None;
+                        // wait: this process exits soon and would take a
+                        // Linux clipboard selection with it
+                        actions::copy_text(&hex, true);
+                        self.notify(el, &format!("Copied color {hex}"), true);
+                    }
                 }
             }
             return;
@@ -160,11 +168,14 @@ impl ApplicationHandler<Ev> for Run {
                     Err(e) => self.notify(el, &format!("Scroll failed: {e}"), false),
                 }
             }
-            Ev::RecDone(res) => {
+            Ev::RecDone(res, gif) => {
                 self.workers -= 1;
                 self.rec = None;
                 match res {
-                    Ok((img, path, _dur)) => self.show_capture_feedback(el, img, "Recording saved", Some(path)),
+                    Ok((img, path, _dur)) => {
+                        let title = format!("Recording saved{}", crate::record::gif_note(&gif));
+                        self.show_capture_feedback(el, img, &title, Some(path))
+                    }
                     Err(e) => self.notify(el, &format!("Recording failed: {e}"), false),
                 }
             }
@@ -282,10 +293,12 @@ impl Run {
                 let px = self.proxy.clone();
                 let dir = self.save_dir.clone();
                 let stop = self.stop.clone();
+                let want_gif = self.record_gif;
                 self.workers += 1;
                 std::thread::spawn(move || {
                     let res = crate::record::run(sel, &dir, stop).map_err(|e| e.to_string());
-                    let _ = px.send_event(Ev::RecDone(res));
+                    let gif = crate::record::gif_for(&res, want_gif);
+                    let _ = px.send_event(Ev::RecDone(res, gif));
                 });
             }
             _ => {
@@ -489,6 +502,7 @@ pub fn run(
         popup_pos: cfg.popup_pos.clone(),
         target,
         copy_after_save: cfg.copy_after_save,
+        record_gif: cfg.record_gif,
         after_editor: cfg.after_capture() == crate::config::AfterCapture::Editor,
         ocr_lang: cfg.ocr_lang.clone(),
         overlay: None,

@@ -124,7 +124,8 @@ impl EditorApp {
                 // the text inside the selection region.
                 let wants_hints = self.doc.editor.tool() == Tool::SmartMove
                     || self.doc.editor.region().is_some()
-                    || self.find.open;
+                    || self.find.open
+                    || self.auto_redact_pending;
                 if wants_hints {
                     self.ocr_hints.ensure(
                         self.doc.editor.doc(),
@@ -136,6 +137,9 @@ impl EditorApp {
                             .request_repaint_after(std::time::Duration::from_millis(120));
                     }
                     self.ocr_hints.poll();
+                    if self.auto_redact_pending && !self.ocr_hints.is_scanning() {
+                        self.finish_auto_redact();
+                    }
                 }
                 let hint_rect = if self.doc.editor.tool() == Tool::SmartMove
                     && self.doc.editor.pending_smart_move().is_none()

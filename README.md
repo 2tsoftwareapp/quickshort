@@ -39,7 +39,8 @@ No Electron, no runtime, no model downloads.
 | **Multi-monitor selection** | Drag across monitor boundaries — per-monitor crops stitched through a virtual coordinate space |
 | **Full physical resolution** | Retina and mixed-DPI captured and stitched at native framebuffer pixels, never downsampled |
 | **Scrolling capture** | `⌘G` re-grabs while you scroll, stitching frames into one tall image — docs, threads, chat logs |
-| **Screen recording** | `⌘R` records the region to mp4 at 15fps — PipeWire push on GNOME/portal Wayland, re-capture polling elsewhere; `ffmpeg` encodes on a worker, dropping frames rather than shortening the clip |
+| **Screen recording** | `⌘R` records the region to mp4 at 15fps — PipeWire push on GNOME/portal Wayland, re-capture polling elsewhere; `ffmpeg` encodes on a worker, dropping frames rather than shortening the clip; optionally a GIF copy next to each mp4 |
+| **Pixel loupe** | Before you drag, a loupe magnifies the pixels under the pointer with their `#RRGGBB` and position; `C` copies the colour. While dragging it shows the output size in pixels |
 | **Native Wayland** | `zwlr_screencopy` in-process on Hyprland/Sway/Niri/River/labwc — instant, no consent dialog; mutter ScreenCast on GNOME; the portal is the last resort |
 
 ### Markup
@@ -60,6 +61,8 @@ No Electron, no runtime, no model downloads.
 | **Link sharing** | One click uploads WebP (~half a PNG) to a Cloudflare Worker and copies an unguessable URL — kept 30 days after its last view, no account |
 | **Google Drive** | Opt-in alternative: images land in a `Quickshort` folder in *your* Drive (`drive.file` scope only), share again to revoke |
 | **OCR** | Vision on macOS, `Windows.Media.Ocr` on Windows, Tesseract on Linux with script auto-detection — nothing ships in the binary |
+| **Auto-Redact** | One click blacks out emails, IPs, API keys and tokens, JWTs, labelled passwords, phone and card numbers (Luhn-checked) — only the sensitive words, so their labels stay readable |
+| **QR codes** | *Read QR Code* decodes every QR in the capture (light-on-dark too) and copies the contents |
 | **Pin & beautify** | Float a capture as an always-on-top reference, or mount it on a soft gradient backdrop with rounded corners and a drop shadow |
 
 ### Desktop integration
@@ -222,6 +225,7 @@ auto_update = true
 recent_max = 8                 # entries in the tray menu
 accent = "blue"                # blue/purple/pink/orange/green/gray
 copy_after_save = true         # also put the PNG on the clipboard
+record_gif = false             # also save each screen recording as a GIF
 share_to_drive = false         # Share uploads to your Google Drive
                                # (needs a build with QS_GDRIVE_CLIENT_ID)
 theme = "light"                # light/dark

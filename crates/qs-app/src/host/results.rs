@@ -45,14 +45,15 @@ impl Host {
             
     }
 
-    pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<(image::RgbaImage, PathBuf, u64), String>, sel: qs_core::Rect) {
+    pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<(image::RgbaImage, PathBuf, u64), String>, gif: crate::record::GifResult, sel: qs_core::Rect) {
 
         self.rec = None;
         let _ = sel;
         match res {
             Ok((_img, path, _dur_s)) => {
                 self.rebuild_menu();
-                self.toast_done(el, format!("Recording saved {}", file_label(&path)), true);
+                let note = crate::record::gif_note(&gif);
+                self.toast_done(el, format!("Recording saved {}{note}", file_label(&path)), true);
             }
             Err(e) => self.toast_done(el, format!("Recording failed: {e}"), false),
         }

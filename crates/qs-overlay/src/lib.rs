@@ -33,7 +33,14 @@ const MIN_SELECT: u32 = 3;
 /// Drawing tool armed last, re-armed on the next capture.
 static LAST_TOOL: std::sync::Mutex<Option<Tool>> = std::sync::Mutex::new(None);
 /// Shown until the first drag, so the dimmed screen explains itself.
-const SELECT_HINT: &str = "Drag to select an area  \u{b7}  Esc to cancel";
+/// Hint shown before a selection; names the copy key, which also copies the
+/// colour under the pointer at that point.
+fn select_hint(copy_key: char) -> String {
+    format!(
+        "Drag to select an area  \u{b7}  {} copies the color  \u{b7}  Esc to cancel",
+        copy_key.to_ascii_uppercase()
+    )
+}
 /// Fallback accent — `Prefs::default` and the pixelate preview outline.
 pub(crate) fn accent_default() -> u32 {
     qs_theme::accent()
@@ -146,12 +153,75 @@ fn frame_rect(
     }
 }
 
+/// Magnified pixels per side of the loupe; odd, so one cell is the pixel
+/// under the pointer.
+const LOUPE_CELLS: i32 = 15;
+/// Logical px per magnified pixel.
+const LOUPE_CELL: f64 = 8.0;
+
+/// Paint the loupe beside the surface point `at`: `px(dx, dy)` gives the
+/// canvas pixel `dx, dy` away from the one under the pointer. The loupe sits
+/// below-right of the pointer and flips to the other side near an edge, so
+/// it never covers the pixel being picked. Returns its bottom-left corner in
+/// surface px, where the readout goes.
+fn paint_loupe(
+    buf: &mut [u32],
+    sw: usize,
+    sh: usize,
+    at: (f64, f64),
+    scale: f64,
+    px: impl Fn(i32, i32) -> u32,
+) -> (i32, i32) {
+    let cell = (LOUPE_CELL * scale).round().max(1.0) as i32;
+    let side = cell * LOUPE_CELLS;
+    let gap = (20.0 * scale).round() as i32;
+    let below = (40.0 * scale).round() as i32; // room for the readout
+    let (ax, ay) = (at.0 as i32, at.1 as i32);
+    let x0 = if ax + gap + side <= sw as i32 { ax + gap } else { ax - gap - side };
+    let y0 = if ay + gap + side + below <= sh as i32 {
+        ay + gap
+    } else {
+        ay - gap - side - below
+    };
+    let half = LOUPE_CELLS / 2;
+    for gy in 0..LOUPE_CELLS {
+        for gx in 0..LOUPE_CELLS {
+            let c = px(gx - half, gy - half);
+            for y in (y0 + gy * cell).max(0)..(y0 + (gy + 1) * cell).min(sh as i32) {
+                let row = y as usize * sw;
+                for x in (x0 + gx * cell).max(0)..(x0 + (gx + 1) * cell).min(sw as i32) {
+                    buf[row + x as usize] = c;
+                }
+            }
+        }
+    }
+    // the picked cell gets a ring that reads on both light and dark pixels
+    let ring = if luma(px(0, 0)) > 140 { 0x000000 } else { 0xFFFFFF }; // allow-hex: contrast with an arbitrary screen pixel, not a theme colour
+    let (cx, cy) = (x0 + half * cell, y0 + half * cell);
+    frame_rect(buf, sw, sh, cx - 1, cy - 1, cx + cell + 1, cy + cell + 1, 1, ring);
+    let edge = qs_theme::pal().fg;
+    frame_rect(buf, sw, sh, x0 - 1, y0 - 1, x0 + side + 1, y0 + side + 1, 1, edge);
+    (x0, y0 + side)
+}
+
+fn luma(rgb: u32) -> u32 {
+    (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000
+}
+
+/// `#RRGGBB` for a canvas pixel.
+fn hex(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0xFF_FFFF)
+}
+
 /// Outcome of a finished overlay session.
 pub enum OverlayEvent {
     /// User picked an action on `sel`; annotations ride along for baking.
     Done(Rect, Action, Vec<Annotation>),
     /// Esc / click-without-drag / window close.
     Cancelled,
+    /// The copy key was pressed before any selection: the `#RRGGBB` of the
+    /// pixel under the pointer, for the host to put on the clipboard.
+    ColorPicked(String),
 }
 
 /// A live overlay session: one borderless window per monitor, created on
@@ -229,7 +299,8 @@ pub fn select_region(
                 if let Some(ev) = ov.window_event(id, event) {
                     self.out = Some(match ev {
                         OverlayEvent::Done(r, a, an) => Some((r, a, an)),
-                        OverlayEvent::Cancelled => None,
+                        // no host to copy it for: a pick ends the run like Esc
+                        OverlayEvent::Cancelled | OverlayEvent::ColorPicked(_) => None,
                     });
                     el.exit();
                 }
@@ -403,6 +474,11 @@ struct Session {
     /// accent + action keys from app config
     prefs: Prefs,
     result: Option<(Rect, Action, Vec<Annotation>)>,
+    /// `#RRGGBB` picked with the copy key before a selection existed
+    picked: Option<String>,
+    /// window index + surface px of the pointer, kept at full precision so
+    /// the loupe can pick single pixels on HiDPI monitors
+    hover_px: Option<(usize, f64, f64)>,
     done: bool,
     dirty: bool,
     wins: Vec<WinCtx>,
@@ -439,6 +515,8 @@ impl Session {
             mods: winit::keyboard::ModifiersState::empty(),
             prefs: Prefs::default(),
             result: None,
+            picked: None,
+            hover_px: None,
             done: false,
             dirty: false,
             wins: Vec::new(),
@@ -525,6 +603,9 @@ impl Session {
     fn outcome(&mut self) -> Option<OverlayEvent> {
         if !self.done {
             return None;
+        }
+        if let Some(c) = self.picked.take() {
+            return Some(OverlayEvent::ColorPicked(c));
         }
         Some(match self.result.take() {
             Some((r, a, an)) => OverlayEvent::Done(r, a, an),
@@ -790,6 +871,27 @@ impl Session {
             self.caret = text.len();
             self.dirty = true;
         }
+    }
+
+    /// Canvas pixel under the pointer, from the full-brightness frame.
+    fn hover_pixel(&self) -> Option<u32> {
+        let (wi, hx, hy) = self.hover_px?;
+        let w = self.wins.get(wi)?;
+        let (x, y) = self.canvas_xy(w, hx, hy);
+        let (cw, ch) = self.canvas_dims();
+        self.pixel_at(cw, ch, x, y)
+    }
+
+    /// Surface px in window `w` -> canvas px, the mapping `draw` uses.
+    fn canvas_xy(&self, w: &WinCtx, hx: f64, hy: f64) -> (i32, i32) {
+        let o = LogicalPoint::new(w.vrect.x, w.vrect.y).to_physical(&self.canvas_monitor());
+        let k = self.cscale / w.win.scale_factor();
+        ((o.x + hx * k) as i32, (o.y + hy * k) as i32)
+    }
+
+    fn pixel_at(&self, cw: usize, ch: usize, x: i32, y: i32) -> Option<u32> {
+        (x >= 0 && y >= 0 && (x as usize) < cw && (y as usize) < ch)
+            .then(|| self.bright[y as usize * cw + x as usize] & 0xFF_FFFF)
     }
 
     /// Physical dims of the `bright` canvas, for pixel-edit ops.
@@ -1253,6 +1355,48 @@ impl Session {
         if let Some(tb) = &self.toolbar {
             tb.paint(&mut buf, sw, sh, wctx.vrect, scale);
         }
+        // Loupe + colour readout while placing the selection's corners, and
+        // the output size while dragging. Only the monitor under the pointer
+        // draws them.
+        if self.sel.is_none() {
+            if let Some((_, hx, hy)) = self.hover_px.filter(|h| h.0 == i) {
+                let (ccx, ccy) = ((oxc + hx * k) as i32, (oyc + hy * k) as i32);
+                let (cw, ch) = (cw.max(0) as usize, ch.max(0) as usize);
+                let bright = &self.bright;
+                let at = |dx: i32, dy: i32| {
+                    let (x, y) = (ccx + dx, ccy + dy);
+                    if x >= 0 && y >= 0 && (x as usize) < cw && (y as usize) < ch {
+                        bright[y as usize * cw + x as usize] & 0xFF_FFFF
+                    } else {
+                        qs_theme::pal().popover
+                    }
+                };
+                let (lx, ly) = paint_loupe(&mut buf, sw, sh, (hx, hy), scale, at);
+                let v = wctx.vrect;
+                let text = match self.anchor {
+                    // physical px on this monitor = the saved image's size
+                    Some(a) => {
+                        let r = Rect::from_drag(a, self.cursor);
+                        format!(
+                            "{} \u{d7} {}",
+                            (r.w as f64 * scale).round(),
+                            (r.h as f64 * scale).round()
+                        )
+                    }
+                    None => format!(
+                        "{}   {}, {}",
+                        hex(at(0, 0)),
+                        hx.round(),
+                        hy.round()
+                    ),
+                };
+                let badge_at = Point::new(
+                    v.x + (lx as f64 / scale).round() as i32,
+                    v.y + (ly as f64 / scale).round() as i32 + 6,
+                );
+                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text);
+            }
+        }
         let v = wctx.vrect;
         let c = self.cursor;
         if self.sel.is_none()
@@ -1262,7 +1406,7 @@ impl Session {
             && c.y >= v.y
             && c.y < v.bottom()
         {
-            toolbar::paint_hint(&mut buf, sw, sh, v, scale, SELECT_HINT);
+            toolbar::paint_hint(&mut buf, sw, sh, v, scale, &select_hint(self.prefs.keys.copy));
         }
         let _ = buf.present();
     }
@@ -1336,6 +1480,18 @@ impl Session {
                 let l = PhysicalPoint::new(position.x, position.y)
                     .to_logical(&MonitorScale::new(self.wins[i].win.scale_factor()));
                 self.cursor = Point::new(v.x + l.x, v.y + l.y);
+                // before a selection the loupe follows the pointer: repaint
+                // the monitor it is on, and the one it just left
+                let prev = self.hover_px.map(|h| h.0);
+                self.hover_px = Some((i, position.x, position.y));
+                if self.sel.is_none() && self.anchor.is_none() {
+                    self.wins[i].win.request_redraw();
+                    if let Some(p) = prev.filter(|&p| p != i) {
+                        if let Some(w) = self.wins.get(p) {
+                            w.win.request_redraw();
+                        }
+                    }
+                }
                 if let Some(g) = &mut self.grabbed {
                     // incremental integer delta — no drift, no per-frame
                     // clone of `before`
@@ -1699,6 +1855,22 @@ impl Session {
                     self.finish(None);
                     return;
                 }
+                // Copy key before any selection: copy the colour under the
+                // pointer. No tool or action key is live yet, so it can't
+                // shadow one.
+                if self.sel.is_none() && self.anchor.is_none() {
+                    if let Key::Character(c) = &event.logical_key {
+                        let ch = c.chars().next().map(|c| c.to_ascii_lowercase());
+                        let plain = !self.mods.super_key() && !self.mods.control_key();
+                        if ch == Some(self.prefs.keys.copy) && plain {
+                            if let Some(rgb) = self.hover_pixel() {
+                                self.picked = Some(hex(rgb));
+                                self.done = true;
+                            }
+                            return;
+                        }
+                    }
+                }
                 // Enter = Done, the highlighted primary button (copy + save)
                 if matches!(event.logical_key, Key::Named(NamedKey::Enter))
                     && self.sel.is_some()
@@ -1778,5 +1950,44 @@ mod tests {
         assert_eq!(next_boundary(s, 2), 5);
         assert_eq!(next_boundary(s, s.len()), s.len());
         assert_eq!(prev_boundary(s, 0), 0);
+    }
+
+    #[test]
+    fn hex_drops_the_alpha_byte() {
+        assert_eq!(hex(0xFF1E90FF), "#1E90FF");
+        assert_eq!(hex(0x000000), "#000000");
+    }
+
+    /// Loupe on a 1x surface: cells are LOUPE_CELL px, the centre cell shows
+    /// the pixel under the pointer and gets a contrasting ring.
+    #[test]
+    fn the_loupe_magnifies_the_pixel_under_the_pointer() {
+        let (sw, sh) = (400usize, 400usize);
+        let mut buf = vec![0u32; sw * sh];
+        let px = |dx: i32, dy: i32| if (dx, dy) == (0, 0) { 0xFF0000 } else { 0x00FF00 };
+        let (lx, ly) = paint_loupe(&mut buf, sw, sh, (50.0, 50.0), 1.0, px);
+        let cell = LOUPE_CELL as i32;
+        let side = cell * LOUPE_CELLS;
+        // below-right of the pointer, readout corner under it
+        assert_eq!((lx, ly), (70, 70 + side));
+        let at = |x: i32, y: i32| buf[y as usize * sw + x as usize];
+        let centre = 70 + (LOUPE_CELLS / 2) * cell + cell / 2;
+        assert_eq!(at(centre, centre), 0xFF0000);
+        assert_eq!(at(70 + cell / 2, 70 + cell / 2), 0x00FF00);
+        // red is dark by luma, so the ring is white
+        let ring = 70 + (LOUPE_CELLS / 2) * cell - 1;
+        assert_eq!(at(ring, centre), 0xFFFFFF);
+    }
+
+    #[test]
+    fn the_loupe_flips_to_stay_on_the_surface() {
+        let (sw, sh) = (400usize, 400usize);
+        let mut buf = vec![0u32; sw * sh];
+        let side = LOUPE_CELL as i32 * LOUPE_CELLS;
+        let (lx, ly) = paint_loupe(&mut buf, sw, sh, (390.0, 390.0), 1.0, |_, _| 0x123456);
+        assert_eq!(lx, 390 - 20 - side);
+        assert_eq!(ly, 390 - 20 - side - 40 + side);
+        // nothing was drawn right of or below the pointer
+        assert!(buf[395 * sw + 395] == 0);
     }
 }

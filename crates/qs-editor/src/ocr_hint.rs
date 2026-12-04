@@ -7,6 +7,7 @@
 
 use image::RgbaImage;
 use qs_doc::{Document, PointF, RectF};
+use std::ops::Range;
 use std::sync::mpsc::{self, Receiver};
 
 /// One recognized line, already in document coordinates.
@@ -140,10 +141,16 @@ impl OcrHints {
     }
 
     /// Forget the lines; the next `ensure` recognizes again.
+    ///
+    /// A scan still in flight is dropped too: it read the previous image,
+    /// and a new document of the same size would otherwise accept its lines
+    /// (and Auto-Redact would black out the old positions).
     pub fn clear(&mut self) {
         self.lines.clear();
         self.key = None;
         self.last_error = None;
+        self.rx = None;
+        self.pending = None;
     }
 
     /// Indices of the lines whose text contains `query`, case-insensitively,
@@ -175,40 +182,12 @@ impl OcrHints {
             .iter()
             .map(|&i| {
                 let h = &self.lines[i];
-                if h.words.is_empty() {
-                    return vec![h.rect];
-                }
                 let hay = h.text.to_lowercase();
-                // Each word's span inside the line text, found by scanning
-                // forward — robust to separators `tidy` removed.
-                let mut spans = Vec::with_capacity(h.words.len());
-                let mut off = 0usize;
-                for (_, t) in &h.words {
-                    let tl = t.to_lowercase();
-                    match hay.get(off..).and_then(|s| s.find(&tl)) {
-                        Some(rel) => {
-                            let ws = off + rel;
-                            spans.push(ws..ws + tl.len());
-                            off = ws + tl.len();
-                        }
-                        None => return vec![h.rect],
-                    }
-                }
-                let rects: Vec<RectF> = h
-                    .words
-                    .iter()
-                    .zip(&spans)
-                    .filter(|(_, span)| {
-                        hay.match_indices(&needle)
-                            .any(|(ms, _)| span.start < ms + needle.len() && span.end > ms)
-                    })
-                    .map(|((r, _), _)| *r)
+                let ranges: Vec<Range<usize>> = hay
+                    .match_indices(&needle)
+                    .map(|(ms, m)| ms..ms + m.len())
                     .collect();
-                if rects.is_empty() {
-                    vec![h.rect]
-                } else {
-                    rects
-                }
+                word_rects_over(h, &hay, str::to_lowercase, &ranges)
             })
             .collect()
     }
@@ -247,67 +226,271 @@ impl OcrHints {
         tightest(0.0).or_else(|| tightest(2.0))
     }
 
-    /// Detect lines likely containing sensitive PII / credentials (emails,
-    /// IPv4 addresses, API keys / tokens, phone-like digit runs) for 1-click
-    /// Auto-Redact.
+    /// Word rects covering sensitive PII / credentials (emails, IPv4
+    /// addresses, API keys and tokens, JWTs, labelled passwords, phone and
+    /// card numbers) for 1-click Auto-Redact. Only the sensitive words are
+    /// covered, so a label such as "Email:" stays readable.
     pub fn sensitive_rects(&self) -> Vec<RectF> {
         self.lines
             .iter()
-            .filter(|h| is_sensitive_text(&h.text))
-            .map(|h| h.rect)
+            .flat_map(|h| {
+                let ranges = sensitive_spans(&h.text);
+                if ranges.is_empty() {
+                    Vec::new()
+                } else {
+                    word_rects_over(h, &h.text, str::to_string, &ranges)
+                }
+            })
             .collect()
     }
 }
 
-fn is_sensitive_text(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() {
-        return false;
+/// Rects of the words of `h` whose span inside `hay` overlaps one of
+/// `ranges`. `hay` is the line text after `norm`, and every word goes
+/// through the same `norm` so their byte spans agree.
+///
+/// Falls back to the line rect when the engine reported no word geometry or
+/// a word's text can't be mapped back (CJK lines lose their separator spaces
+/// under `tidy`): covering too much beats leaving a match visible.
+fn word_rects_over(
+    h: &Hint,
+    hay: &str,
+    norm: impl Fn(&str) -> String,
+    ranges: &[Range<usize>],
+) -> Vec<RectF> {
+    if h.words.is_empty() {
+        return vec![h.rect];
     }
-    let lower = t.to_lowercase();
-    // Explicit secret / token prefixes
-    for prefix in [
-        "sk-", "pk_", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "akia", "eyj",
-        "bearer ", "token=", "apikey=", "api_key=", "password=", "secret=",
-    ] {
-        if lower.contains(prefix) {
-            return true;
+    // Each word's span inside the line text, found by scanning forward —
+    // robust to separators `tidy` removed.
+    let mut spans = Vec::with_capacity(h.words.len());
+    let mut off = 0usize;
+    for (_, t) in &h.words {
+        let tn = norm(t);
+        match hay.get(off..).and_then(|s| s.find(&tn)) {
+            Some(rel) => {
+                let ws = off + rel;
+                spans.push(ws..ws + tn.len());
+                off = ws + tn.len();
+            }
+            None => return vec![h.rect],
         }
     }
-    for tok in t.split_whitespace() {
-        let tok = tok.trim_matches(|c: char| ",;:\"'()[]{}<>".contains(c));
-        // Email address: local@domain.tld
-        if let Some((local, domain)) = tok.split_once('@') {
-            if !local.is_empty() && domain.contains('.') && domain.len() >= 4 {
-                return true;
+    let rects: Vec<RectF> = h
+        .words
+        .iter()
+        .zip(&spans)
+        .filter(|(_, span)| ranges.iter().any(|m| span.start < m.end && span.end > m.start))
+        .map(|((r, _), _)| *r)
+        .collect();
+    if rects.is_empty() {
+        vec![h.rect]
+    } else {
+        rects
+    }
+}
+
+/// Labels whose next token is a secret: `Password: hunter2`.
+const SECRET_LABELS: [&str; 9] = [
+    "password", "passwd", "pwd", "pass", "pin", "otp", "token", "secret", "bearer",
+];
+
+/// `key=value` keys whose value is a secret: `api_key=abc123`.
+const SECRET_KEYS: [&str; 8] = [
+    "token", "apikey", "api_key", "access_token", "password", "passwd", "secret", "key",
+];
+
+/// Prefixes that mark a token as a vendor credential when they start it.
+const SECRET_PREFIXES: [&str; 12] = [
+    "sk-", "sk_live_", "sk_test_", "pk_live_", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_",
+    "xoxb-", "xoxp-", "glpat-",
+];
+
+/// Byte ranges of `text` that look sensitive. Tokens are whitespace
+/// separated, with surrounding punctuation trimmed; phone and card numbers
+/// may span several tokens ("0912 345 678").
+fn sensitive_spans(text: &str) -> Vec<Range<usize>> {
+    let toks = tokens(text);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let (r, tok) = (toks[i].0.clone(), toks[i].1);
+        // A label ("Password:", "Bearer") hides the token after it. The colon
+        // is required for the others: "pass" and "pin" are ordinary words.
+        let lower = tok.to_ascii_lowercase();
+        let labelled = SECRET_LABELS.contains(&lower.as_str())
+            && (lower == "bearer" || text[r.end..].starts_with(':'));
+        if labelled {
+            if let Some((next, _)) = toks.get(i + 1) {
+                out.push(next.clone());
+                i += 2;
+                continue;
             }
         }
-        // IPv4 address: a.b.c.d
-        let parts: Vec<&str> = tok.split('.').collect();
-        if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok()) {
-            return true;
+        if is_sensitive_token(tok) {
+            out.push(r);
+            i += 1;
+            continue;
         }
-        // Long high-entropy secret/key token (>= 24 hex/alnum chars with digits)
-        if tok.len() >= 24
-            && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            && tok.chars().any(|c| c.is_ascii_digit())
-            && tok.chars().any(|c| c.is_ascii_alphabetic())
+        // Phone and card numbers: a run of digit-ish tokens read together.
+        let mut j = i;
+        while j < toks.len() && is_number_piece(toks[j].1) {
+            j += 1;
+        }
+        if j > i {
+            let run = &text[toks[i].0.start..toks[j - 1].0.end];
+            if is_card_number(run) || is_phone_number(run) {
+                out.push(toks[i].0.start..toks[j - 1].0.end);
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whitespace-separated tokens with surrounding punctuation trimmed, each
+/// with its byte range in `text`.
+fn tokens(text: &str) -> Vec<(Range<usize>, &str)> {
+    const PUNCT: &str = ",;:\"'()[]{}<>";
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                let raw = &text[s..i];
+                let lead = raw.len() - raw.trim_start_matches(|c| PUNCT.contains(c)).len();
+                let trimmed = raw[lead..].trim_end_matches(|c| PUNCT.contains(c));
+                if !trimmed.is_empty() {
+                    out.push((s + lead..s + lead + trimmed.len(), trimmed));
+                }
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_sensitive_token(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if SECRET_PREFIXES.iter().any(|p| lower.starts_with(p) && tok.len() > p.len() + 8) {
+        return true;
+    }
+    // AWS access key id / Google API key.
+    if (tok.starts_with("AKIA") || tok.starts_with("ASIA"))
+        && tok.len() == 20
+        && tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        return true;
+    }
+    if tok.starts_with("AIza") && tok.len() >= 35 {
+        return true;
+    }
+    // JWT: three base64url segments, the first a JSON header (`eyJ`).
+    if tok.starts_with("eyJ") {
+        let segs: Vec<&str> = tok.split('.').collect();
+        if segs.len() == 3
+            && segs.iter().all(|s| {
+                !s.is_empty()
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            && tok.len() >= 30
         {
             return true;
         }
     }
-    // Phone number pattern: >= 9 digits in a short line
-    let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
-    if (9..=15).contains(&digits) && t.len() <= 24 {
-        let non_phone = t
-            .chars()
-            .filter(|c| !c.is_ascii_digit() && !" +-().".contains(*c))
-            .count();
-        if non_phone == 0 {
+    if let Some((k, v)) = tok.split_once('=') {
+        if SECRET_KEYS.contains(&k.to_ascii_lowercase().as_str()) && !v.is_empty() {
             return true;
         }
     }
-    false
+    // Email address: local@domain.tld
+    if let Some((local, domain)) = tok.split_once('@') {
+        if !local.is_empty()
+            && !domain.contains('@')
+            && domain.contains('.')
+            && domain.len() >= 4
+            && !domain.ends_with('.')
+        {
+            return true;
+        }
+    }
+    // IPv4 address: a.b.c.d (optionally with a port)
+    let host = tok.split(':').next().unwrap_or(tok);
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok()) {
+        return true;
+    }
+    // Long high-entropy key: >= 24 alnum chars mixing letters and digits.
+    tok.len() >= 24
+        && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && tok.chars().any(|c| c.is_ascii_digit())
+        && tok.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// A token that can be part of a phone or card number: digits and the
+/// separators people type between digit groups.
+fn is_number_piece(tok: &str) -> bool {
+    tok.chars().any(|c| c.is_ascii_digit())
+        && tok.chars().all(|c| c.is_ascii_digit() || "+-().".contains(c))
+}
+
+fn digits_of(run: &str) -> Vec<u32> {
+    run.chars().filter_map(|c| c.to_digit(10)).collect()
+}
+
+/// 13–19 digits in a card layout (one block, 4-4-4-4 with a short last
+/// group, or Amex 4-6-5) that pass the Luhn check, so order numbers and rows
+/// of dates are left alone.
+fn is_card_number(run: &str) -> bool {
+    let d = digits_of(run);
+    if !(13..=19).contains(&d.len()) || run.contains('.') {
+        return false;
+    }
+    let groups: Vec<usize> = run
+        .split([' ', '-'])
+        .filter(|g| !g.is_empty())
+        .map(str::len)
+        .collect();
+    let layout = match groups.as_slice() {
+        [_] => true,
+        [4, 6, 5] => true,
+        [first @ .., last] => first.iter().all(|&g| g == 4) && (1..=4).contains(last),
+        [] => false,
+    };
+    if !layout || groups.iter().sum::<usize>() != d.len() {
+        return false;
+    }
+    let sum: u32 = d
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &x)| {
+            if i % 2 == 1 {
+                let y = x * 2;
+                if y > 9 { y - 9 } else { y }
+            } else {
+                x
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
+}
+
+/// 9–15 digits written the way phone numbers are: with a leading `+`, `0`
+/// or `(`, or with `-` / parentheses between the groups. Space-separated
+/// numbers without one of those are table rows ("Qty 120 450 980") more often
+/// than phone numbers, and a bare run of digits is usually an ID.
+fn is_phone_number(run: &str) -> bool {
+    let n = digits_of(run).len();
+    if !(9..=15).contains(&n) || run.contains('.') {
+        return false;
+    }
+    let punctuated = run.chars().any(|c| "-()".contains(c));
+    run.starts_with('+') || run.starts_with('0') || punctuated
 }
 
 fn area(r: &RectF) -> f32 {
@@ -493,5 +676,106 @@ mod tests {
         };
         assert!(hints.find("").is_empty());
         assert!(hints.find("   ").is_empty());
+    }
+
+    /// The sensitive substrings `sensitive_spans` reports for `text`.
+    fn flagged(text: &str) -> Vec<&str> {
+        sensitive_spans(text).into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn sensitive_values_are_flagged_without_their_labels() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Email: an.nguyen@example.com", &["an.nguyen@example.com"]),
+            ("server 10.0.12.7:8080 is up", &["10.0.12.7:8080"]),
+            ("Phone: 0912 345 678", &["0912 345 678"]),
+            ("Call +84 912 345 678 now", &["+84 912 345 678"]),
+            ("(415) 555-2671", &["415) 555-2671"]),
+            ("Card 4111 1111 1111 1111 exp 12/29", &["4111 1111 1111 1111"]),
+            ("Password: hunter2", &["hunter2"]),
+            ("Authorization: Bearer abc.def.ghi", &["abc.def.ghi"]),
+            ("export API_KEY=s3cr3t", &["API_KEY=s3cr3t"]),
+            ("key sk-proj-abcdefghij123", &["sk-proj-abcdefghij123"]),
+            ("ghp_abcdefghijklmnop1234 pushed", &["ghp_abcdefghijklmnop1234"]),
+            ("id AKIAIOSFODNN7EXAMPLE", &["AKIAIOSFODNN7EXAMPLE"]),
+            (
+                "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+                &["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"],
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(&flagged(text), want, "for {text:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_is_not_flagged() {
+        for text in [
+            "Release v1.0.0 build 2026-12-04 10:30:00",
+            "Order #100234567 shipped",
+            "Invoice 4111111111111112 total 12.50",
+            "Hey Jude, nakia keyword passes the pin test",
+            "Token count: 12",
+            "Version 1.2.3.4567",
+            "see docs at example.com",
+            "Qty 120 450 980",
+            "100 200 300 400 500",
+            "2026 1204 2026 1205 0001",
+        ] {
+            assert!(flagged(text).is_empty(), "{text:?} flagged {:?}", flagged(text));
+        }
+    }
+
+    #[test]
+    fn sensitive_rects_cover_only_the_sensitive_words() {
+        let r = |x: f32| RectF::new(x, 0.0, 10.0, 10.0);
+        let hints = OcrHints {
+            lines: vec![Hint {
+                rect: RectF::new(0.0, 0.0, 100.0, 10.0),
+                text: "Phone: 0912 345 678".to_string(),
+                words: vec![
+                    (r(0.0), "Phone:".to_string()),
+                    (r(20.0), "0912".to_string()),
+                    (r(40.0), "345".to_string()),
+                    (r(60.0), "678".to_string()),
+                ],
+            }],
+            ..OcrHints::default()
+        };
+        assert_eq!(hints.sensitive_rects(), vec![r(20.0), r(40.0), r(60.0)]);
+    }
+
+    #[test]
+    fn sensitive_rects_fall_back_to_the_line_without_word_geometry() {
+        let hints = OcrHints {
+            lines: vec![
+                hint(0.0, 0.0, 100.0, 10.0, "mail me: a@b.io"),
+                hint(0.0, 20.0, 100.0, 10.0, "nothing here"),
+            ],
+            ..OcrHints::default()
+        };
+        assert_eq!(hints.sensitive_rects(), vec![RectF::new(0.0, 0.0, 100.0, 10.0)]);
+    }
+
+    #[test]
+    fn clear_drops_a_scan_of_the_previous_image() {
+        let key = Key {
+            w: 10,
+            h: 10,
+            scale: 1.0,
+            view: RectF::new(0.0, 0.0, 10.0, 10.0),
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut hints = OcrHints {
+            rx: Some(rx),
+            pending: Some(key),
+            ..OcrHints::default()
+        };
+        hints.clear();
+        let _ = tx.send((vec![hint(0.0, 0.0, 5.0, 5.0, "a@b.io")], None));
+        assert!(!hints.poll());
+        assert!(!hints.is_scanning());
+        assert!(hints.lines().is_empty());
+        assert!(hints.sensitive_rects().is_empty());
     }
 }

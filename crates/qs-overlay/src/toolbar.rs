@@ -427,6 +427,31 @@ pub fn paint_hint(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64
     label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
+/// Small dock holding `text`, its top-left at the virtual logical point
+/// `at`, pushed back inside `vrect` so it never leaves the monitor.
+pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, at: Point, text: &str) {
+    let px = 12.0;
+    let (w, h) = crate::annotate::text_extent(text, px, false);
+    let (bw, bh) = ((w + 20.0).round() as i32, (h + 10.0).round() as i32);
+    let x = at.x.min(vrect.right() - bw - 4).max(vrect.x + 4);
+    let y = at.y.min(vrect.bottom() - bh - 4).max(vrect.y + 4);
+    let r = Rect::new(x, y, bw as u32, bh as u32);
+    let mut cv = Canvas {
+        buf,
+        w: sw,
+        h: sh,
+        scale,
+    };
+    paint_dock(
+        &mut cv,
+        (r.x - vrect.x) as f64,
+        (r.y - vrect.y) as f64,
+        r.w as f64,
+        r.h as f64,
+    );
+    label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
+}
+
 /// Paint the unified Apple Liquid Glass floating dock behind all toolbar items.
 fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
     let s = cv.scale;

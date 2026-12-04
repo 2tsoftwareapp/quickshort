@@ -99,6 +99,7 @@ enum Sw {
     Login,
     AutoUpd,
     CopySave,
+    RecordGif,
 }
 
 impl Sw {
@@ -107,6 +108,7 @@ impl Sw {
             Sw::Login => 0,
             Sw::AutoUpd => 1,
             Sw::CopySave => 2,
+            Sw::RecordGif => 3,
         }
     }
 }
@@ -188,7 +190,7 @@ pub struct Settings {
     update_ver: Option<String>,
     last_pos: (f64, f64),
     /// switch knob positions 0..1, eased toward the config values
-    sw_t: [f64; 3],
+    sw_t: [f64; 4],
     /// recording pulse phase (advanced per frame)
     pulse: f64,
     /// a bare key was pressed while recording — hint a modifier is required
@@ -282,6 +284,7 @@ impl Settings {
                 cfg.launch_at_login as u8 as f64,
                 cfg.auto_update as u8 as f64,
                 cfg.copy_after_save as u8 as f64,
+                cfg.record_gif as u8 as f64,
             ],
             pulse: 0.0,
             want_mod: false,
@@ -360,6 +363,7 @@ impl Settings {
             cfg.launch_at_login as u8 as f64,
             cfg.auto_update as u8 as f64,
             cfg.copy_after_save as u8 as f64,
+            cfg.record_gif as u8 as f64,
         ];
         let mut animating = self.recording.is_some();
         for (t, &want) in self.sw_t.iter_mut().zip(&targets) {
@@ -636,7 +640,7 @@ struct View<'a> {
     want_mod: bool,
     drop_open: Option<Drop>,
     confirm: Option<Hit>,
-    sw_t: [f64; 3],
+    sw_t: [f64; 4],
     stats: (usize, u64),
     disk: Option<(u64, u64)>,
     update_ver: Option<&'a str>,

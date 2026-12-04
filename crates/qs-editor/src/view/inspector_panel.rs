@@ -400,27 +400,10 @@ impl EditorApp {
                                     crate::icons::ActionIcon::ScanLine,
                                     "Auto-Redact (OCR)",
                                     true,
-                                    "Scan text with OCR and blackout emails, IPs, tokens, and phone numbers",
+                                    "Scan text with OCR and black out emails, IPs, keys, passwords, phone and card numbers",
                                 )
                                 {
-                                    self.ocr_hints.ensure(
-                                        self.doc.editor.doc(),
-                                        &self.doc.base,
-                                        &self.prefs.ocr_lang,
-                                    );
-                                    self.ocr_hints.poll();
-                                    if self.ocr_hints.is_scanning() {
-                                        self.show_toast("Scanning text with OCR… click again in a moment");
-                                    } else {
-                                        let rects = self.ocr_hints.sensitive_rects();
-                                        let n = self.doc.editor.add_redactions(&rects, qs_doc::BlurMode::Solid);
-                                        if n > 0 {
-                                            self.touch();
-                                            self.show_toast(format!("Auto-redacted {n} sensitive item(s)"));
-                                        } else {
-                                            self.show_toast("No sensitive text detected");
-                                        }
-                                    }
+                                    self.auto_redact();
                                 }
                                 ui.add_space(6.0);
                                 if qa_button(
@@ -448,6 +431,17 @@ impl EditorApp {
                                     } else {
                                         self.show_toast("No UI blocks detected");
                                     }
+                                }
+                                ui.add_space(6.0);
+                                if qa_button(
+                                    ui,
+                                    crate::icons::ActionIcon::QrCode,
+                                    "Read QR Code",
+                                    false,
+                                    "Decode the QR codes in this capture and copy their contents",
+                                )
+                                {
+                                    self.read_qr_codes();
                                 }
                                 ui.add_space(6.0);
                                 if qa_button(
