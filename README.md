@@ -39,7 +39,7 @@ No Electron, no runtime, no model downloads.
 | **Multi-monitor selection** | Drag across monitor boundaries — per-monitor crops stitched through a virtual coordinate space |
 | **Full physical resolution** | Retina and mixed-DPI captured and stitched at native framebuffer pixels, never downsampled |
 | **Scrolling capture** | `⌘G` re-grabs while you scroll, stitching frames into one tall image — docs, threads, chat logs |
-| **Screen recording** | `⌘R` records the region to mp4 at 15fps — PipeWire push on GNOME/portal Wayland, re-capture polling elsewhere; `ffmpeg` encodes on a worker, dropping frames rather than shortening the clip; optionally a GIF copy next to each mp4 |
+| **Screen recording** | `⌘R` records the region to mp4 at 15fps — PipeWire push on GNOME/portal Wayland, re-capture polling elsewhere; `ffmpeg` encodes on a worker, dropping frames rather than shortening the clip; optionally a GIF copy next to each mp4. **Trim** on the result card cuts the clip to a new mp4 or GIF, leaving the recording untouched |
 | **Pixel loupe** | Before you drag, a loupe magnifies the pixels under the pointer with their `#RRGGBB` and position; `C` copies the colour. While dragging it shows the output size in pixels |
 | **Native Wayland** | `zwlr_screencopy` in-process on Hyprland/Sway/Niri/River/labwc — instant, no consent dialog; mutter ScreenCast on GNOME; the portal is the last resort |
 
@@ -62,6 +62,7 @@ No Electron, no runtime, no model downloads.
 | **Google Drive** | Opt-in alternative: images land in a `Quickshort` folder in *your* Drive (`drive.file` scope only), share again to revoke |
 | **OCR** | Vision on macOS, `Windows.Media.Ocr` on Windows, Tesseract on Linux with script auto-detection — nothing ships in the binary |
 | **Auto-Redact** | One click blacks out emails, IPs, API keys and tokens, JWTs, labelled passwords, phone and card numbers (Luhn-checked) — only the sensitive words, so their labels stay readable |
+| **Translate Text** | Opens the recognized text (or the selected region's) in Google Translate in your browser — nothing is sent until you click |
 | **QR codes** | *Read QR Code* decodes every QR in the capture (light-on-dark too) and copies the contents |
 | **Pin & beautify** | Float a capture as an always-on-top reference, or mount it on a soft gradient backdrop with rounded corners and a drop shadow |
 
@@ -322,7 +323,8 @@ asset with ed25519 when `QS_ED25519_KEY` is provisioned.
 
 Everything runs locally — captures, OCR and settings never leave your
 machine. The only outbound traffic: a share upload you trigger (kept 30
-days after its last view on a Cloudflare Worker, or your own Drive), an
+days after its last view on a Cloudflare Worker, or your own Drive),
+recognized text you open in Google Translate (your browser sends it), an
 opt-in bug report (a public
 GitHub issue), and a daily release check. No analytics, no accounts.
 Full policy: [docs/privacy.html](docs/privacy.html) ·

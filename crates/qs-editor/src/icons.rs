@@ -82,6 +82,8 @@ pub enum ActionIcon {
     Sparkles,
     /// QR code — Read QR Code in Quick Actions.
     QrCode,
+    /// Two scripts — Translate Text in Quick Actions.
+    Languages,
 }
 
 /// Logical box each icon is drawn into, centred on `c`.
@@ -149,6 +151,7 @@ fn action_paths(icon: ActionIcon) -> &'static [StrokePath] {
         ActionIcon::ScanLine => qs_icons::SCAN_LINE,
         ActionIcon::Sparkles => qs_icons::SPARKLES,
         ActionIcon::QrCode => qs_icons::QR_CODE,
+        ActionIcon::Languages => qs_icons::LANGUAGES,
     }
 }
 

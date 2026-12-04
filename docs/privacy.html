@@ -43,13 +43,14 @@
 
 <main class="policy">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: November 2026 · Tiếng Việt bên dưới</p>
+  <p class="updated">Last updated: December 2026 · Tiếng Việt bên dưới</p>
 
   <h2>The short version</h2>
   <p>Quickshort runs on your machine. Screenshots, annotations, OCR results, and
-  settings stay local. Three kinds of traffic exist: an image you share (to our
-  share worker, or to your own Google Drive if you opt in), a bug report you
-  send, and a daily update check against GitHub Releases. The app has
+  settings stay local. Four kinds of traffic exist: an image you share (to our
+  share worker, or to your own Google Drive if you opt in), recognized text you
+  open in Google Translate, a bug report you send, and a daily update check
+  against GitHub Releases. The app has
   no analytics, no tracking, and no accounts.</p>
 
   <h2>What stays on your device</h2>
@@ -97,6 +98,14 @@
   privacy policy applies to data in your Drive; nothing passes through
   Quickshort servers.</p>
 
+  <h3>Translate Text</h3>
+  <p>The editor's <strong>Translate Text</strong> button opens Google Translate
+  in your browser with the recognized text of the capture (or of the selected
+  region) in the address. The app itself sends nothing: your browser makes the
+  request, so the text reaches Google and stays in your browser history like
+  any page you open. Only the text is sent, never the image, and only up to
+  the first 1,500 characters.</p>
+
   <h3>Bug report</h3>
   <p>The report form sends your app version, OS and architecture, a diagnostics
   bundle, and your note to the <code>quickshort-report</code> worker, which
@@ -114,7 +123,7 @@
   <h2>Third parties</h2>
   <ul>
     <li>Cloudflare runs the share and report workers and stores shared images. Its standard edge request logs apply.</li>
-    <li>Google stores images you share through your own Drive, if you opt in.</li>
+    <li>Google stores images you share through your own Drive, if you opt in, and receives the text you open in Google Translate.</li>
     <li>GitHub serves release downloads, update checks, public issues, and this site (GitHub Pages).</li>
     <li>This website loads fonts from Google Fonts. The app itself loads no remote resources.</li>
   </ul>
@@ -126,22 +135,22 @@
 
   <h2>Your controls</h2>
   <ul>
-    <li>Nothing uploads unless you press Share or send a bug report.</li>
+    <li>Nothing uploads unless you press Share or Translate Text, or send a bug report.</li>
     <li>A shared link expires on its own. Deleting your local copy under <code>shared/</code> does not affect it.</li>
     <li>To remove a public bug report or a shared image early, open an issue on GitHub and it gets deleted.</li>
   </ul>
 
   <h2>Chính sách bảo mật</h2>
   <p>Mọi thứ nằm trên máy bạn: ảnh chụp, chú thích, kết quả OCR, cấu hình. Ra
-  mạng chỉ khi bạn bấm Share, bấm gửi báo lỗi, hoặc lúc app tự hỏi GitHub xem
-  có bản mới (một lần mỗi ngày). Ngoài ra không có analytics hay tài khoản
+  mạng chỉ khi bạn bấm Share, bấm Translate Text, bấm gửi báo lỗi, hoặc lúc app
+  tự hỏi GitHub xem có bản mới (một lần mỗi ngày). Ngoài ra không có analytics hay tài khoản
   gì.</p>
   <ul>
     <li>Ảnh Share được nén WebP rồi up lên Cloudflare Worker, nằm trong Cloudflare R2 (metadata trong Workers KV) và <strong>tự xoá 30 ngày sau lần xem cuối</strong> (trần cứng 90 ngày). Link là một ID ngẫu nhiên 128-bit: ai có link đều xem được, nên đừng share thứ cần giữ kín. IP của bạn được ghi vào một khoá rate-limit sống 2 ngày, dùng để chặn quá 30 share mỗi ngày.</li>
     <li>Nếu bật <strong>Share Links via Google Drive</strong>: bạn đăng nhập Google của chính mình, ảnh được tải vào thư mục <code>Quickshort</code> trong Drive của bạn (ai có link đều xem được), tốn dung lượng Drive của bạn và nằm đó tới khi bạn xoá. App chỉ xin quyền <code>drive.file</code>, chỉ thấy file do app tạo. Token lưu trên máy trong <code>gdrive.json</code>; <strong>Disconnect Google Drive</strong> thu hồi token và xoá file này.</li>
     <li>Báo lỗi gồm version, OS, diagnostics và ghi chú bạn nhập, đăng thành một <strong>GitHub issue công khai</strong>. Đừng dán mật khẩu hay token vào đó.</li>
     <li>Kiểm tra cập nhật là một request tới GitHub Releases; GitHub thấy IP của bạn. Muốn tắt thì đặt <code>auto_update = false</code> trong <code>config.toml</code>.</li>
-    <li>OCR chạy ngay trên máy (Vision trên macOS, Windows.Media.Ocr trên Windows, Tesseract trên Linux). Ảnh và chữ không đi đâu cả.</li>
+    <li>OCR chạy ngay trên máy (Vision trên macOS, Windows.Media.Ocr trên Windows, Tesseract trên Linux). Ảnh và chữ không đi đâu cả, trừ khi bạn bấm <strong>Translate Text</strong>: khi đó trình duyệt mở Google Translate với chữ đã nhận dạng (tối đa 1.500 ký tự, không gửi ảnh), và chữ này nằm trong lịch sử trình duyệt.</li>
   </ul>
 
   <h2>Contact</h2>

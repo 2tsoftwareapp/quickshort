@@ -20,6 +20,8 @@ mod state;
 pub mod styles;
 pub mod templates;
 pub mod theme;
+pub mod translate;
+pub mod trim;
 pub mod toolbar;
 
 pub use app::EditorApp;
@@ -58,6 +60,27 @@ pub fn run_editor(
         native_options,
         Box::new(|cc| Ok(Box::new(EditorApp::new(doc, base, doc_path, cc)))),
     )
+}
+
+/// Open a recording in the trim view.
+pub fn open_video(path: impl AsRef<Path>) -> anyhow::Result<()> {
+    let p = path.as_ref().to_path_buf();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png"))
+        .expect("embedded Quickshort app icon must be a valid PNG");
+    let native_options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(format!("Trim — {}", p.display()))
+            .with_icon(icon)
+            .with_inner_size([900.0, 640.0])
+            .with_min_inner_size([560.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Quickshort Trim",
+        native_options,
+        Box::new(move |cc| Ok(Box::new(trim::TrimApp::new(p, cc)))),
+    )
+    .map_err(|e| anyhow::anyhow!("Trim view error: {e:?}"))
 }
 
 /// Open an existing file (.qsdoc or image) in the editor window.

@@ -74,39 +74,6 @@ pub fn run(sel: Rect, dir: &Path, stop: Arc<AtomicBool>) -> Result<(RgbaImage, P
     }
 }
 
-/// GIF frame rate and maximum width: a GIF holds a full palette image per
-/// frame, so the mp4's 15fps at full size would be several times its size.
-const GIF_FPS: u32 = 10;
-const GIF_MAX_W: u32 = 960;
-
-/// Convert a finished recording to a GIF next to it (same stem, `.gif`).
-/// One ffmpeg pass builds a palette from the clip and maps every frame onto
-/// it, which keeps text in screen recordings crisp at 256 colours.
-pub fn gif_from_mp4(mp4: &Path) -> Result<PathBuf> {
-    let gif = mp4.with_extension("gif");
-    let filter = format!(
-        "fps={GIF_FPS},scale='min({GIF_MAX_W},iw)':-2:flags=lanczos,split[a][b];\
-         [a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
-    );
-    let out = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(mp4)
-        .args(["-filter_complex", &filter, "-loop", "0"])
-        .arg(&gif)
-        .stdin(Stdio::null())
-        .output()
-        .context("spawn ffmpeg (is it installed?)")?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&gif);
-        bail!(
-            "ffmpeg exited with {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(gif)
-}
-
 /// The GIF a finished recording asked for: `None` when GIFs are off or the
 /// recording itself failed.
 pub type GifResult = Option<Result<PathBuf, String>>;
@@ -115,7 +82,7 @@ pub type GifResult = Option<Result<PathBuf, String>>;
 /// the UI thread never waits on ffmpeg.
 pub fn gif_for(rec: &Result<(RgbaImage, PathBuf, u64), String>, want: bool) -> GifResult {
     match rec {
-        Ok((_, mp4, _)) if want => Some(gif_from_mp4(mp4).map_err(|e| format!("{e:#}"))),
+        Ok((_, mp4, _)) if want => Some(qs_core::video::gif(mp4, None)),
         _ => None,
     }
 }
@@ -255,37 +222,6 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// ffmpeg's synthetic source → mp4 → GIF; checks the GIF header and the
-    /// width cap. Needs ffmpeg on PATH:
-    /// `cargo test -p qs-app gif_from_mp4_writes_a_capped_gif -- --ignored`
-    #[test]
-    #[ignore]
-    fn gif_from_mp4_writes_a_capped_gif() {
-        let dir = std::env::temp_dir().join(format!("qs-gif-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mp4 = dir.join("clip.mp4");
-        let st = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-            .arg("testsrc=size=1280x720:rate=15:duration=1")
-            .args(["-pix_fmt", "yuv420p"])
-            .arg(&mp4)
-            .status()
-            .unwrap();
-        assert!(st.success());
-        let res = gif_from_mp4(&mp4);
-        let check = || -> (Vec<u8>, u16) {
-            let gif = res.as_ref().unwrap();
-            let bytes = std::fs::read(gif).unwrap();
-            let w = u16::from_le_bytes([bytes[6], bytes[7]]);
-            (bytes[..6].to_vec(), w)
-        };
-        let outcome = std::panic::catch_unwind(check);
-        let _ = std::fs::remove_dir_all(&dir);
-        let (magic, w) = outcome.unwrap();
-        assert_eq!(magic, b"GIF89a");
-        assert_eq!(u32::from(w), GIF_MAX_W);
-    }
 
     #[test]
     fn gif_note_keeps_the_recording_apart_from_the_gif() {

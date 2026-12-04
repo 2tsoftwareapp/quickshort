@@ -50,10 +50,15 @@ impl Host {
         self.rec = None;
         let _ = sel;
         match res {
-            Ok((_img, path, _dur_s)) => {
+            Ok((img, path, _dur_s)) => {
                 self.rebuild_menu();
                 let note = crate::record::gif_note(&gif);
-                self.toast_done(el, format!("Recording saved {}{note}", file_label(&path)), true);
+                let msg = format!("Recording saved {}{note}", file_label(&path));
+                // the card's Trim opens the clip in the editor's trim view
+                self.open_card(el, img, &msg, Some(path));
+                if let Some(c) = &mut self.card {
+                    c.set_video();
+                }
             }
             Err(e) => self.toast_done(el, format!("Recording failed: {e}"), false),
         }
