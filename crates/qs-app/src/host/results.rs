@@ -6,6 +6,12 @@ use super::*;
 impl Host {
     pub(super) fn on_revoke_done(&mut self, el: &ActiveEventLoop, res: Result<(), String>, e: crate::share::ShareEntry) {
 
+        // a failed revoke leaves the link live: keep its key so the user
+        // can try again
+        if let Err(err) = res {
+            self.toast_done(el, format!("Revoke failed: {err}"), false);
+            return;
+        }
         self.shares.remove_url(&e.url);
         self.shares.save();
         if self.card_share.as_ref().is_some_and(|c| c.url == e.url) {
@@ -14,13 +20,8 @@ impl Host {
                 c.set_shared(false);
             }
         }
-        match res {
-            Ok(()) => self.toast_done(el, "Link revoked".to_string(), true),
-            // still drop local state — a 404 means it's already
-            // gone, anything else is transient
-            Err(err) => self.toast_done(el, format!("Revoke: {err}"), false),
-        }
-            
+        self.rebuild_menu();
+        self.toast_done(el, "Link revoked".to_string(), true);
     }
 
     pub(super) fn on_quick_share(&mut self, _el: &ActiveEventLoop, res: Result<crate::share::SharedLink, String>) {
@@ -30,18 +31,14 @@ impl Host {
         match res {
             Ok(link) => {
                 actions::copy_text(&link.url, false);
-                // card shots may be unsaved — the keyless path
-                // just won't rehydrate after a restart
+                // card shots may be unsaved — the entry then has no path
                 let e = crate::share::entry(c.saved_path().unwrap_or_default(), &link);
                 self.card_share = Some(e.clone());
-                if !e.path.as_os_str().is_empty() {
-                    self.shares.put(e);
-                    self.shares.save();
-                }
                 c.set_shared(true);
-                c.notify(&format!(
-                    "Link copied — {} (Share again to revoke)", link.note()
-                ));
+                c.notify(&format!("Link copied — {}", link.note()));
+                self.shares.put(e);
+                self.shares.save();
+                self.rebuild_menu();
             }
             Err(e) => c.notify(&format!("Share failed: {e}")),
         }
@@ -110,8 +107,9 @@ impl Host {
                 }
                 Outcome::Shared(link, path) => {
                     let e = crate::share::entry(path.clone(), &link);
-                    self.shares.put(e.clone());
+                    self.shares.put(e);
                     self.shares.save();
+                    self.rebuild_menu();
                     self.toast_done(
                         el,
                         format!("Link copied — {}", link.note()),
@@ -290,8 +288,8 @@ match res {
         }
     }
 
-    /// Kill a live share link off-thread. The ledger entry drops
-    /// regardless of network success — a dead link is a dead link.
+    /// Kill a live share link off-thread. The ledger entry drops once the
+    /// service confirms the image is gone (`on_revoke_done`).
     pub(super) fn revoke(
         &mut self,
         _el: &ActiveEventLoop,
@@ -303,9 +301,7 @@ match res {
             .clone();
         let px = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = sm
-                .revoke(&e.url, &e.delete_key)
-                .map_err(|err| err.to_string());
+            let res = sm.revoke(&e).map_err(|err| format!("{err:#}"));
             let _ = px.send_event(HostEvent::RevokeDone(res, e));
         });
     }

@@ -25,6 +25,8 @@ pub struct SharedLink {
     pub delete_key: String,
     /// seconds until the worker drops the image (KV TTL)
     pub expires_s: u64,
+    /// extension of the stored image — revoke addresses the raw image
+    pub ext: String,
 }
 
 /// Stateless — every call is a plain upload. `Arc`-shaped because the
@@ -57,7 +59,7 @@ impl ShareManager {
         let webp = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
             .encode(WEBP_QUALITY)
             .to_vec();
-        match upload(&endpoint, &webp, "image/webp") {
+        match upload(&endpoint, &webp, "webp") {
             Ok(link) => Ok(link),
             // a worker running the old png-only build rejects webp with
             // 415 — fall back to PNG so share keeps working until the
@@ -67,27 +69,22 @@ impl ShareManager {
                 image::DynamicImage::ImageRgba8(img.clone())
                     .write_to(&mut png, image::ImageFormat::Png)
                     .context("png encode failed")?;
-                upload(&endpoint, &png.into_inner(), "image/png")
+                upload(&endpoint, &png.into_inner(), "png")
             }
             Err(e) => Err(e),
         }
     }
 
-    /// Delete a previously shared image. `url` is the share link and
-    /// `delete_key` the token returned at upload. Idempotent — deleting
-    /// an already-expired link is a silent no-op.
-    pub fn revoke(&self, url: &str, delete_key: &str) -> Result<()> {
-        if let Some(id) = delete_key.strip_prefix(crate::gdrive::KEY_PREFIX) {
+    /// Delete a previously shared image. Idempotent — deleting an
+    /// already-expired link is a silent no-op.
+    pub fn revoke(&self, e: &ShareEntry) -> Result<()> {
+        if let Some(id) = e.delete_key.strip_prefix(crate::gdrive::KEY_PREFIX) {
             return crate::gdrive::delete(id);
         }
         let endpoint = std::env::var("QS_SHARE_URL").unwrap_or_else(|_| ENDPOINT.into());
-        // strip the endpoint origin so an override still lands on /s/…
-        let path = url
-            .strip_prefix(ENDPOINT)
-            .or_else(|| url.strip_prefix("https://quickshort-share.tx001-dev.workers.dev"))
-            .unwrap_or(url);
-        match ureq::delete(format!("{endpoint}{path}"))
-            .header("x-delete-key", delete_key)
+        let target = delete_url(&endpoint, &e.url, &e.ext)?;
+        match ureq::delete(target)
+            .header("x-delete-key", &e.delete_key)
             .call()
         {
             Ok(_) => Ok(()),
@@ -98,9 +95,22 @@ impl ShareManager {
     }
 }
 
-fn upload(endpoint: &str, body: &[u8], content_type: &str) -> Result<SharedLink> {
+/// The worker takes DELETE on the raw image (`/s/<id>.<ext>`), not on the
+/// landing page the user was given. A DELETE on the page answers 404, which
+/// reads as "already gone", so the path must be exact.
+fn delete_url(endpoint: &str, page_url: &str, ext: &str) -> Result<String> {
+    // keep only the id: links minted on an older origin still revoke
+    let (_, id) = page_url
+        .rsplit_once("/s/")
+        .context("not a share link, cannot revoke")?;
+    // entries written before `ext` was recorded were uploaded as WebP
+    let ext = if ext.is_empty() { "webp" } else { ext };
+    Ok(format!("{endpoint}/s/{id}.{ext}"))
+}
+
+fn upload(endpoint: &str, body: &[u8], ext: &str) -> Result<SharedLink> {
     let mut resp = ureq::post(format!("{endpoint}/u"))
-        .content_type(content_type)
+        .content_type(format!("image/{ext}"))
         .send(body)
         .context("share upload failed")?;
     let v: serde_json::Value = resp.body_mut().read_json().context("bad share response")?;
@@ -109,10 +119,11 @@ fn upload(endpoint: &str, body: &[u8], content_type: &str) -> Result<SharedLink>
             .as_str()
             .map(str::to_owned)
             .context("share response has no url")?,
-        // empty on old workers that predate delete support — revoke()
-        // against them returns 404 which is treated as gone
+        // empty on old workers that predate delete support — such links
+        // are not offered for revoke and can only expire
         delete_key: v["delete_key"].as_str().unwrap_or_default().to_owned(),
         expires_s: v["expires_in"].as_u64().unwrap_or(0),
+        ext: ext.to_owned(),
     })
 }
 
@@ -140,11 +151,35 @@ pub struct ShareEntry {
     /// unix timestamp the worker stops serving at
     #[serde(default)]
     pub expires_at: u64,
+    /// stored image extension — empty in ledgers written by older builds
+    #[serde(default)]
+    pub ext: String,
+}
+
+impl ShareEntry {
+    /// Menu label: the source file, plus enough of the link id to tell
+    /// two shares of the same shot apart.
+    pub fn label(&self) -> String {
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Unsaved capture".to_string());
+        let id: String = self
+            .url
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(6)
+            .collect();
+        format!("{name}  ({id})")
+    }
 }
 
 /// `shares.json` next to `config.toml` — the set of links this install
-/// can still revoke. Entries age out on their own expiry or when the
-/// backing file is deleted from disk.
+/// can still revoke. Entries age out on their own expiry only: deleting
+/// the local file does not take the link down, so the key must stay.
 pub struct ShareStore {
     entries: Vec<ShareEntry>,
     dirty: bool,
@@ -169,35 +204,40 @@ impl ShareStore {
         }
     }
 
-    /// Entry for an on-disk shot, if a live link exists for it.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn get(&self, path: &std::path::Path) -> Option<&ShareEntry> {
+    /// Links that can still be revoked, newest first.
+    pub fn revocable(&self) -> impl Iterator<Item = &ShareEntry> {
+        let now = unix_now();
         self.entries
             .iter()
-            .find(|e| e.path == path && e.expires_at > unix_now())
+            .rev()
+            .filter(move |e| !e.delete_key.is_empty() && e.expires_at > now)
+    }
+
+    pub fn find_url(&self, url: &str) -> Option<&ShareEntry> {
+        self.entries.iter().find(|e| e.url == url)
     }
 
     pub fn put(&mut self, e: ShareEntry) {
-        // one live link per file — re-sharing replaces the stale record
-        self.entries.retain(|x| x.path != e.path);
+        // keyed by link: sharing a file again leaves the earlier link live,
+        // so its delete key has to survive too
+        self.entries.retain(|x| x.url != e.url);
         self.entries.push(e);
         self.dirty = true;
     }
 
-    /// Drop the record for `url` (revoked, expired, or file gone).
+    /// Drop the record for `url` (revoked or expired).
     pub fn remove_url(&mut self, url: &str) {
         let before = self.entries.len();
         self.entries.retain(|e| e.url != url);
         self.dirty |= self.entries.len() != before;
     }
 
-    /// Flush if dirty; dead entries (expired or missing file) are
-    /// pruned on the way out so the file self-cleans.
+    /// Flush if dirty; expired entries are pruned on the way out so the
+    /// file self-cleans.
     pub fn save(&mut self) {
         let now = unix_now();
         let before = self.entries.len();
-        self.entries
-            .retain(|e| e.expires_at > now && e.path.exists());
+        self.entries.retain(|e| e.expires_at > now);
         self.dirty |= self.entries.len() != before;
         if !self.dirty {
             return;
@@ -232,5 +272,56 @@ pub fn entry(path: PathBuf, link: &SharedLink) -> ShareEntry {
         } else {
             unix_now() + link.expires_s
         },
+        ext: link.ext.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "https://share.2tsoftware.app/s/0123456789abcdef0123456789abcdef";
+
+    fn live(url: &str, path: &str) -> ShareEntry {
+        ShareEntry {
+            path: path.into(),
+            url: url.into(),
+            delete_key: "k".into(),
+            expires_at: unix_now() + 60,
+            ext: "webp".into(),
+        }
+    }
+
+    #[test]
+    fn revoke_targets_the_raw_image_not_the_page() {
+        assert_eq!(
+            delete_url(ENDPOINT, PAGE, "png").unwrap(),
+            format!("{PAGE}.png")
+        );
+        // old ledger entries carry no extension
+        assert_eq!(
+            delete_url(ENDPOINT, PAGE, "").unwrap(),
+            format!("{PAGE}.webp")
+        );
+        // a link from the retired origin is revoked on the current one
+        let old = "https://quickshort-share.tx001-dev.workers.dev/s/abc";
+        assert_eq!(
+            delete_url(ENDPOINT, old, "webp").unwrap(),
+            format!("{ENDPOINT}/s/abc.webp")
+        );
+        assert!(delete_url(ENDPOINT, "https://example.com/x", "webp").is_err());
+    }
+
+    #[test]
+    fn every_link_stays_revocable() {
+        let mut store = ShareStore {
+            entries: Vec::new(),
+            dirty: false,
+        };
+        store.put(live("u/s/one", "shot.png"));
+        store.put(live("u/s/two", "shot.png"));
+        store.put(live("u/s/three", ""));
+        let urls: Vec<&str> = store.revocable().map(|e| e.url.as_str()).collect();
+        assert_eq!(urls, ["u/s/three", "u/s/two", "u/s/one"]);
     }
 }

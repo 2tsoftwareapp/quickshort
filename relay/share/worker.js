@@ -7,9 +7,11 @@
 //                         ad, optional ad-network slot (ADS_ENABLED).
 // GET    /s/<id>.<ext> -> raw image bytes (ext = webp|png). This is
 //                         what og:image and chat unfurlers fetch.
-// DELETE /s/<id>.<ext> -> revoke early; needs the X-Delete-Key header
+// DELETE /s/<id>[.<ext>] -> revoke early; needs the X-Delete-Key header
 //                         that only the uploader received. KV stores
-//                         SHA-256(key), never the key itself.
+//                         SHA-256(key), never the key itself. The page
+//                         path is accepted because released clients
+//                         (<= 0.4.4) delete the link they were given.
 //
 // Retention: a daily cron drops shares nobody requested in
 // RETENTION_S (30 d). Reads refresh meta.last_access throttled to
@@ -36,11 +38,12 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === "POST" && url.pathname === "/u") return upload(req, env, ctx, url);
-    const raw = parseRawPath(url);
-    if (raw) {
-      if (req.method === "GET") return serveRaw(raw, env, ctx);
-      if (req.method === "DELETE") return revoke(req, raw, env, ctx);
+    if (req.method === "DELETE") {
+      const id = parseShareId(url);
+      if (id) return revoke(req, id, env);
     }
+    const raw = parseRawPath(url);
+    if (raw && req.method === "GET") return serveRaw(raw, env, ctx);
     if (req.method === "GET" && parsePagePath(url)) {
       return servePage(url, env, ctx);
     }
@@ -78,6 +81,12 @@ export default {
 function parseRawPath(url) {
   const m = /^\/s\/([a-f0-9]{32})\.(webp|png)$/.exec(url.pathname);
   return m && { id: m[1], ext: m[2] };
+}
+
+// either form of a share path, for revoke
+function parseShareId(url) {
+  const m = /^\/s\/([a-f0-9]{32})(?:\.(?:webp|png))?$/.exec(url.pathname);
+  return m && m[1];
 }
 
 // /s/<32-hex> — the landing-page route
@@ -232,13 +241,14 @@ function page(url, id, ext) {
   });
 }
 
-async function revoke(req, { id, ext }, env, ctx) {
+async function revoke(req, id, env) {
   const key = req.headers.get("x-delete-key") || "";
   if (!/^[a-f0-9]{32}$/.test(key)) return err(403, "bad delete key");
   const meta = await env.SHARE.get(metaKey(id)).then((v) => v && JSON.parse(v));
   if (!meta) return new Response("gone", { status: 404 });
   if ((await sha256hex(key)) !== meta.dk) return err(403, "bad delete key");
-  await Promise.all([env.BLOB.delete(blobKey(id, ext)), env.SHARE.delete(metaKey(id))]);
+  // the stored extension, not the one in the request, names the blob
+  await Promise.all([env.BLOB.delete(blobKey(id, meta.ext)), env.SHARE.delete(metaKey(id))]);
   return Response.json({ ok: true });
 }
 

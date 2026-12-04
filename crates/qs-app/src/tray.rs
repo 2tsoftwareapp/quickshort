@@ -17,6 +17,11 @@ pub const ID_LOGIN: &str = "launch_at_login";
 pub const ID_QUIT: &str = "quit";
 /// Recent-capture items carry `recent:<abs path>` as their id.
 pub const ID_RECENT_PREFIX: &str = "recent:";
+/// Live share links carry `revoke:<link url>` as their id.
+pub const ID_REVOKE_PREFIX: &str = "revoke:";
+/// Newest links listed under "Revoke Shared Link"; older ones move up as
+/// these are revoked or expire.
+pub const REVOKE_MENU_MAX: usize = 20;
 pub const ID_UPDATE: &str = "update";
 pub const ID_DONATE: &str = "donate";
 pub const ID_GDRIVE: &str = "gdrive";
@@ -44,12 +49,14 @@ pub fn display_hotkey(chord: &str) -> String {
 /// Rebuild the tray menu. `recents` = newest-first saved PNGs;
 /// `pending_update` = version waiting to be installed (changes the
 /// "Check for Updates…" item into a one-click updater); `evidence` = label
-/// of the running evidence session.
+/// of the running evidence session; `shares` = (url, label) of the links
+/// that can still be revoked.
 pub fn build_menu(
     cfg: &Config,
     recents: &[PathBuf],
     pending_update: Option<&str>,
     evidence: Option<&str>,
+    shares: &[(String, String)],
 ) -> Menu {
     let menu = Menu::new();
     let capture = MenuItem::with_id(
@@ -77,6 +84,11 @@ pub fn build_menu(
             None,
         );
         let _ = recent.append(&item);
+    }
+    let revoke = Submenu::new("Revoke Shared Link", !shares.is_empty());
+    for (url, label) in shares {
+        let item = MenuItem::with_id(format!("{ID_REVOKE_PREFIX}{url}"), label, true, None);
+        let _ = revoke.append(&item);
     }
     let open = MenuItem::with_id(ID_OPEN_DIR, "Open Screenshots Folder", true, None);
     let login =
@@ -125,6 +137,7 @@ pub fn build_menu(
     }
     let _ = menu.append_items(&[
         &recent,
+        &revoke,
         &PredefinedMenuItem::separator(),
         &open,
         &settings,
@@ -170,6 +183,7 @@ pub mod linux_tray {
             recents: Vec<PathBuf>,
             update: Option<String>,
             evidence: Option<String>,
+            shares: Vec<(String, String)>,
         },
         Quit,
     }
@@ -186,10 +200,14 @@ pub mod linux_tray {
         tx: mpsc::Sender<TrayMsg>,
     }
 
-    pub fn spawn(cfg: &Config, recents: &[PathBuf]) -> Result<TrayHandle> {
+    pub fn spawn(
+        cfg: &Config,
+        recents: &[PathBuf],
+        shares: &[(String, String)],
+    ) -> Result<TrayHandle> {
         let (tx, rx) = mpsc::channel::<TrayMsg>();
         let (init_tx, init_rx) = mpsc::channel::<Result<()>>();
-        let (cfg, recents) = (cfg.clone(), recents.to_vec());
+        let (cfg, recents, shares) = (cfg.clone(), recents.to_vec(), shares.to_vec());
         std::thread::spawn(move || {
             if let Err(e) = gtk::init() {
                 let _ = init_tx.send(Err(anyhow::anyhow!("gtk::init: {e}")));
@@ -197,7 +215,7 @@ pub mod linux_tray {
             }
             let built = tray_icon::TrayIcon::builder()
                 .with_tooltip("Quickshort — region screenshot")
-                .with_menu(Box::new(build_menu(&cfg, &recents, None, None)))
+                .with_menu(Box::new(build_menu(&cfg, &recents, None, None, &shares)))
                 .with_icon(tray_icon(44))
                 .build();
             match built {
@@ -230,6 +248,7 @@ pub mod linux_tray {
                         recents,
                         update,
                         evidence,
+                        shares,
                     } => TRAY.with(|t| {
                         if let Some(t) = t.borrow().as_ref() {
                             t.set_menu(Some(Box::new(build_menu(
@@ -237,6 +256,7 @@ pub mod linux_tray {
                                 &recents,
                                 update.as_deref(),
                                 evidence.as_deref(),
+                                &shares,
                             ))));
                         }
                     }),
@@ -272,12 +292,14 @@ pub mod linux_tray {
             recents: Vec<PathBuf>,
             update: Option<String>,
             evidence: Option<String>,
+            shares: Vec<(String, String)>,
         ) {
             let _ = self.tx.send(TrayMsg::Menu {
                 cfg,
                 recents,
                 update,
                 evidence,
+                shares,
             });
             wake();
         }

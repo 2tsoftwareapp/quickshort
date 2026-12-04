@@ -81,6 +81,10 @@ impl Host {
             _ => {
                 if let Some(p) = id.strip_prefix(tray::ID_RECENT_PREFIX) {
                     actions::open_path(&PathBuf::from(p));
+                } else if let Some(url) = id.strip_prefix(tray::ID_REVOKE_PREFIX) {
+                    if let Some(e) = self.shares.find_url(url).cloned() {
+                        self.revoke(el, e);
+                    }
                 }
             }
         }
@@ -183,7 +187,7 @@ impl Host {
                     });
                 }
                 QaAction::Revoke => {
-                    if let Some(e) = self.card_share.take() {
+                    if let Some(e) = self.card_share.clone() {
                         self.revoke(el, e);
                     }
                 }

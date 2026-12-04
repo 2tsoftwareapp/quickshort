@@ -175,13 +175,23 @@ impl Host {
         }
     }
 
+    /// (url, label) rows for the tray's "Revoke Shared Link" submenu.
+    fn revocable_links(&self) -> Vec<(String, String)> {
+        self.shares
+            .revocable()
+            .take(tray::REVOKE_MENU_MAX)
+            .map(|e| (e.url.clone(), e.label()))
+            .collect()
+    }
+
     fn rebuild_menu(&self) {
+        let shares = self.revocable_links();
         let recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
         let update = self.pending_update.as_ref().map(|r| r.version.clone());
         let evidence = self.evidence.as_ref().map(|s| s.label());
         #[cfg(target_os = "linux")]
         if let Some(t) = &self.tray {
-            t.set_menu(self.cfg.clone(), recents, update, evidence);
+            t.set_menu(self.cfg.clone(), recents, update, evidence, shares);
         }
         #[cfg(not(target_os = "linux"))]
         if let Some(t) = &self.tray {
@@ -190,6 +200,7 @@ impl Host {
                 &recents,
                 update.as_deref(),
                 evidence.as_deref(),
+                &shares,
             ))));
         }
     }
@@ -306,7 +317,7 @@ impl ApplicationHandler<HostEvent> for Host {
 
         let recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
         #[cfg(target_os = "linux")]
-        match tray::linux_tray::spawn(&self.cfg, &recents) {
+        match tray::linux_tray::spawn(&self.cfg, &recents, &self.revocable_links()) {
             Ok(t) => self.tray = Some(t),
             Err(e) => log::warn!("tray icon failed: {e:#}"),
         }
@@ -314,7 +325,13 @@ impl ApplicationHandler<HostEvent> for Host {
         {
             let builder = tray_icon::TrayIcon::builder()
                 .with_tooltip("Quickshort — region screenshot")
-                .with_menu(Box::new(tray::build_menu(&self.cfg, &recents, None, None)))
+                .with_menu(Box::new(tray::build_menu(
+                    &self.cfg,
+                    &recents,
+                    None,
+                    None,
+                    &self.revocable_links(),
+                )))
                 .with_icon(tray::tray_icon(44));
             match builder.build() {
                 Ok(t) => self.tray = Some(t),
