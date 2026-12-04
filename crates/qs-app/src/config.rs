@@ -93,6 +93,8 @@ pub struct Config {
     pub accent: String,
     /// Also put the PNG on the clipboard after a Save.
     pub copy_after_save: bool,
+    /// Also convert each screen recording to a GIF next to the mp4.
+    pub record_gif: bool,
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
@@ -151,6 +153,7 @@ impl Default for Config {
             recent_max: 8,
             accent: "blue".into(),
             copy_after_save: true,
+            record_gif: false,
             share_to_drive: false,
             keep_days: 0,
             key_save: "s".into(),

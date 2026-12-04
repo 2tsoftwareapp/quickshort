@@ -62,8 +62,8 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         "After capture",
         "What happens once a capture is saved.",
     );
-    let c = card(CX, 314.0, 2);
-    p.card_rows(cv, c, 2);
+    let c = card(CX, 314.0, 3);
+    p.card_rows(cv, c, 3);
     row_label(
         p,
         cv,
@@ -99,9 +99,18 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         (Glyph::Drop, "Copy captures after saving", "Saved screenshots also go to the clipboard"),
         Sw::CopySave,
     );
+    switch_row(
+        p,
+        cv,
+        v,
+        hits,
+        (c.0, c.1 + 2.0 * ROW, c.2, ROW),
+        (Glyph::Drop, "Also save recordings as GIF", "A GIF next to each mp4, for chats and issues"),
+        Sw::RecordGif,
+    );
 
-    section_title(p, cv, 448.0, "Popups", "Where floating cards appear.");
-    let c = card(CX, 482.0, 1);
+    section_title(p, cv, 500.0, "Popups", "Where floating cards appear.");
+    let c = card(CX, 534.0, 1);
     p.card(cv, c);
     row_label(
         p,

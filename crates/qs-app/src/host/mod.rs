@@ -49,6 +49,7 @@ pub(crate) enum HostEvent {
     /// the selection.
     RecDone(
         Result<(image::RgbaImage, std::path::PathBuf, u64), String>,
+        crate::record::GifResult,
         qs_core::Rect,
     ),
     /// Release check finished — `manual` gates the "up to date" toast.
@@ -422,7 +423,7 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::UpdateInstall(res) => self.on_update_install(el, res),
             HostEvent::Done(res) => self.on_done(el, res),
             HostEvent::ScrollDone(res, sel) => self.on_scroll_done(el, res, sel),
-            HostEvent::RecDone(res, sel) => self.on_rec_done(el, res, sel),
+            HostEvent::RecDone(res, gif, sel) => self.on_rec_done(el, res, gif, sel),
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
         }
@@ -497,6 +498,11 @@ impl ApplicationHandler<HostEvent> for Host {
         let Some(frames) = self.frames.take() else {
             return;
         };
+        if let OverlayEvent::ColorPicked(hex) = &out {
+            actions::copy_text(hex, false);
+            self.toast_done(el, format!("Copied color {hex}"), true);
+            return;
+        }
         if let OverlayEvent::Done(sel, action, annots) = out {
             // scrolling capture drives its own capture loop and reports
             // the stitched image through ScrollDone
@@ -537,9 +543,11 @@ impl ApplicationHandler<HostEvent> for Host {
                 let px = self.proxy.clone();
                 let dir = self.cfg.save_dir();
                 let stop2 = stop.clone();
+                let want_gif = self.cfg.record_gif;
                 std::thread::spawn(move || {
                     let res = crate::record::run(sel, &dir, stop2).map_err(|e| e.to_string());
-                    let _ = px.send_event(HostEvent::RecDone(res, sel));
+                    let gif = crate::record::gif_for(&res, want_gif);
+                    let _ = px.send_event(HostEvent::RecDone(res, gif, sel));
                 });
                 return;
             }

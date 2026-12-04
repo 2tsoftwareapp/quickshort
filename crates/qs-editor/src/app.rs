@@ -61,6 +61,9 @@ pub struct EditorApp {
     pub(crate) styles: styles::Library,
     /// OCR line hints for the Smart Move tool, region copy and Find.
     pub(crate) ocr_hints: crate::ocr_hint::OcrHints,
+    /// Auto-Redact was asked for while OCR was still reading the capture;
+    /// it runs as soon as the scan lands instead of asking for a 2nd click.
+    pub(crate) auto_redact_pending: bool,
     /// Find in capture: window state, plus the focus we last panned to so the
     /// canvas is not re-centred every frame (which would fight panning).
     pub(crate) find: crate::find::FindState,
@@ -154,6 +157,7 @@ impl EditorApp {
             next_prefs_poll: Instant::now(),
             styles: styles::Library::load(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
+            auto_redact_pending: false,
             find: crate::find::FindState::default(),
             last_find_focus: None,
             library: crate::library::Library::default(),
@@ -199,6 +203,7 @@ impl EditorApp {
         // view; the hint cache is keyed on those, so it has to be dropped
         // explicitly rather than waiting for a key mismatch.
         self.ocr_hints.clear();
+        self.auto_redact_pending = false;
         self.tools.canvas_background = canvas_background;
         self.tools.canvas_insets = [0.0; 4];
         self.tools.canvas_anchor = (1, 1);
@@ -370,6 +375,7 @@ Self {
             next_prefs_poll: Instant::now(),
             styles: styles::Library::default(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
+            auto_redact_pending: false,
             find: crate::find::FindState::default(),
             last_find_focus: None,
             library: crate::library::Library::default(),
@@ -823,6 +829,57 @@ Self {
                 ));
             }
             Err(e) => self.show_toast(format!("Copy failed: {e}")),
+        }
+    }
+
+    /// Black out sensitive text (emails, keys, phone and card numbers…)
+    /// found by OCR. While the scan is still running the request is kept and
+    /// applied by `finish_auto_redact` once the result lands.
+    pub(crate) fn auto_redact(&mut self) {
+        self.ocr_hints
+            .ensure(self.doc.editor.doc(), &self.doc.base, &self.prefs.ocr_lang);
+        self.ocr_hints.poll();
+        if self.ocr_hints.is_scanning() {
+            self.auto_redact_pending = true;
+            self.show_toast("Reading text… sensitive items will be redacted when done");
+        } else {
+            self.finish_auto_redact();
+        }
+    }
+
+    /// Decode every QR code in the capture and copy the payloads, one per
+    /// line. Runs on the base image: annotations drawn over a code would
+    /// only stop it from decoding.
+    pub(crate) fn read_qr_codes(&mut self) {
+        let codes = qs_ocr::qr::decode(&self.doc.base);
+        if codes.is_empty() {
+            self.show_toast("No QR code found in this capture");
+            return;
+        }
+        match crate::clipboard::copy_text(&codes.join("\n")) {
+            Ok(()) if codes.len() == 1 => {
+                let preview: String = codes[0].chars().take(60).collect();
+                self.show_toast(format!("Copied QR: {preview}"));
+            }
+            Ok(()) => self.show_toast(format!("Copied {} QR codes", codes.len())),
+            Err(e) => self.show_toast(format!("Copy failed: {e}")),
+        }
+    }
+
+    /// Apply a pending or immediate Auto-Redact against the current hints.
+    pub(crate) fn finish_auto_redact(&mut self) {
+        self.auto_redact_pending = false;
+        if let Some(err) = self.ocr_hints.error().map(str::to_string) {
+            self.show_toast(format!("OCR unavailable: {err}"));
+            return;
+        }
+        let rects = self.ocr_hints.sensitive_rects();
+        let n = self.doc.editor.add_redactions(&rects, qs_doc::BlurMode::Solid);
+        if n > 0 {
+            self.touch();
+            self.show_toast(format!("Auto-redacted {n} sensitive item(s)"));
+        } else {
+            self.show_toast("No sensitive text detected");
         }
     }
 

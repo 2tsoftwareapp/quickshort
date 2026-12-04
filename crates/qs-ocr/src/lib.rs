@@ -7,6 +7,7 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+pub mod qr;
 
 /// OCR languages offered on the Settings page — (tessdata code, display
 /// name, lowercase subtag prefix matching the OS engines' BCP-47 tags

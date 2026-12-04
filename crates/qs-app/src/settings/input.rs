@@ -292,6 +292,7 @@ impl Settings {
                     }
                     Sw::AutoUpd => cfg.auto_update = !cfg.auto_update,
                     Sw::CopySave => cfg.copy_after_save = !cfg.copy_after_save,
+                    Sw::RecordGif => cfg.record_gif = !cfg.record_gif,
                 }
                 self.dirty = true;
                 return Some(SettingsEvent::Changed);
