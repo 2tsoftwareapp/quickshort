@@ -4,6 +4,7 @@
 use crate::app::load_document;
 use crate::{
     clipboard,
+    filmstrip::cut_name,
     icons::{self, ActionIcon},
     theme::{self},
     EditorApp,
@@ -213,11 +214,11 @@ impl EditorApp {
                                                     Color32::WHITE,
                                                 );
                                             }
-                                            let mut name = item.label.clone();
-                                            if name.len() > 14 {
-                                                name.truncate(11);
-                                                name.push('…');
-                                            }
+                                            let name = if item.label.chars().count() > 14 {
+                                                cut_name(&item.label, 11)
+                                            } else {
+                                                item.label.clone()
+                                            };
                                             ui.painter().text(
                                                 Pos2::new(rect.center().x, rect.bottom() - 9.0),
                                                 egui::Align2::CENTER_CENTER,

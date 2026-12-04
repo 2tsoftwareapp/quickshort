@@ -153,6 +153,10 @@ build named in the column header; unit tests, CI builds and code reading are not
   mark was added by hand to reproduce what a browser download carries. The RDP session
   dropped several times; the last drop (2026-12-04) ended the run before section 4 was
   finished. Screenshots were reviewed during the run and are not stored in this repository.
+- **Run 3 — 2026-12-04.** Same machine and display. Upgrade from v0.4.4 to the 1.0.0
+  preview (release preview run `47353247092`, built from `e2ca8b7`, installer SHA256
+  `4dd4470e…4eef`). Retest of D1–D11, the new 1.0.0 features and items left over from
+  run 2. Results are under [Run 3](#run-3--100-preview) below.
 
 **Verdict for v0.4.4: not ready to tag `v1.0.0`.** Blockers: D4 (Revoke does not revoke),
 D8 (Library tags and favourites lose the last change), D2 (card and toast unreadable) and
@@ -257,16 +261,17 @@ Minor:
 - Viewers opened by Recent Captures or the card's Open pill stay behind other windows.
 - Double-clicking a damaged `.qsdoc` shows no error.
 - Newly exported files appear in an already loaded Library only after Refresh.
-- Unconfirmed: the app launched from the installer's finish page may run elevated.
+- The app launched from the installer's finish page may run elevated (confirmed in
+  run 3, see D14).
 
-### Fixes after run 2 (2026-12-04) — not yet retested on Windows
+### Fixes after run 2 (2026-12-04)
 
 The run log above still describes v0.4.4. The changes below are in the source after that
 build. They pass `cargo clippy -D warnings` and `cargo test --workspace` on macOS, and
-type-check and lint for `x86_64-pc-windows-msvc`. **None has been run on Windows**, so no
-item above changes to PASS until a new build is tested.
+type-check and lint for `x86_64-pc-windows-msvc`. They were retested on Windows in
+[run 3](#run-3--100-preview).
 
-| Defect | Change | Retest on Windows |
+| Defect | Change | What to retest |
 |---|---|---|
 | D1 | The installer and uninstaller ask to close a running Quickshort; an open editor is never killed | Upgrade over a running app, with and without an editor open. The NSIS script compiles in CI; its prompts have not been seen |
 | D2 | Card, toast and recording badge are opaque windows on Windows | Card and toast over light and dark windows |
@@ -290,6 +295,119 @@ are not addressed.
 CI on `e2ca8b7` (version 1.0.0, which includes these fixes and newer features) passed:
 `verify` run `47353240950` including the Windows `cargo check`, and release preview run
 `47353247092`, whose `dist-windows` artifact holds the installer to retest.
+
+### Run 3 — 1.0.0 preview
+
+Test data was a generated image marked as fake (text lines, an e-mail address, a test card
+number, a password, a phone number and a QR code) and captures of a test text file.
+
+**Verdict: the v0.4.4 blockers (D1, D2, D4, D8) pass their retest. Do not tag `v1.0.0`
+yet:** fix D12 (redacted text is sent to Google Translate) and D13 (no config directory on
+Windows) first. Both are changed in source since this run and wait for a retest (see
+[Fixes after run 3](#fixes-after-run-3--not-yet-retested-on-windows)).
+
+| Retest | Result |
+|---|---|
+| D1 upgrade over a running app | PASS: with the editor open the installer asks to close it and Retry does not kill it; then it asks before closing the tray app, and the install completes. Cancel paths and the uninstaller prompts NOT TESTED |
+| D2 card, toast, recording badge | PASS for the card over light and dark windows and for a toast over the dark editor. Recording badge NOT TESTED (no ffmpeg) |
+| D3 overlay OCR line breaks | PASS: three lines pasted as three lines |
+| D4 Revoke | PASS: after Revoke on the card the page and the `.webp` returned 404 |
+| D5 tray "Revoke Shared Link" | PASS: listed the link after the card had closed; both URLs returned 404. A link shared by v0.4.4 does not appear in the list |
+| D6 console window | PASS |
+| D7 `F12` Save As | PASS |
+| D8 star and tag persist | PASS: both survive closing and reopening the editor |
+| D9 Library footer | PASS with tag chips and a status line, in small and maximized windows |
+| D10 Quick Styles (UAT.md 3.5) | FAIL: ☰ → "Save current style" brings up the bar, and favourites and the filter work within the session, but saving fails and nothing survives a restart (D13). The menu item is greyed out while the Select tool is active |
+| D11 window sizes | PASS: Dark at about 720×600, 1000×700, 1280×800 and 1600×1000, with and without the Library; Light at about 720×600, with and without the Library. Other Light sizes NOT TESTED |
+
+| New in 1.0.0 | Result |
+|---|---|
+| Capture loupe | PASS: hint, colour and coordinates shown; `C` copies the colour |
+| Selection size badge | PASS |
+| Read QR Code | PASS: URL copied |
+| Auto-Redact (word level) | PARTIAL: e-mail, card groups and password covered, labels stay readable; the phone number was missed (D15) |
+| Translate Text | FAIL (D12). The browser opens with the recognized text filled in |
+| Recording trim view, GIF recording | NOT TESTED (ffmpeg is not installed) |
+
+| Left over from run 2 | Result |
+|---|---|
+| SmartScreen prompt | PASS: "Windows protected your PC" → More info → Run anyway, then UAC |
+| Save as PNG, Quick export | PASS |
+| ☰ New capture, Settings, Copy text in selection | PASS (Settings shows v1.0.0, Launch at login off; "Copied 3 lines") |
+| Canvas card (Trim edges, undo), Align card (Left, undo) | PASS |
+| Paint bucket fill and undo, Tolerance value | PASS for a typed value; dragging the value did not change it over RDP (not conclusive) |
+| PrintScreen key | NOT TESTED |
+| 10. Reboot with Launch at login | NOT TESTED (needs the machine owner's consent) |
+
+#### Defects found in the 1.0.0 preview
+
+- **D12 (high, privacy) — Translate Text sends redacted text.** After Auto-Redact had
+  covered the e-mail address, the card number and the password, Translate Text opened
+  Google Translate with all three in the text. From code: the OCR scan reads the base image
+  without annotations (`crates/qs-editor/src/ocr_hint.rs`, `run_ocr_action` in `app.rs`), so
+  Copy text on a redacted area is probably affected too (not tested). Probably affects
+  every platform.
+- **D13 (high) — no config directory on Windows.** Saving a Quick Style fails with "Could
+  not save style: no config directory for this user". The Recent filmstrip showed only the
+  three files in the open document's folder while the Library listed the capture folder.
+  From code: `styles.rs`, `recovery.rs` and `filmstrip.rs` in `crates/qs-editor` look for
+  `HOME` (or an XDG variable), which Windows does not normally set. This also means crash
+  recovery copies are probably never written (not tested).
+- **D14 (medium) — the installer's finish page starts the app elevated.** The tray process
+  started that way looked elevated: a normal process could not read its command line. From
+  code: `MUI_FINISHPAGE_RUN` in `packaging/windows/installer.nsi` launches from the
+  elevated installer. Quitting from the tray and starting the app again gives a normal
+  process.
+- **D15 (medium) — Auto-Redact can miss a phone number.** `+84 912 000 111` stayed visible.
+  The text sent to Translate read it as `+84 912 OOO 111` (letter O), which is probably why
+  the number matcher rejected it. Probably depends on the OCR engine and font.
+
+Minor:
+
+- The "Could not save style" toast carries a green check icon.
+- ☰ → New capture freezes the screen with the menu still open.
+- From code: Quick export writes `<name>.png` next to the document and replaces an existing
+  file without asking.
+
+### Fixes after run 3 — not yet retested on Windows
+
+The changes below are in the source after the 1.0.0 preview. On macOS they pass
+`cargo clippy -D warnings` and `cargo test --workspace`; `qs-core` and `qs-editor` also
+type-check and lint for `x86_64-pc-windows-msvc`. The installer script has not been compiled.
+None of this has been run on Windows.
+
+D16 was found while fixing D12 and was not part of run 3:
+
+- **D16 (high, privacy) — after a crop, recognized boxes are shifted.** From code: OCR boxes
+  were offset by the crop origin, so on a document cropped away from its top-left corner
+  Auto-Redact would cover the wrong place, and Find, Copy text and Smart Move hints were off
+  by the same amount.
+
+| Defect | Change | What to retest |
+|---|---|---|
+| D12 | Translate Text and Copy text leave out words that are under a blur of any mode, an opaque filled shape, an eraser stroke or a Smart Move source, and words cropped or cut out. Pen and highlighter strokes do not count as covering | Auto-Redact, then Translate and Copy text; repeat with a hand-drawn blur and a crop |
+| D13 | Windows uses `%APPDATA%` for Quick Styles, `%LOCALAPPDATA%` for recovery copies, and the Pictures folder for the filmstrip | UAT.md 3.5 including a restart; filmstrip with a document outside the capture folder; kill the editor with unsaved edits and reopen |
+| D14 | The finish page starts the app through Explorer | Install with "Open Quickshort" ticked; the process must not be elevated |
+| D15 | The letter `O` counts as a zero inside phone and card numbers | Auto-Redact on the same sample |
+| D16 | Recognized boxes stay in image coordinates whatever the crop | Crop from the top-left, then Auto-Redact and Find |
+| Minor | "Could not …" and "unavailable" toasts show the warning icon; ☰ → New capture waits for the menu to close; Quick export picks `<name> (2).png` and so on instead of replacing a file | Save a style in a read-only profile if practical; ☰ → New capture; Quick export twice |
+
+With the macOS OCR engine, a generated sample (full and cropped) gave no e-mail address, card
+number, password or phone number in the text after Auto-Redact. Reading QR codes still reads
+the base image, so a covered QR code can still be decoded locally.
+
+Two more defects in the image lists were found after run 3. Run 3 did not report either,
+and its D9 and D11 passes did not cover them:
+
+- **D17 (medium) — Library rows overlap.** Each row is 92 px high but the next one started
+  63 px lower, so thumbnails and text were painted over each other. A long folder path also
+  ran over the capture count in narrow windows. Reproduced and fixed on macOS.
+- **D18 (high) — the editor crashes on some file names.** The filmstrip and the title row
+  cut long names by byte, which panics inside a multi-byte letter (accented names, for
+  example). Reproduced on macOS with the filmstrip; fixed in both places.
+
+Retest on Windows: open the Library with several captures at a small and a maximized
+window size; open the filmstrip and a narrow window with a long accented file name.
 
 ### Script and spec drift
 

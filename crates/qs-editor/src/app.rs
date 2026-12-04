@@ -703,12 +703,14 @@ Self {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// Write the flattened PNG to `path`. Without one this is Quick export: it
+    /// lands next to the document and, having asked nothing, replaces nothing.
     pub fn export_png(&mut self, path: Option<&Path>) -> anyhow::Result<()> {
         let flat = qs_render::render(self.doc.editor.doc(), &self.doc.base);
-        let out_path = path
-            .map(PathBuf::from)
-            .or_else(|| self.doc.path.as_ref().map(|p| p.with_extension("png")))
-            .unwrap_or_else(|| PathBuf::from("export.png"));
+        let out_path = path.map(PathBuf::from).unwrap_or_else(|| {
+            let beside = self.doc.path.as_ref().map(|p| p.with_extension("png"));
+            free_path(beside.unwrap_or_else(|| PathBuf::from("export.png")))
+        });
         flat.save(&out_path)?;
         let name = out_path
             .file_name()
@@ -817,7 +819,7 @@ Self {
             self.show_toast(format!("OCR unavailable: {err}"));
             return;
         }
-        let text = self.ocr_hints.text_in(region);
+        let text = self.ocr_hints.text_in(self.doc.editor.doc(), Some(region));
         if text.is_empty() {
             let why = if self.ocr_hints.is_empty() {
                 "No text was recognized in this capture"
@@ -882,17 +884,9 @@ Self {
     }
 
     fn finish_translate(&mut self) {
-        let text = match self.doc.editor.region() {
-            Some(region) => self.ocr_hints.text_in(region),
-            None => self
-                .ocr_hints
-                .lines()
-                .iter()
-                .map(|h| h.text.trim())
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
+        let text = self
+            .ocr_hints
+            .text_in(self.doc.editor.doc(), self.doc.editor.region());
         if text.is_empty() {
             self.show_toast("No text was recognized to translate");
             return;
@@ -1072,6 +1066,20 @@ pub(crate) fn load_document(p: &Path) -> anyhow::Result<(Document, RgbaImage, Pa
 }
 
 
+/// `path`, or the first `name (n).ext` next to it that is not taken yet.
+fn free_path(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy()));
+    let ext = ext.unwrap_or_default();
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(path)
+}
+
 /// Runs the sibling `quickshort` binary with `arg` (`--capture`,
 /// `--settings`), so the editor reaches Capture and the one Settings window
 /// without a trip to the tray.
@@ -1098,6 +1106,22 @@ mod tests {
     use eframe::egui::{Key, Pos2, Rect};
     use qs_doc::PointF;
     use qs_edit::Tool;
+
+    #[test]
+    fn quick_export_names_never_collide_with_existing_files() {
+        let dir = std::env::temp_dir().join(format!("qs_free_path_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wanted = dir.join("shot.png");
+
+        assert_eq!(free_path(wanted.clone()), wanted);
+        std::fs::write(&wanted, b"original").unwrap();
+        assert_eq!(free_path(wanted.clone()), dir.join("shot (2).png"));
+        std::fs::write(dir.join("shot (2).png"), b"first export").unwrap();
+        assert_eq!(free_path(wanted), dir.join("shot (3).png"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn saving_live_effects_finalizes_undo_before_recording_saved_revision() {

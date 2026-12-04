@@ -14,6 +14,14 @@ const MAX_ITEMS: usize = 24;
 const THUMB_MAX_W: u32 = 120;
 const THUMB_MAX_H: u32 = 76;
 
+/// The first `keep` characters of a name, then an ellipsis. Counts characters,
+/// not bytes: `String::truncate` panics inside a multi-byte letter.
+pub(crate) fn cut_name(name: &str, keep: usize) -> String {
+    let mut out: String = name.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
 pub struct FilmItem {
     pub path: PathBuf,
     pub label: String,
@@ -98,7 +106,8 @@ fn candidate_dirs(active_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
-        if p.is_dir() && seen.insert(p.clone()) {
+        // Compared by real path, so one folder reached two ways is listed once.
+        if p.is_dir() && seen.insert(std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone())) {
             out.push(p);
         }
     };
@@ -106,11 +115,23 @@ fn candidate_dirs(active_dir: Option<&Path>) -> Vec<PathBuf> {
     if let Some(d) = active_dir {
         push(d.to_path_buf());
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        push(home.join("Pictures").join("quickshort"));
-        push(home.join("Pictures").join("Quickshort"));
+    for root in qs_core::paths::picture_roots() {
+        capture_folders(&root).into_iter().for_each(&mut push);
     }
     out
+}
+
+/// The `quickshort` folders under `root`, whatever their capitalisation. Read
+/// from the directory itself so a case-insensitive disk lists each one once.
+fn capture_folders(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case("quickshort"))
+        .map(|e| e.path())
+        .collect()
 }
 
 fn scan_dirs(dirs: &[PathBuf]) -> Vec<LoadedThumb> {
@@ -191,11 +212,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn names_with_multi_byte_letters_can_be_cut_anywhere() {
+        // Byte 11 falls inside the sixth letter.
+        assert_eq!(cut_name("éééééééééé.png", 11), "éééééééééé.…");
+        assert_eq!(cut_name("a éé.png", 3), "a é…");
+    }
+
+    #[test]
     fn supported_extensions_filter_correctly() {
         assert!(is_supported(Path::new("shot.png")));
         assert!(is_supported(Path::new("shot.QSDOC")));
         assert!(is_supported(Path::new("photo.jpeg")));
         assert!(!is_supported(Path::new("notes.txt")));
+    }
+
+    #[test]
+    fn capture_folders_match_any_capitalisation_once() {
+        let root = std::env::temp_dir().join(format!("qs_filmstrip_roots_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("QuickShort")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+
+        assert_eq!(capture_folders(&root), vec![root.join("QuickShort")]);
+        assert!(capture_folders(&root.join("missing")).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

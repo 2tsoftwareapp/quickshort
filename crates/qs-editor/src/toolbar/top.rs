@@ -388,8 +388,7 @@ pub fn render_top_bar(
             .layout_no_wrap(disp.clone(), font.clone(), text_secondary());
         if g.size().x > max_w {
             let max_chars = (max_w / 6.5).floor().max(6.0) as usize;
-            disp.truncate(max_chars.saturating_sub(1));
-            disp.push('…');
+            disp = crate::filmstrip::cut_name(&disp, max_chars.saturating_sub(1));
             g = ui
                 .painter()
                 .layout_no_wrap(disp.clone(), font.clone(), text_secondary());

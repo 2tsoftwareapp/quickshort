@@ -6,7 +6,7 @@
 //! keyed to the base image, so editing annotations never triggers it again.
 
 use image::RgbaImage;
-use qs_doc::{Document, PointF, RectF};
+use qs_doc::{CutoutAxis, Document, Fill, ObjectKind, PointF, RectF};
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver};
 
@@ -21,13 +21,12 @@ pub struct Hint {
 }
 
 /// What a result was computed for. A change means the base image or the way it
-/// maps to document pixels moved, so the lines have to be recognized again.
+/// maps to document units changed, so the lines have to be recognized again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Key {
     w: u32,
     h: u32,
     scale: f32,
-    view: RectF,
 }
 
 #[derive(Default)]
@@ -52,7 +51,6 @@ impl OcrHints {
             w: base.width(),
             h: base.height(),
             scale: doc.scale,
-            view: doc.view,
         };
         if self.key == Some(key) {
             return;
@@ -60,7 +58,7 @@ impl OcrHints {
 
         let img = base.clone();
         let lang = lang.to_string();
-        let (scale, view) = (doc.scale, doc.view);
+        let scale = doc.scale;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let sent = match qs_ocr::extract_lines(&img, &lang) {
@@ -68,15 +66,12 @@ impl OcrHints {
                     .into_iter()
                     .filter(|l| l.w >= 1.0 && l.h >= 1.0 && !l.text.trim().is_empty())
                     .map(|l| Hint {
-                        rect: px_to_doc(l.x, l.y, l.w, l.h, view, scale),
+                        rect: px_to_doc(l.x, l.y, l.w, l.h, scale),
                         words: l
                             .words
                             .into_iter()
                             .map(|w| {
-                                (
-                                    px_to_doc(w.x, w.y, w.w, w.h, view, scale),
-                                    w.text,
-                                )
+                                (px_to_doc(w.x, w.y, w.w, w.h, scale), w.text)
                             })
                             .collect(),
                         text: l.text,
@@ -192,21 +187,27 @@ impl OcrHints {
             .collect()
     }
 
-    /// Every line whose centre falls inside `region`, one per line, in engine
-    /// (reading) order.
+    /// The text the output of `doc` still shows, one line per recognized
+    /// line in engine (reading) order. `region` keeps only the lines whose
+    /// centre falls inside it; `None` means the whole capture.
+    ///
+    /// Recognition reads the base image, so everything the user redacted,
+    /// painted over, cropped or cut out has to be dropped here: this text
+    /// goes to the clipboard and to the translation service.
     ///
     /// Centre-based on purpose: a line half outside the selection is either
     /// wanted or not, and splitting it by area gives no better answer while
     /// making the result depend on how the box was dragged.
-    pub fn text_in(&self, region: RectF) -> String {
-        let r = region.normalized();
+    pub fn text_in(&self, doc: &Document, region: Option<RectF>) -> String {
+        let region = region.map(|r| r.normalized());
+        let covers = cover_rects(doc);
         self.lines
             .iter()
             .filter(|h| {
                 let centre = PointF::new(h.rect.x + h.rect.w / 2.0, h.rect.y + h.rect.h / 2.0);
-                r.contains(centre)
+                region.is_none_or(|r| r.contains(centre))
             })
-            .map(|h| h.text.trim().to_string())
+            .map(|h| shown_text(doc, &covers, h))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
@@ -261,21 +262,9 @@ fn word_rects_over(
     if h.words.is_empty() {
         return vec![h.rect];
     }
-    // Each word's span inside the line text, found by scanning forward —
-    // robust to separators `tidy` removed.
-    let mut spans = Vec::with_capacity(h.words.len());
-    let mut off = 0usize;
-    for (_, t) in &h.words {
-        let tn = norm(t);
-        match hay.get(off..).and_then(|s| s.find(&tn)) {
-            Some(rel) => {
-                let ws = off + rel;
-                spans.push(ws..ws + tn.len());
-                off = ws + tn.len();
-            }
-            None => return vec![h.rect],
-        }
-    }
+    let Some(spans) = word_spans(h, hay, norm) else {
+        return vec![h.rect];
+    };
     let rects: Vec<RectF> = h
         .words
         .iter()
@@ -288,6 +277,146 @@ fn word_rects_over(
     } else {
         rects
     }
+}
+
+/// Each word's span inside `hay`, found by scanning forward (robust to
+/// separators `tidy` removed). `None` when a word cannot be located.
+fn word_spans(h: &Hint, hay: &str, norm: impl Fn(&str) -> String) -> Option<Vec<Range<usize>>> {
+    let mut spans = Vec::with_capacity(h.words.len());
+    let mut off = 0usize;
+    for (_, t) in &h.words {
+        let tn = norm(t);
+        let ws = off + hay.get(off..)?.find(&tn)?;
+        spans.push(ws..ws + tn.len());
+        off = ws + tn.len();
+    }
+    Some(spans)
+}
+
+/// A fill at least this opaque (fill alpha times layer opacity) hides the
+/// text under it.
+const COVERING_ALPHA: f32 = 0.9;
+
+/// Areas of the document where an annotation hides the base image: every
+/// blur mode, eraser strokes, moved pixels and opaque filled shapes.
+/// Outlines, pen strokes and highlighters are not covers.
+fn cover_rects(doc: &Document) -> Vec<RectF> {
+    let mut out = Vec::new();
+    for o in doc.objects.iter().filter(|o| o.visible && o.opacity > 0.0) {
+        let opaque = |fill: &Fill| matches!(fill, Fill::Solid { alpha, .. } if alpha * o.opacity >= COVERING_ALPHA);
+        match &o.kind {
+            ObjectKind::Blur { r, .. } => out.push(r.normalized()),
+            ObjectKind::SmartMove { src, .. } => out.push(src.normalized()),
+            ObjectKind::Rect { r, fill, .. }
+            | ObjectKind::Ellipse { r, fill, .. }
+            | ObjectKind::Polygon { r, fill, .. }
+                if opaque(fill) =>
+            {
+                out.push(r.normalized());
+            }
+            ObjectKind::Callout { body, fill, .. } if opaque(fill) => out.push(body.normalized()),
+            ObjectKind::Eraser { pts, width } => {
+                let segment = |a: PointF, b: PointF| {
+                    RectF::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs(), (a.y - b.y).abs())
+                        .inflate(width / 2.0)
+                };
+                match pts.as_slice() {
+                    [only] => out.push(segment(*only, *only)),
+                    _ => out.extend(pts.windows(2).map(|p| segment(p[0], p[1]))),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How far a cover has to reach into a word before the word counts as
+/// hidden. Redaction boxes are drawn a couple of units larger than their
+/// target, which must not take the neighbouring words and lines with it.
+const COVER_SLACK: f32 = 2.0;
+const COVER_HEIGHT_SHARE: f32 = 0.3;
+
+/// Share of a word's area that has to be inside the crop for it to be shown.
+const IN_VIEW_SHARE: f32 = 0.9;
+
+/// Width and height of the intersection of two normalized rects.
+fn overlap(a: &RectF, b: &RectF) -> (f32, f32) {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    (w.max(0.0), h.max(0.0))
+}
+
+/// Whether the output of `doc` still shows all of `r`.
+fn is_shown(doc: &Document, covers: &[RectF], r: RectF) -> bool {
+    let r = r.normalized();
+    let (w, h) = overlap(&r, &doc.view.normalized());
+    if w * h < area(&r) * IN_VIEW_SHARE {
+        return false;
+    }
+    let covered = covers.iter().any(|c| {
+        let (ow, oh) = overlap(&r, c);
+        ow > COVER_SLACK.min(r.w / 2.0) && oh > r.h * COVER_HEIGHT_SHARE
+    });
+    !covered && !is_cut_out(doc, r)
+}
+
+/// Whether a cutout removes any part of `r`. Cutouts apply one after the
+/// other, each in the coordinates the previous ones left behind.
+fn is_cut_out(doc: &Document, r: RectF) -> bool {
+    let a = doc.to_display(PointF::new(r.x, r.y));
+    let b = doc.to_display(PointF::new(r.x + r.w, r.y + r.h));
+    let mut x = (a.x.min(b.x), a.x.max(b.x));
+    let mut y = (a.y.min(b.y), a.y.max(b.y));
+    for cut in &doc.cutouts {
+        let span = match cut.axis {
+            CutoutAxis::Horizontal => &mut y,
+            CutoutAxis::Vertical => &mut x,
+        };
+        if span.1.min(cut.end) - span.0.max(cut.start) > COVER_SLACK {
+            return true;
+        }
+        if span.0 >= cut.end - COVER_SLACK {
+            let removed = (cut.end - cut.start).max(0.0);
+            *span = (span.0 - removed, span.1 - removed);
+        }
+    }
+    false
+}
+
+/// The part of a line's text that `doc` still shows. A line without usable
+/// word geometry is kept or dropped as a whole.
+fn shown_text(doc: &Document, covers: &[RectF], h: &Hint) -> String {
+    let whole = || h.text.trim().to_string();
+    let shown: Vec<bool> = h.words.iter().map(|(r, _)| is_shown(doc, covers, *r)).collect();
+    if !h.words.is_empty() && shown.iter().all(|s| *s) {
+        return whole();
+    }
+    let spans = (!h.words.is_empty())
+        .then(|| word_spans(h, &h.text, str::to_string))
+        .flatten();
+    let Some(spans) = spans else {
+        return if is_shown(doc, covers, h.rect) { whole() } else { String::new() };
+    };
+    // Rebuild from the shown words only, keeping the engine's separator
+    // between neighbours (CJK words have none).
+    let mut out = String::new();
+    let mut previous_end = None;
+    for (span, shown) in spans.iter().zip(&shown) {
+        if !shown {
+            previous_end = None;
+            continue;
+        }
+        if !out.is_empty() {
+            match previous_end {
+                Some(end) => out.push_str(&h.text[end..span.start]),
+                None => out.push(' '),
+            }
+        }
+        out.push_str(&h.text[span.clone()]);
+        previous_end = Some(span.end);
+    }
+    out.trim().to_string()
 }
 
 /// Labels whose next token is a secret: `Password: hunter2`.
@@ -339,7 +468,12 @@ fn sensitive_spans(text: &str) -> Vec<Range<usize>> {
         }
         if j > i {
             let run = &text[toks[i].0.start..toks[j - 1].0.end];
-            if is_card_number(run) || is_phone_number(run) {
+            // A few real digits keep a run of letters from passing as a number.
+            let real_digits = run.chars().filter(char::is_ascii_digit).count();
+            let number = run.replace(OCR_ZEROS, "0");
+            if real_digits >= MIN_REAL_DIGITS
+                && (is_card_number(&number) || is_phone_number(&number))
+            {
                 out.push(toks[i].0.start..toks[j - 1].0.end);
                 i = j;
                 continue;
@@ -433,9 +567,21 @@ fn is_sensitive_token(tok: &str) -> bool {
 
 /// A token that can be part of a phone or card number: digits and the
 /// separators people type between digit groups.
+/// Letters OCR reads in place of a zero.
+const OCR_ZEROS: [char; 2] = ['O', 'o'];
+
+/// Fewest real digits a card or phone run needs next to misread zeros.
+const MIN_REAL_DIGITS: usize = 4;
+
 fn is_number_piece(tok: &str) -> bool {
-    tok.chars().any(|c| c.is_ascii_digit())
-        && tok.chars().all(|c| c.is_ascii_digit() || "+-().".contains(c))
+    let zero = |c: char| OCR_ZEROS.contains(&c);
+    // A lone "o" is usually a list bullet; "OOO" is a misread digit group.
+    let has_digit = tok.chars().any(|c| c.is_ascii_digit())
+        || (tok.len() > 1 && tok.chars().all(zero));
+    has_digit
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_digit() || zero(c) || "+-().".contains(c))
 }
 
 fn digits_of(run: &str) -> Vec<u32> {
@@ -499,15 +645,16 @@ fn area(r: &RectF) -> f32 {
 
 /// Rect in base-image pixels to document coordinates.
 ///
-/// Rendering maps document pixels as `px = (x - view.x) * scale`, so this is
-/// that mapping inverted; it is the only place the conversion lives.
-pub(crate) fn px_to_doc(x: f32, y: f32, w: f32, h: f32, view: RectF, scale: f32) -> RectF {
+/// The base image sits at the document origin whatever the crop (`view`)
+/// is: the renderer draws it at `-view * scale`. This is the only place the
+/// conversion lives.
+pub(crate) fn px_to_doc(x: f32, y: f32, w: f32, h: f32, scale: f32) -> RectF {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    RectF::new(x / s + view.x, y / s + view.y, w / s, h / s)
+    RectF::new(x / s, y / s, w / s, h / s)
 }
 
 #[cfg(test)]
@@ -516,15 +663,19 @@ mod tests {
 
     #[test]
     fn pixel_rects_map_into_document_space() {
-        // scale 2, view offset (10, 20): pixel (40, 60) is document (30, 50).
-        let r = px_to_doc(40.0, 60.0, 20.0, 10.0, RectF::new(10.0, 20.0, 500.0, 400.0), 2.0);
-        assert_eq!(r, RectF::new(30.0, 50.0, 10.0, 5.0));
+        // scale 2: base pixel (40, 60) is document (20, 30).
+        let r = px_to_doc(40.0, 60.0, 20.0, 10.0, 2.0);
+        assert_eq!(r, RectF::new(20.0, 30.0, 10.0, 5.0));
     }
 
     #[test]
     fn a_broken_scale_falls_back_to_one_to_one() {
-        let r = px_to_doc(10.0, 10.0, 5.0, 5.0, RectF::new(0.0, 0.0, 100.0, 100.0), 0.0);
+        let r = px_to_doc(10.0, 10.0, 5.0, 5.0, 0.0);
         assert_eq!(r, RectF::new(10.0, 10.0, 5.0, 5.0));
+    }
+
+    fn doc() -> Document {
+        Document::new(1000, 1000, 1.0)
     }
 
     fn hint(x: f32, y: f32, w: f32, h: f32, text: &str) -> Hint {
@@ -583,7 +734,7 @@ mod tests {
             ],
             ..OcrHints::default()
         };
-        let picked = hints.text_in(RectF::new(0.0, 0.0, 120.0, 100.0));
+        let picked = hints.text_in(&doc(), Some(RectF::new(0.0, 0.0, 120.0, 100.0)));
         assert_eq!(picked, "first\nsecond", "reading order, outside line dropped");
     }
 
@@ -593,7 +744,7 @@ mod tests {
             lines: vec![hint(0.0, 0.0, 10.0, 10.0, "x")],
             ..OcrHints::default()
         };
-        assert!(hints.text_in(RectF::new(500.0, 500.0, 20.0, 20.0)).is_empty());
+        assert!(hints.text_in(&doc(), Some(RectF::new(500.0, 500.0, 20.0, 20.0))).is_empty());
     }
 
     #[test]
@@ -603,7 +754,7 @@ mod tests {
             lines: vec![hint(90.0, 0.0, 100.0, 20.0, "mostly outside")],
             ..OcrHints::default()
         };
-        assert!(hints.text_in(RectF::new(0.0, 0.0, 100.0, 50.0)).is_empty());
+        assert!(hints.text_in(&doc(), Some(RectF::new(0.0, 0.0, 100.0, 50.0))).is_empty());
     }
     #[test]
     fn find_rects_picks_only_the_matched_words() {
@@ -691,6 +842,10 @@ mod tests {
             ("Phone: 0912 345 678", &["0912 345 678"]),
             ("Call +84 912 345 678 now", &["+84 912 345 678"]),
             ("(415) 555-2671", &["415) 555-2671"]),
+            // OCR reads zeros as the letter O.
+            ("+84 912 OOO 111", &["+84 912 OOO 111"]),
+            ("Phone: O912 000 111", &["O912 000 111"]),
+            ("Card 4111 1111 1111 1111 or 5105 1O51 O510 51OO", &["4111 1111 1111 1111", "5105 1O51 O510 51OO"]),
             ("Card 4111 1111 1111 1111 exp 12/29", &["4111 1111 1111 1111"]),
             ("Password: hunter2", &["hunter2"]),
             ("Authorization: Bearer abc.def.ghi", &["abc.def.ghi"]),
@@ -721,6 +876,8 @@ mod tests {
             "Qty 120 450 980",
             "100 200 300 400 500",
             "2026 1204 2026 1205 0001",
+            "o 120 450 980",
+            "OO OO OO OOO",
         ] {
             assert!(flagged(text).is_empty(), "{text:?} flagged {:?}", flagged(text));
         }
@@ -763,7 +920,6 @@ mod tests {
             w: 10,
             h: 10,
             scale: 1.0,
-            view: RectF::new(0.0, 0.0, 10.0, 10.0),
         };
         let (tx, rx) = mpsc::channel();
         let mut hints = OcrHints {
@@ -777,5 +933,92 @@ mod tests {
         assert!(!hints.is_scanning());
         assert!(hints.lines().is_empty());
         assert!(hints.sensitive_rects().is_empty());
+    }
+
+    /// "Email: a@b.com" over "second line", with word boxes on the first.
+    fn contact_lines() -> OcrHints {
+        let mut first = hint(10.0, 10.0, 160.0, 20.0, "Email: a@b.com");
+        first.words = vec![
+            (RectF::new(10.0, 10.0, 60.0, 20.0), "Email:".to_string()),
+            (RectF::new(80.0, 10.0, 90.0, 20.0), "a@b.com".to_string()),
+        ];
+        OcrHints {
+            lines: vec![first, hint(10.0, 34.0, 120.0, 20.0, "second line")],
+            ..OcrHints::default()
+        }
+    }
+
+    fn blur(r: RectF) -> ObjectKind {
+        ObjectKind::Blur { r, mode: qs_doc::BlurMode::Solid, strength: 12.0 }
+    }
+
+    #[test]
+    fn redacted_words_never_leave_in_the_text() {
+        let mut d = doc();
+        // The box Auto-Redact draws: the word, 2 units larger on every side.
+        d.push(blur(RectF::new(80.0, 10.0, 90.0, 20.0).inflate(2.0)));
+        assert_eq!(contact_lines().text_in(&d, None), "Email:\nsecond line");
+    }
+
+    #[test]
+    fn a_line_without_word_boxes_is_dropped_whole_when_covered() {
+        let mut d = doc();
+        d.push(blur(RectF::new(60.0, 34.0, 30.0, 20.0)));
+        assert_eq!(contact_lines().text_in(&d, None), "Email: a@b.com");
+    }
+
+    #[test]
+    fn a_hidden_blur_layer_covers_nothing() {
+        let mut d = doc();
+        let id = d.push(blur(RectF::new(0.0, 0.0, 400.0, 100.0)));
+        assert!(contact_lines().text_in(&d, None).is_empty());
+        d.get_mut(id).unwrap().visible = false;
+        assert_eq!(contact_lines().text_in(&d, None), "Email: a@b.com\nsecond line");
+    }
+
+    #[test]
+    fn only_opaque_fills_count_as_covers() {
+        let filled = |alpha: f32| {
+            let mut d = doc();
+            d.push(ObjectKind::Rect {
+                r: RectF::new(75.0, 5.0, 100.0, 28.0),
+                stroke: qs_doc::Stroke::new(0, 1.0),
+                fill: Fill::Solid { rgb: 0, alpha },
+                radius: 0.0,
+            });
+            contact_lines().text_in(&d, None)
+        };
+        assert_eq!(filled(1.0), "Email:\nsecond line");
+        assert_eq!(filled(0.3), "Email: a@b.com\nsecond line");
+    }
+
+    #[test]
+    fn cropped_and_cut_out_text_is_left_behind() {
+        let mut d = doc();
+        d.view = RectF::new(0.0, 0.0, 75.0, 100.0);
+        assert_eq!(contact_lines().text_in(&d, None), "Email:");
+
+        let mut d = doc();
+        d.cutouts.push(qs_doc::Cutout {
+            axis: CutoutAxis::Horizontal,
+            start: 36.0,
+            end: 50.0,
+            seam: Default::default(),
+        });
+        assert_eq!(contact_lines().text_in(&d, None), "Email: a@b.com");
+    }
+
+    #[test]
+    fn a_crop_does_not_shift_recognized_boxes() {
+        // The renderer shows base pixel (40, 30) at output (40 - view.x, ..),
+        // so recognized boxes must stay in base-image coordinates.
+        let mut base = RgbaImage::from_pixel(100, 80, image::Rgba([255, 255, 255, 255]));
+        base.put_pixel(40, 30, image::Rgba([255, 0, 0, 255]));
+        let mut d = Document::new(100, 80, 1.0);
+        d.view = RectF::new(20.0, 10.0, 60.0, 60.0);
+        let out = qs_render::render(&d, &base);
+        let found = px_to_doc(40.0, 30.0, 1.0, 1.0, d.scale);
+        let shown = d.to_display(PointF::new(found.x, found.y));
+        assert_eq!(out.get_pixel(shown.x as u32, shown.y as u32).0, [255, 0, 0, 255]);
     }
 }

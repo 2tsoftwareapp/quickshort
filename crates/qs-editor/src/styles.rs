@@ -2,7 +2,7 @@
 //!
 //! Each creative tool ships eight defaults (colours, widths, sizes, stamp
 //! kinds…). The user can save the style of the current selection as a custom
-//! preset; those live in `$XDG_CONFIG_HOME/quickshort/styles.json` and are
+//! preset; those live in `quickshort/styles.json` in the config directory and are
 //! listed after the defaults for the same tool.
 //!
 //! Applying a preset goes through [`qs_edit::Editor::apply_style`], so the
@@ -283,13 +283,10 @@ pub struct Library {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("quickshort"))
+    Some(qs_core::paths::config_base()?.join("quickshort"))
 }
 
-/// `$XDG_CONFIG_HOME/quickshort/styles.json`.
+/// `quickshort/styles.json` in the user's config directory.
 pub fn library_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("styles.json"))
 }

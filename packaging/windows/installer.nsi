@@ -38,7 +38,8 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\quickshort.exe"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
 !define MUI_FINISHPAGE_RUN_TEXT "Open Quickshort"
 !define MUI_FINISHPAGE_TITLE "Quickshort is ready"
 !define MUI_FINISHPAGE_TEXT "Open Quickshort from the Start menu or the system tray. Press Print Screen to start a capture."
@@ -48,6 +49,12 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+; Setup runs elevated and a child would inherit that, so ask Explorer (the
+; signed-in user's shell) to start the app with normal rights.
+Function LaunchAsUser
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\quickshort.exe"'
+FunctionEnd
 
 ; $R1 = 1 when a running process holds PATH, so it cannot be replaced
 !macro IsLocked PATH

@@ -466,10 +466,15 @@ impl Library {
             );
             if let Some(dir) = self.dir.to_str() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(dir)
-                            .size(qs_theme::font::CAPTION as f32)
-                            .color(theme::text_tertiary()),
+                    // A long folder path is cut short rather than written over
+                    // the count and past the window edge.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(dir)
+                                .size(qs_theme::font::CAPTION as f32)
+                                .color(theme::text_tertiary()),
+                        )
+                        .truncate(),
                     );
                 });
             }
@@ -836,8 +841,14 @@ impl Library {
             FontId::proportional(qs_theme::font::SMALL as f32),
             theme::text_primary(),
         );
+        // `interact`, not `put`: a placed widget moves the layout cursor back to
+        // its own bottom edge, and the next row would be painted over this one.
         let open = ui
-            .put(open_rect, egui::Button::new("").frame(false))
+            .interact(
+                open_rect,
+                ui.make_persistent_id(("lib_open", &entry.file_name)),
+                egui::Sense::click(),
+            )
             .on_hover_text("Open in the editor");
 
         // Clicking the star area toggles the favourite; everything else selects.
@@ -1060,6 +1071,30 @@ mod tests {
         library.update_entry("shot.png", |e| e.remove_tag("two"));
         assert_eq!(on_disk().tags, ["one"]);
         assert!(on_disk().favorite);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_row_takes_its_full_height_in_the_list() {
+        let dir = scratch("rows");
+        image::RgbaImage::new(4, 4)
+            .save(dir.join("shot.png"))
+            .expect("png");
+        let library = Library::default();
+        let entry = scan_library(&dir).entries.remove(0);
+
+        let ctx = egui::Context::default();
+        let mut advanced = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let top = ui.cursor().top();
+            library.row(ui, &entry, false, None);
+            advanced = ui.cursor().top() - top;
+        });
+        output.textures_delta.clear();
+        // Anything less and the next row is painted over this one.
+        assert_eq!(advanced, ROW_H + 4.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

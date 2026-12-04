@@ -685,9 +685,7 @@ impl EditorApp {
                         };
                         let fade = enter_ease * fade_out;
                         let lift = (1.0 - enter_ease) * 6.0 + (1.0 - fade_out) * 4.0;
-                        let is_err = msg.contains("failed")
-                            || msg.contains("Failed")
-                            || msg.contains("No ");
+                        let is_err = is_error_toast(msg);
                         let text_galley = painter.layout_no_wrap(
                             msg.clone(),
                             FontId::proportional(12.5),
@@ -783,6 +781,14 @@ impl EditorApp {
     }
 }
 
+/// Whether a toast reports something that did not happen, so it gets the
+/// warning icon instead of the success tick.
+fn is_error_toast(msg: &str) -> bool {
+    ["failed", "Failed", "Could not", "unavailable", "No "]
+        .iter()
+        .any(|marker| msg.contains(marker))
+}
+
 /// Directional resize cursor for a box handle; point handles (line ends,
 /// callout tail, step radius) get the repositioning cursor.
 fn handle_cursor(h: HandleId) -> CursorIcon {
@@ -817,4 +823,24 @@ fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
         std::process::Command::new("xdg-open").arg(target).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_error_toast;
+
+    #[test]
+    fn failures_are_not_shown_as_successes() {
+        for msg in [
+            "Could not save style: no config directory for this user",
+            "OCR unavailable: tesseract not found",
+            "Export failed: disk full",
+            "No sensitive text detected",
+        ] {
+            assert!(is_error_toast(msg), "{msg:?}");
+        }
+        for msg in ["Saved style \u{201c}Pen 1\u{201d}", "Exported shot (2).png", "Redacted selection"] {
+            assert!(!is_error_toast(msg), "{msg:?}");
+        }
+    }
 }

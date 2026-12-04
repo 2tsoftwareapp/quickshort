@@ -12,6 +12,9 @@ use eframe::egui::{
     self, Rect, Vec2,
 };
 
+/// Long enough for the window to redraw without a closing menu.
+const MENU_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
 impl EditorApp {
     /// App menu at the left of the top bar: the actions that used to crowd
     /// the status bar, which now only reports.
@@ -127,7 +130,13 @@ impl EditorApp {
             self.request_close(ctx);
         }
         if capture {
-            spawn_app("--capture");
+            // The capture freezes the screen as it is: draw one frame without
+            // the menu before starting it.
+            ctx.request_repaint();
+            std::thread::spawn(|| {
+                std::thread::sleep(MENU_CLOSE_DELAY);
+                spawn_app("--capture");
+            });
         }
         if library && !self.library.open {
             self.library.toggle();

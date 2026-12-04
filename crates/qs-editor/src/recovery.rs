@@ -1,6 +1,6 @@
 //! Crash-recovery copies of the document being edited.
 //!
-//! A recovery copy lives in the user's state directory (`$XDG_STATE_HOME`)
+//! A recovery copy lives in the user's state directory ([`state_dir`])
 //! and only exists while the document holds edits that are not on disk yet.
 //! It is rewritten during editing and removed as soon as the document is
 //! saved or the edits are discarded, so a leftover copy after a restart means
@@ -20,14 +20,9 @@ pub const ORPHAN_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 const UNTITLED_PREFIX: &str = "untitled-";
 
-/// `$XDG_STATE_HOME/quickshort/editor`, the directory holding recovery copies.
+/// `quickshort/editor` in the user's state directory, holding recovery copies.
 pub fn state_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state"))
-        })?;
-    Some(base.join("quickshort").join("editor"))
+    Some(qs_core::paths::state_base()?.join("quickshort").join("editor"))
 }
 
 /// Recovery-copy path for `doc_path` inside `dir`.
