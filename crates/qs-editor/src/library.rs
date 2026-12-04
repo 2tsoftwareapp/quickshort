@@ -26,8 +26,10 @@ const ROW_H: f32 = 92.0;
 /// Fixed star column, then a gap, then the thumbnail: keeps every row aligned.
 const STAR_COL: f32 = 34.0;
 const GAP: f32 = 8.0;
-/// Margin the dialog keeps from the window edge.
-const MARGIN: f32 = 24.0;
+/// Footer height assumed until the first frame has measured it.
+const FOOTER_H: f32 = 48.0;
+/// The list never shrinks below this, even in a tiny window.
+const LIST_MIN_H: f32 = 60.0;
 /// Thumbnails requested but not yet returned; keeps the worker from being
 /// flooded when a 10k-entry folder is filtered to everything.
 const MAX_INFLIGHT: usize = 12;
@@ -136,8 +138,8 @@ pub struct Library {
     tag_draft: String,
     /// Last persistence failure, shown until the next successful write.
     write_error: Option<String>,
-    /// Viewport size of the frame being drawn, so the list can cap itself.
-    viewport: Option<Vec2>,
+    /// Footer height measured last frame; the list leaves this much free.
+    footer_h: f32,
 }
 
 impl Default for Library {
@@ -158,7 +160,7 @@ impl Default for Library {
             anchor: None,
             tag_draft: String::new(),
             write_error: None,
-            viewport: None,
+            footer_h: FOOTER_H,
         }
     }
 }
@@ -324,13 +326,20 @@ impl Library {
         self.selected.iter().next().map(String::as_str)
     }
 
-    fn entry_mut(&mut self, name: &str) -> Option<&mut LibraryEntry> {
-        let entry = self.entries.iter_mut().find(|e| e.file_name == name)?;
-        // Keep the persisted index in step with the view.
+    /// Apply one annotation change and write it out. `change` reports whether
+    /// it did anything; the index is updated *after* it runs, so what lands
+    /// on disk is what the view shows.
+    fn update_entry(&mut self, name: &str, change: impl FnOnce(&mut LibraryEntry) -> bool) {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.file_name == name) else {
+            return;
+        };
+        if !change(entry) {
+            return;
+        }
         if let Some(index) = &mut self.index {
             index.entries.insert(name.to_string(), entry.clone());
         }
-        Some(entry)
+        self.persist();
     }
 
     /// The Library takes over the editor's canvas area (Esc or "Back to
@@ -342,7 +351,6 @@ impl Library {
         let ctx = ui.ctx().clone();
         self.poll_scan();
         self.poll_thumbs(&ctx);
-        self.viewport = Some(ui.available_size());
         egui::Frame::NONE
             .fill(theme::bg_inspector_bot())
             .inner_margin(egui::Margin::same(qs_theme::space::LG as i8))
@@ -484,15 +492,17 @@ impl Library {
             let mut clicked: Option<(String, bool, bool)> = None;
             let mut open_row: Option<PathBuf> = None;
             let mut star_hit: Option<String> = None;
+            let footer_h = if self.selected.is_empty() {
+                0.0
+            } else {
+                self.footer_h
+            };
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                // 210 px covers the title bar, the toolbar block and the footer;
-                // without the cap the list grew the whole window past the screen.
-                .max_height(
-                    self.viewport
-                        .map(|v| (v.y - 2.0 * MARGIN - 210.0).max(120.0))
-                        .unwrap_or(240.0),
-                )
+                // measured from what is left, not from the window: tag chips
+                // and banners above must shorten the list, not push the
+                // footer out of view
+                .max_height((ui.available_height() - footer_h).max(LIST_MIN_H))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for name in &names {
@@ -517,14 +527,10 @@ impl Library {
                     }
                 });
             if let Some(name) = star_hit {
-                let mut changed = false;
-                if let Some(entry) = self.entry_mut(&name) {
+                self.update_entry(&name, |entry| {
                     entry.favorite = !entry.favorite;
-                    changed = true;
-                }
-                if changed {
-                    self.persist();
-                }
+                    true
+                });
             }
             if let Some((name, cmd, shift)) = clicked {
                 self.select(&name, cmd, shift, &names);
@@ -536,9 +542,15 @@ impl Library {
 
         // An empty footer is just a hairline eating 90 px of list space.
         if !self.selected.is_empty() {
+            let top = ui.cursor().top();
             ui.separator();
             if let Some(act) = self.footer(ui) {
                 action = Some(act);
+            }
+            let used = ui.min_rect().bottom() - top;
+            if (used - self.footer_h).abs() > 0.5 {
+                self.footer_h = used;
+                ui.ctx().request_repaint();
             }
         }
         action
@@ -920,25 +932,13 @@ impl Library {
         if add_tag {
             if let Some(target) = sole.clone() {
                 let typed = self.tag_draft.trim().to_string();
-                let mut changed = false;
-                if let Some(e) = self.entry_mut(&target) {
-                    changed = e.add_tag(&typed);
-                }
-                if changed {
-                    self.persist();
-                }
+                self.update_entry(&target, |e| e.add_tag(&typed));
                 self.tag_draft.clear();
             }
         }
         if let Some(tag) = drop_tag {
             if let Some(target) = sole.clone() {
-                let mut changed = false;
-                if let Some(e) = self.entry_mut(&target) {
-                    changed = e.remove_tag(&tag);
-                }
-                if changed {
-                    self.persist();
-                }
+                self.update_entry(&target, |e| e.remove_tag(&tag));
             }
         }
         action
@@ -1016,4 +1016,51 @@ enum RowHit {
     Click { cmd: bool, shift: bool },
     Star,
     Open,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("qs-lib-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn every_annotation_change_reaches_disk_at_once() {
+        let dir = scratch("annotate");
+        image::RgbaImage::new(4, 4)
+            .save(dir.join("shot.png"))
+            .expect("png");
+        let mut library = Library {
+            dir: dir.clone(),
+            ..Library::default()
+        };
+        let scanned = scan_library(&dir);
+        library.index = scanned.index;
+        library.entries = scanned.entries;
+
+        let on_disk = || match index::load(&dir) {
+            IndexState::Ready(i) => i.entries["shot.png"].clone(),
+            other => panic!("index not written: {other:?}"),
+        };
+
+        library.update_entry("shot.png", |e| {
+            e.favorite = true;
+            true
+        });
+        assert!(on_disk().favorite);
+        library.update_entry("shot.png", |e| e.add_tag("one"));
+        assert_eq!(on_disk().tags, ["one"]);
+        library.update_entry("shot.png", |e| e.add_tag("two"));
+        assert_eq!(on_disk().tags, ["one", "two"]);
+        library.update_entry("shot.png", |e| e.remove_tag("two"));
+        assert_eq!(on_disk().tags, ["one"]);
+        assert!(on_disk().favorite);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

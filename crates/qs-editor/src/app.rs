@@ -47,6 +47,9 @@ pub struct EditorApp {
     pub(crate) window_title: Option<String>,
     pub(crate) toast: Option<(String, std::time::Instant)>,
     pub(crate) show_layers: bool,
+    /// `Some(show_layers before)` while the window is too narrow for both
+    /// side panels.
+    pub(crate) layers_before_narrow: Option<bool>,
     /// Last painted width of the resizable layers panel, so the open/close
     /// animation returns to the user's own width rather than the default.
     pub(crate) layers_w: f32,
@@ -143,6 +146,7 @@ impl EditorApp {
             window_title: None,
             toast: None,
             show_layers,
+            layers_before_narrow: None,
             layers_w: 236.0,
             show_inspector: true,
             filmstrip,
@@ -358,6 +362,7 @@ Self {
             window_title: None,
             toast: None,
             show_layers: true,
+            layers_before_narrow: None,
             layers_w: 236.0,
             show_inspector: true,
             filmstrip: Filmstrip::new(None),

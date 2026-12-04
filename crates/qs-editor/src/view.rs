@@ -21,10 +21,31 @@ mod layers_panel;
 mod menus;
 mod status_bar;
 
+/// Below this window width the two side panels leave too little canvas.
+const BOTH_PANELS_MIN_W: f32 = 900.0;
+
 impl EditorApp {
+    /// Fold the Layers panel away when the window gets narrow and bring it
+    /// back when it widens. Acts only on the crossing, so the status-bar
+    /// toggle still opens it in a narrow window.
+    fn fold_layers_when_narrow(&mut self, width: f32) {
+        match (width < BOTH_PANELS_MIN_W, self.layers_before_narrow) {
+            (true, None) => {
+                self.layers_before_narrow = Some(self.show_layers);
+                self.show_layers = false;
+            }
+            (false, Some(was_open)) => {
+                self.show_layers |= was_open;
+                self.layers_before_narrow = None;
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn render_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.refresh_preferences(&ctx);
+        self.fold_layers_when_narrow(ctx.content_rect().width());
 
         self.recovery_guard(&ctx);
         self.close_guard(&ctx);
@@ -171,3 +192,27 @@ pub(crate) fn anchored_insets(vertical: f32, horizontal: f32, anchor: (usize, us
     [top, right, bottom, left]
 }
 
+
+#[cfg(test)]
+mod tests {
+    use crate::EditorApp;
+
+    #[test]
+    fn layers_fold_in_a_narrow_window_and_come_back() {
+        let base = image::RgbaImage::new(80, 60);
+        let mut app = EditorApp::for_tests(qs_doc::Document::new(80, 60, 1.0), base);
+        assert!(app.show_layers);
+
+        app.fold_layers_when_narrow(720.0);
+        assert!(!app.show_layers);
+
+        // opened by hand while narrow: the next frame leaves it alone
+        app.show_layers = true;
+        app.fold_layers_when_narrow(720.0);
+        assert!(app.show_layers);
+
+        app.show_layers = false;
+        app.fold_layers_when_narrow(1180.0);
+        assert!(app.show_layers, "restored to what it was before narrowing");
+    }
+}

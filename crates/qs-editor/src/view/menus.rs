@@ -25,6 +25,8 @@ impl EditorApp {
         });
         let is_dark = qs_theme::pal().dark;
         let has_region = self.doc.editor.region().is_some();
+        let has_style = crate::styles::has_presets_for(&self.doc.editor, &self.styles);
+        let mut save_style = false;
         let (mut capture, mut library, mut copy_text, mut canvas, mut settings, mut flip_theme, mut close) =
             (false, false, false, false, false, false, false);
         let area = egui::Area::new(egui::Id::unique("app_menu"))
@@ -64,6 +66,16 @@ impl EditorApp {
                         "Canvas & Resize\u{2026}",
                         Some("Ctrl+Shift+C"),
                         true,
+                        false,
+                    );
+                    // the Quick Styles bar only appears once a preset exists,
+                    // so the first one has to be saved from here
+                    save_style = crate::components::menu_item_with_icon(
+                        ui,
+                        qs_icons::SPARKLES,
+                        "Save current style",
+                        None,
+                        has_style,
                         false,
                     );
                     ui.separator();
@@ -107,7 +119,8 @@ impl EditorApp {
                     .interact_pos()
                     .is_some_and(|p| !menu_rect.contains(p) && !anchor.contains(p))
         });
-        if capture || library || copy_text || canvas || settings || flip_theme || close || clicked_outside {
+        let picked = capture || library || copy_text || canvas || save_style || settings || flip_theme || close;
+        if picked || clicked_outside {
             self.dialogs.app_menu_open = false;
         }
         if close {
@@ -128,6 +141,13 @@ impl EditorApp {
             self.tools.canvas_background = self.doc.editor.doc().background;
             self.tools.resize_w = self.doc.base.width().max(1);
             self.tools.resize_h = self.doc.base.height().max(1);
+        }
+        if save_style {
+            let name = crate::styles::add_current(&self.doc.editor, &mut self.styles);
+            match self.styles.save() {
+                Ok(()) => self.show_toast(format!("Saved style \u{201c}{name}\u{201d}")),
+                Err(error) => self.show_toast(format!("Could not save style: {error}")),
+            }
         }
         if settings {
             spawn_app("--settings");

@@ -118,7 +118,11 @@ pub fn render_top_bar(
         take(BTN, &mut x),
         ActionIcon::SaveAs,
         true,
-        "Save As… (Ctrl+Shift+S)",
+        if cfg!(target_os = "macos") {
+            "Save As… (Ctrl+Shift+S)"
+        } else {
+            "Save As… (Ctrl+Shift+S or F12)"
+        },
     ) {
         res.save_as = true;
     }

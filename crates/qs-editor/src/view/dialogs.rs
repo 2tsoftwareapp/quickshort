@@ -111,6 +111,8 @@ impl EditorApp {
                         "Files & Panels",
                         &[
                             ("Save / Save As / Quick PNG", "Ctrl+S / Ctrl+Shift+S / Ctrl+E"),
+                            #[cfg(not(target_os = "macos"))]
+                            ("Save As (alternative)", "F12"),
                             ("Copy image / Find OCR", "Ctrl+C / Ctrl+F"),
                             ("Library / Recent strip", "Ctrl+L / Ctrl+Shift+T"),
                             ("Close window", "Ctrl+W"),

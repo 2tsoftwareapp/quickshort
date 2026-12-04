@@ -427,6 +427,16 @@ pub fn suggested_name(editor: &Editor) -> String {
     format!("{base} custom")
 }
 
+/// Keep the current style as a custom preset of the active tool and return
+/// its name. The caller persists the library.
+pub fn add_current(editor: &Editor, library: &mut Library) -> String {
+    let mut quick = QuickStyle::from_style(&editor.current_style());
+    quick.name = suggested_name(editor);
+    let name = quick.name.clone();
+    library.upsert(editor.tool(), quick);
+    name
+}
+
 pub fn tool_label(tool: Tool) -> &'static str {
     match tool {
         Tool::Select => "Select",
@@ -477,7 +487,7 @@ pub fn render_bar(
     let all = presets_for(editor, library);
     let presets = filter_presets(all, filter);
     let mut changed = false;
-    let mut save_as: Option<QuickStyle> = None;
+    let mut save_current = false;
 
     ui.horizontal(|ui| {
         ui.label(
@@ -543,9 +553,7 @@ pub fn render_bar(
                 "Save style",
                 "Save the current style as a custom preset",
             ) {
-                let mut quick = QuickStyle::from_style(&editor.current_style());
-                quick.name = suggested_name(editor);
-                save_as = Some(quick);
+                save_current = true;
             }
             ui.add_sized(
                 [96.0, 24.0],
@@ -554,8 +562,8 @@ pub fn render_bar(
         });
     });
 
-    if let Some(quick) = save_as {
-        library.upsert(tool, quick);
+    if save_current {
+        add_current(editor, library);
         let _ = library.save();
     }
     changed
@@ -757,6 +765,18 @@ mod tests {
         assert_eq!(suggested_name(&e), "Arrow custom");
         assert_eq!(qs_doc::SIZES.len(), 3, "sizes stay the documented S/M/L");
     }
+    #[test]
+    fn saving_the_current_style_gives_the_tool_its_first_preset() {
+        let mut lib = Library::default();
+        let mut editor = Editor::new(qs_doc::Document::new(80, 60, 1.0));
+        editor.set_tool(Tool::Rect);
+        assert!(lib.for_tool(Tool::Rect).is_empty());
+
+        let name = add_current(&editor, &mut lib);
+        assert_eq!(name, "Rect custom");
+        assert_eq!(lib.for_tool(Tool::Rect).len(), 1, "the bar is shown from now on");
+    }
+
     #[test]
     fn favourites_sort_first_without_reshuffling_the_rest() {
         let mut lib = Library::default();

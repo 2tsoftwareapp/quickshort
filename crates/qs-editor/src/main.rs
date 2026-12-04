@@ -5,6 +5,10 @@
 //!
 //! If no file is provided, an empty canvas is opened.
 
+// GUI subsystem on Windows — no console window next to the editor when it is
+// opened from the tray, Explorer or a file association.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use image::RgbaImage;
 use qs_doc::Document;
 use std::env;

@@ -211,8 +211,11 @@ impl EditorApp {
                 self.find.focus_pending = true;
             }
 
+            // F12 too: the tray app's global capture hotkey can fall back to
+            // Ctrl+Shift+S, and the editor then never sees that chord
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)
                 || i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::S)
+                || (!cfg!(target_os = "macos") && i.consume_key(Modifiers::NONE, Key::F12))
             {
                 save_as = true;
             } else if i.consume_key(Modifiers::COMMAND, Key::S)
