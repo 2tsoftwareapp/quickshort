@@ -36,6 +36,8 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           jq -n --arg version "$VER" --arg sha "$GITHUB_SHA" --argjson preview "$INSTALLER_PREVIEW" \
             '{version: $version, sha: $sha, installer_preview: $preview}' > release-context.json
+      - name: audit release metadata
+        run: scripts/check-release-metadata.sh --pre-release "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: release-context

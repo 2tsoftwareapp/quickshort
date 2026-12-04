@@ -38,6 +38,7 @@
   <url type="vcs-browser">https://github.com/2tsoftwareapp/quickshort</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0" date="2026-12-03"/>
     <release version="0.4.0" date="2026-10-07"/>
   </releases>
   <screenshots>
