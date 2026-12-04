@@ -52,6 +52,8 @@ enum Btn {
     Share,
     Beautify,
     Pin,
+    /// recordings only: open the clip in the editor's trim view
+    Trim,
 }
 
 impl Btn {
@@ -62,6 +64,7 @@ impl Btn {
             Btn::Share => (232.0, 66.0, 56.0, 26.0),
             Btn::Beautify => (296.0, 66.0, 68.0, 26.0),
             Btn::Pin => (372.0, 66.0, 44.0, 26.0),
+            Btn::Trim => (104.0, 66.0, 56.0, 26.0),
         }
     }
     fn label(&self, saved: bool, shared: bool) -> &'static str {
@@ -83,6 +86,7 @@ impl Btn {
             }
             Btn::Beautify => "Beautify",
             Btn::Pin => "Pin",
+            Btn::Trim => "Trim",
         }
     }
     fn action(&self, saved: bool, shared: bool) -> QaAction {
@@ -104,6 +108,7 @@ impl Btn {
             }
             Btn::Beautify => QaAction::Beautify,
             Btn::Pin => QaAction::Pin,
+            Btn::Trim => QaAction::Edit,
         }
     }
 }
@@ -117,6 +122,9 @@ const BTNS_PIN: &[Btn] = &[
 ];
 /// one-shot mode: no Pin — the process exits and the window would die
 const BTNS: &[Btn] = &[Btn::Copy, Btn::SaveOrReveal, Btn::Share, Btn::Beautify];
+/// A recording: Copy/Share/Beautify/Pin would act on the thumbnail frame as
+/// if it were the capture, so a video card only trims or opens the clip.
+const BTNS_VIDEO: &[Btn] = &[Btn::Trim, Btn::SaveOrReveal];
 const CLOSE: (f64, f64, f64) = (W - 26.0, 14.0, 9.0); // cx, cy, r
 
 /// Everything `render` needs — kept apart from the window/surface so
@@ -195,6 +203,11 @@ impl QuickAccess {
     /// Pixels for the follow-up actions — the card owns the capture.
     pub fn image(&self) -> &RgbaImage {
         &self.img
+    }
+
+    /// Show the recording pills (Trim, Open) instead of the image ones.
+    pub fn set_video(&mut self) {
+        self.st.btns = BTNS_VIDEO;
     }
 
     pub fn saved_path(&self) -> Option<PathBuf> {

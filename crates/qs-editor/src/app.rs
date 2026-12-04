@@ -31,6 +31,13 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// OCR-backed Quick Actions that can wait for a running scan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PendingOcr {
+    Redact,
+    Translate,
+}
+
 /// The application facade: composes the sub-states from `state.rs` and
 /// owns the window chrome (panels, dialogs, menus). Keyboard routing
 /// lives in `input.rs`.
@@ -61,9 +68,9 @@ pub struct EditorApp {
     pub(crate) styles: styles::Library,
     /// OCR line hints for the Smart Move tool, region copy and Find.
     pub(crate) ocr_hints: crate::ocr_hint::OcrHints,
-    /// Auto-Redact was asked for while OCR was still reading the capture;
-    /// it runs as soon as the scan lands instead of asking for a 2nd click.
-    pub(crate) auto_redact_pending: bool,
+    /// An OCR action asked for while OCR was still reading the capture; it
+    /// runs as soon as the scan lands instead of asking for a 2nd click.
+    pub(crate) pending_ocr: Option<PendingOcr>,
     /// Find in capture: window state, plus the focus we last panned to so the
     /// canvas is not re-centred every frame (which would fight panning).
     pub(crate) find: crate::find::FindState,
@@ -157,7 +164,7 @@ impl EditorApp {
             next_prefs_poll: Instant::now(),
             styles: styles::Library::load(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
-            auto_redact_pending: false,
+            pending_ocr: None,
             find: crate::find::FindState::default(),
             last_find_focus: None,
             library: crate::library::Library::default(),
@@ -203,7 +210,7 @@ impl EditorApp {
         // view; the hint cache is keyed on those, so it has to be dropped
         // explicitly rather than waiting for a key mismatch.
         self.ocr_hints.clear();
-        self.auto_redact_pending = false;
+        self.pending_ocr = None;
         self.tools.canvas_background = canvas_background;
         self.tools.canvas_insets = [0.0; 4];
         self.tools.canvas_anchor = (1, 1);
@@ -375,7 +382,7 @@ Self {
             next_prefs_poll: Instant::now(),
             styles: styles::Library::default(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
-            auto_redact_pending: false,
+            pending_ocr: None,
             find: crate::find::FindState::default(),
             last_find_focus: None,
             library: crate::library::Library::default(),
@@ -836,14 +843,74 @@ Self {
     /// found by OCR. While the scan is still running the request is kept and
     /// applied by `finish_auto_redact` once the result lands.
     pub(crate) fn auto_redact(&mut self) {
+        self.run_ocr_action(PendingOcr::Redact);
+    }
+
+    /// Open the recognized text (the selected region's, or the whole
+    /// capture's) in Google Translate in the browser.
+    pub(crate) fn translate_text(&mut self) {
+        self.run_ocr_action(PendingOcr::Translate);
+    }
+
+    /// Run `action` now when OCR results are ready, or once the scan lands.
+    fn run_ocr_action(&mut self, action: PendingOcr) {
         self.ocr_hints
             .ensure(self.doc.editor.doc(), &self.doc.base, &self.prefs.ocr_lang);
         self.ocr_hints.poll();
         if self.ocr_hints.is_scanning() {
-            self.auto_redact_pending = true;
-            self.show_toast("Reading text… sensitive items will be redacted when done");
+            self.pending_ocr = Some(action);
+            self.show_toast(match action {
+                PendingOcr::Redact => "Reading text… sensitive items will be redacted when done",
+                PendingOcr::Translate => "Reading text… the translator opens when done",
+            });
         } else {
-            self.finish_auto_redact();
+            self.finish_ocr_action(action);
+        }
+    }
+
+    /// Apply a pending or immediate OCR action against the current hints.
+    pub(crate) fn finish_ocr_action(&mut self, action: PendingOcr) {
+        self.pending_ocr = None;
+        if let Some(err) = self.ocr_hints.error().map(str::to_string) {
+            self.show_toast(format!("OCR unavailable: {err}"));
+            return;
+        }
+        match action {
+            PendingOcr::Redact => self.finish_auto_redact(),
+            PendingOcr::Translate => self.finish_translate(),
+        }
+    }
+
+    fn finish_translate(&mut self) {
+        let text = match self.doc.editor.region() {
+            Some(region) => self.ocr_hints.text_in(region),
+            None => self
+                .ocr_hints
+                .lines()
+                .iter()
+                .map(|h| h.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        if text.is_empty() {
+            self.show_toast("No text was recognized to translate");
+            return;
+        }
+        let (sent, cut) = crate::translate::clip(&text);
+        let url = crate::translate::url(sent, crate::translate::target_from_env().as_deref());
+        if let Err(e) = crate::translate::open(&url) {
+            self.show_toast(format!("Could not open the browser: {e}"));
+            return;
+        }
+        if cut {
+            // the URL only carries the start; keep the rest one paste away
+            match crate::clipboard::copy_text(&text) {
+                Ok(()) => self.show_toast("Long text: translating the start, full text copied"),
+                Err(_) => self.show_toast("Long text: translating the start only"),
+            }
+        } else {
+            self.show_toast("Opened the translator in your browser");
         }
     }
 
@@ -866,13 +933,7 @@ Self {
         }
     }
 
-    /// Apply a pending or immediate Auto-Redact against the current hints.
-    pub(crate) fn finish_auto_redact(&mut self) {
-        self.auto_redact_pending = false;
-        if let Some(err) = self.ocr_hints.error().map(str::to_string) {
-            self.show_toast(format!("OCR unavailable: {err}"));
-            return;
-        }
+    fn finish_auto_redact(&mut self) {
         let rects = self.ocr_hints.sensitive_rects();
         let n = self.doc.editor.add_redactions(&rects, qs_doc::BlurMode::Solid);
         if n > 0 {

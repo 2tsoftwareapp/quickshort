@@ -56,7 +56,11 @@ fn main() -> anyhow::Result<()> {
                 DocLock::Acquired(f) => Some(f),
                 _ => None,
             };
-            qs_editor::open_file(&path)?;
+            if qs_editor::trim::is_video(&path) {
+                qs_editor::open_video(&path)?;
+            } else {
+                qs_editor::open_file(&path)?;
+            }
             return Ok(());
         }
     }

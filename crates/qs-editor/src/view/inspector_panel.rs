@@ -446,6 +446,17 @@ impl EditorApp {
                                 ui.add_space(6.0);
                                 if qa_button(
                                     ui,
+                                    crate::icons::ActionIcon::Languages,
+                                    "Translate Text",
+                                    false,
+                                    "Open the recognized text (or the selected region's) in Google Translate in your browser",
+                                )
+                                {
+                                    self.translate_text();
+                                }
+                                ui.add_space(6.0);
+                                if qa_button(
+                                    ui,
                                     crate::icons::ActionIcon::LayerFront,
                                     "Flatten all",
                                     false,

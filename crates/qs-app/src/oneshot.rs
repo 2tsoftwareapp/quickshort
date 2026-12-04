@@ -174,7 +174,10 @@ impl ApplicationHandler<Ev> for Run {
                 match res {
                     Ok((img, path, _dur)) => {
                         let title = format!("Recording saved{}", crate::record::gif_note(&gif));
-                        self.show_capture_feedback(el, img, &title, Some(path))
+                        self.show_capture_feedback(el, img, &title, Some(path));
+                        if let Some(c) = &mut self.card {
+                            c.set_video();
+                        }
                     }
                     Err(e) => self.notify(el, &format!("Recording failed: {e}"), false),
                 }
