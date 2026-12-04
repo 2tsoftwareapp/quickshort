@@ -119,6 +119,14 @@ pub fn round_window(win: &winit::window::Window, radius: f64) {
     }
 }
 
+/// Whether a popup window may ask for transparency. Not on Windows: DWM then
+/// honours the alpha byte of the softbuffer surface, which is always zero
+/// there, and the popup is composited additively — blank white over light
+/// content, see-through over dark. `round_window` already clips the corners.
+pub fn popup_transparent() -> bool {
+    !cfg!(target_os = "windows")
+}
+
 /// Corner radius a borderless popup can show. macOS and Windows clip the
 /// window to it; elsewhere softbuffer has no alpha, so the corners outside
 /// the card would show opaque black corners, so the card stays square.

@@ -12,7 +12,14 @@ use windows::Storage::Streams::DataWriter;
 
 pub fn extract(img: &RgbaImage, lang: &str) -> Result<String> {
     let res = recognize(img, lang)?;
-    Ok(res.Text()?.to_string_lossy())
+    // `OcrResult::Text` joins the lines with spaces, which flattens a
+    // paragraph or a table into one row — join them ourselves
+    let lines = res.Lines()?;
+    let mut out = Vec::new();
+    for i in 0..lines.Size()? {
+        out.push(lines.GetAt(i)?.Text()?.to_string_lossy());
+    }
+    Ok(out.join("\n"))
 }
 
 /// Text with line geometry.
@@ -86,7 +93,7 @@ fn recognize(img: &RgbaImage, lang: &str) -> Result<OcrResult> {
 
     // OcrEngine is single-language — the first listed code wins
     let tag = lang
-        .split(|c| c == '+' || c == ',' || c == ' ')
+        .split(['+', ',', ' '])
         .find_map(crate::bcp47);
     let engine = match tag {
         Some(tag) => {

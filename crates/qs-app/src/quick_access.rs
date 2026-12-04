@@ -159,7 +159,7 @@ impl QuickAccess {
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
-            .with_transparent(true)
+            .with_transparent(crate::widgets::popup_transparent())
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_inner_size(LogicalSize::new(W, H));

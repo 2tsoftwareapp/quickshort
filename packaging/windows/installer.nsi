@@ -17,6 +17,7 @@
 !endif
 
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 !define MUI_ICON "quickshort.ico"
 !define MUI_UNICON "quickshort.ico"
 !define MUI_HEADERIMAGE
@@ -48,7 +49,49 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
+; $R1 = 1 when a running process holds PATH, so it cannot be replaced
+!macro IsLocked PATH
+  StrCpy $R1 0
+  ${If} ${FileExists} "${PATH}"
+    ClearErrors
+    FileOpen $R0 "${PATH}" a
+    ${If} ${Errors}
+      StrCpy $R1 1
+    ${Else}
+      FileClose $R0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Free both executables before touching them.
+!macro CloseRunningApp
+  ; the editor may hold unsaved edits: ask, never end it for the user
+  ${Do}
+    !insertmacro IsLocked "$INSTDIR\qs-editor.exe"
+    ${If} $R1 == 0
+      ${ExitDo}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+      "The ${APPNAME} editor is open. Save your work, close it, then press Retry." \
+      /SD IDCANCEL IDRETRY +2
+    Abort
+  ${Loop}
+  ; the tray app holds no unsaved work, so setup closes it
+  !insertmacro IsLocked "$INSTDIR\quickshort.exe"
+  ${If} $R1 == 1
+    MessageBox MB_OKCANCEL|MB_ICONINFORMATION \
+      "${APPNAME} is running and will be closed to continue." \
+      /SD IDOK IDOK +2
+    Abort
+    nsExec::Exec 'taskkill /F /IM quickshort.exe'
+    Pop $R0
+    ; give Windows a moment to release the file
+    Sleep 1000
+  ${EndIf}
+!macroend
+
 Section "Install"
+  !insertmacro CloseRunningApp
   SetOutPath "$INSTDIR"
   File "${BIN}"
   File "${EDITOR_BIN}"
@@ -81,6 +124,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CloseRunningApp
   ; launch-at-login entry the app writes from its settings
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
   Delete "$INSTDIR\quickshort.exe"
