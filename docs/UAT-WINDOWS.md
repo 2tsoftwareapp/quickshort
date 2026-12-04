@@ -1,7 +1,7 @@
 # Windows UAT Script — smoke test for v1.0.0
 
-Current candidate: **v0.4.4** (commit `782704f`, not yet published). Status of
-every item is in the [run log](#run-log) at the end.
+Current candidate: **v1.0.0 preview** (commit `e2ca8b7`, not yet published). It has not
+been run on Windows; the [run log](#run-log) at the end describes v0.4.4 and earlier.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
 **action**, an **expected** result, and the **evidence** to capture. Goal: enough
@@ -11,12 +11,12 @@ evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 min
 
 - [ ] Identify the installed version (if any): Settings → Apps → Quickshort, or
   `C:\Program Files\Quickshort` (the installer writes to Program Files) — record the old version.
-- [ ] Get the candidate installer. v0.4.4 is not a GitHub release yet, so take the
-  `dist-windows` artifact of release run `47003913582` and check it against the
+- [ ] Get the candidate installer. v1.0.0 is not a GitHub release yet, so take the
+  `dist-windows` artifact of release run `47353247092` and check it against the
   bundled `.sha256` file:
 
 ```powershell
-gh run download 47003913582 --repo 2tsoftwareapp/quickshort --name dist-windows
+gh run download 47353247092 --repo 2tsoftwareapp/quickshort --name dist-windows
 ```
 
   Once `v1.0.0` is published, download the release installer instead:
@@ -268,10 +268,10 @@ item above changes to PASS until a new build is tested.
 
 | Defect | Change | Retest on Windows |
 |---|---|---|
-| D1 | The installer and uninstaller ask to close a running Quickshort; an open editor is never killed | Upgrade over a running app, with and without an editor open. The NSIS script has not been compiled |
+| D1 | The installer and uninstaller ask to close a running Quickshort; an open editor is never killed | Upgrade over a running app, with and without an editor open. The NSIS script compiles in CI; its prompts have not been seen |
 | D2 | Card, toast and recording badge are opaque windows on Windows | Card and toast over light and dark windows |
 | D3 | Overlay OCR joins the recognized lines with line breaks | OCR a paragraph and paste it |
-| D4 | The client sends `DELETE` to the image URL and keeps the link if that fails; the relay also accepts the page URL | Revoke, then reload the page and the image |
+| D4 | The client sends `DELETE` to the image URL and keeps the link if that fails; the relay (deployed) also accepts the page URL | Revoke, then reload the page and the image |
 | D5 | The tray menu has a "Revoke Shared Link" list | Revoke after the card has closed |
 | D6 | The editor is built as a GUI program | No console window next to the editor |
 | D7 | `F12` is a second Save As shortcut; `Ctrl+Shift+S` stays with the global capture hotkey | `F12` in the editor |
@@ -280,9 +280,16 @@ item above changes to PASS until a new build is tested.
 | D10 | ☰ → "Save current style" creates the first preset, which brings up the Quick Styles bar | Then run UAT.md 3.5 |
 | D11 | Partly addressed: the Layers panel folds away below a width of 900 points. The squeezed panels seen with the Library open did not reproduce off the machine | Section 4 sizes, with and without the Library |
 
-The relay change (`relay/share/worker.js`) takes effect only after the worker is deployed.
-Deploying it also lets installed v0.4.4 apps revoke links. The minor issues above are not
-addressed.
+The relay change (`relay/share/worker.js`) was deployed on 2026-12-04. Against the live
+relay, with throwaway images, a `DELETE` with the right key on the page URL (what v0.4.4
+sends) and on the image URL both returned 200, after which the page and the image returned
+404; a wrong key returned 403. Installed v0.4.4 apps can therefore revoke from the card
+without an update. This was checked with `curl`, not from the app. The minor issues above
+are not addressed.
+
+CI on `e2ca8b7` (version 1.0.0, which includes these fixes and newer features) passed:
+`verify` run `47353240950` including the Windows `cargo check`, and release preview run
+`47353247092`, whose `dist-windows` artifact holds the installer to retest.
 
 ### Script and spec drift
 
