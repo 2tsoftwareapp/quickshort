@@ -19,6 +19,7 @@ pub use beautify::{beautify, beautify_opts, Beautify};
 
 pub mod config;
 pub mod paths;
+pub mod process;
 pub mod video;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

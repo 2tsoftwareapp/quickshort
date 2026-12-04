@@ -1,6 +1,7 @@
 //! Behaviour of the library index: version discipline, annotation carry-forward,
 //! query composition, and the capture-path upsert.
 
+use jiff::tz::{offset, TimeZone};
 use qs_library::entry::{CaptureMode, EntryKind};
 use qs_library::{
     index, is_supported, query, scan, DateFilter, FilterState, IndexState, LibraryEntry,
@@ -193,7 +194,7 @@ fn filters_compose_and_sorts_are_stable() {
 }
 
 #[test]
-fn date_filter_uses_whole_utc_days() {
+fn date_filter_uses_whole_days() {
     let now = 1_700_000_000;
     let all = vec![
         entry("today.png", now - 60, 1, &[]),
@@ -204,18 +205,49 @@ fn date_filter_uses_whole_utc_days() {
         date: d,
         ..Default::default()
     };
-    assert_eq!(f(DateFilter::All).apply(&all, now).len(), 3);
-    assert_eq!(f(DateFilter::Today).apply(&all, now).len(), 1);
-    assert_eq!(f(DateFilter::Last7Days).apply(&all, now).len(), 2);
-    assert_eq!(f(DateFilter::Last30Days).apply(&all, now).len(), 3);
+    let utc = TimeZone::UTC;
+    assert_eq!(f(DateFilter::All).apply_in(&all, now, &utc).len(), 3);
+    assert_eq!(f(DateFilter::Today).apply_in(&all, now, &utc).len(), 1);
+    assert_eq!(f(DateFilter::Last7Days).apply_in(&all, now, &utc).len(), 2);
+    assert_eq!(f(DateFilter::Last30Days).apply_in(&all, now, &utc).len(), 3);
+}
+
+/// 17:21 UTC is already the next day at UTC+7, for the label and for "Today".
+#[test]
+fn days_follow_the_local_time_zone() {
+    let local = offset(7).to_time_zone();
+    let midnight_utc = 1_699_920_000; // 2023-11-14 00:00 UTC
+    let captured = midnight_utc + 17 * 3600 + 21 * 60;
+    assert_eq!(
+        query::format_date_in(captured, &TimeZone::UTC),
+        "2023-11-14"
+    );
+    assert_eq!(query::format_date_in(captured, &local), "2023-11-15");
+
+    // an hour later UTC is still on the 14th, local time on the 15th
+    let now = captured + 3600;
+    let earlier = captured - 3600;
+    let all = vec![
+        entry("after_midnight.png", captured, 1, &[]),
+        entry("before_midnight.png", earlier, 1, &[]),
+    ];
+    let today = FilterState {
+        date: DateFilter::Today,
+        ..Default::default()
+    };
+    let found = today.apply_in(&all, now, &local);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file_name, "after_midnight.png");
+    assert_eq!(today.apply_in(&all, now, &TimeZone::UTC).len(), 2);
 }
 
 #[test]
 fn dates_format_as_calendar_days() {
-    assert_eq!(query::format_date(0), "—");
-    assert_eq!(query::format_date(1_700_000_000), "2023-11-14");
+    let utc = TimeZone::UTC;
+    assert_eq!(query::format_date_in(0, &utc), "—");
+    assert_eq!(query::format_date_in(1_700_000_000, &utc), "2023-11-14");
     // A leap day, to pin the civil-date arithmetic.
-    assert_eq!(query::format_date(1_709_164_800), "2024-02-29");
+    assert_eq!(query::format_date_in(1_709_164_800, &utc), "2024-02-29");
 }
 
 #[test]

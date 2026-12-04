@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 pub const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Recovery copies older than this are deleted on startup.
-pub const ORPHAN_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 const UNTITLED_PREFIX: &str = "untitled-";
 
@@ -27,19 +27,34 @@ pub fn state_dir() -> Option<PathBuf> {
 
 /// Recovery-copy path for `doc_path` inside `dir`.
 ///
-/// A saved document is keyed by the hash of its absolute path, so the same
-/// file reopened always finds the same slot. A document that was never saved
-/// has no stable name and gets a process-scoped slot instead; those are the
-/// ones [`orphans_in`] reports after a crash.
+/// A document with a path is keyed by the hash of its absolute path, so the
+/// same file reopened always finds the same slot. A document without a path
+/// has no stable name and gets a process-scoped slot instead.
 pub fn slot_in(dir: &Path, doc_path: Option<&Path>) -> PathBuf {
     match doc_path {
         Some(p) => {
-            let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             let mut h = DefaultHasher::new();
-            abs.to_string_lossy().hash(&mut h);
+            stable_path(p).to_string_lossy().hash(&mut h);
             dir.join(format!("{:016x}.qsdoc", h.finish()))
         }
         None => dir.join(format!("{UNTITLED_PREFIX}{}.qsdoc", std::process::id())),
+    }
+}
+
+/// The absolute spelling of `p`, the same before and after the file exists: a
+/// document opened from an image has no `.qsdoc` until its first save, and the
+/// copy made before that save must be the one the save removes.
+fn stable_path(p: &Path) -> PathBuf {
+    if let Ok(abs) = fs::canonicalize(p) {
+        return abs;
+    }
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match (fs::canonicalize(dir), p.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => p.to_path_buf(),
     }
 }
 
@@ -72,32 +87,21 @@ pub fn is_newer(slot: &Path, doc: Option<&Path>) -> bool {
     }
 }
 
-/// Recovery copies of never-saved documents left behind by earlier sessions.
-pub fn orphans_in(dir: &Path) -> Vec<PathBuf> {
+/// Every recovery copy in `dir`.
+fn copies_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.extension().and_then(|e| e.to_str()) == Some("qsdoc")
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(UNTITLED_PREFIX))
-        })
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("qsdoc"))
         .collect()
 }
 
-/// Deletes orphaned recovery copies older than `max_age`; returns how many
-/// went away. Nothing older than that is worth recovering, and leaving them
-/// behind grows the state directory forever.
-pub fn prune_orphans(max_age: Duration) -> usize {
-    let Some(dir) = state_dir() else {
-        return 0;
-    };
-    let now = SystemTime::now();
-    orphans_in(&dir)
+/// Deletes the copies in `dir` last written more than `max_age` before `now`.
+fn prune_in(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
+    copies_in(dir)
         .into_iter()
         .filter(|p| {
             now.duration_since(modified(p).unwrap_or(now))
@@ -106,6 +110,14 @@ pub fn prune_orphans(max_age: Duration) -> usize {
         })
         .inspect(|p| clear(p))
         .count()
+}
+
+/// Deletes recovery copies older than `max_age`; returns how many went away.
+///
+/// A copy holds the unredacted base image, so none may stay behind for good,
+/// whichever document it belongs to.
+pub fn prune_old(max_age: Duration) -> usize {
+    state_dir().map_or(0, |dir| prune_in(&dir, max_age, SystemTime::now()))
 }
 
 #[cfg(test)]
@@ -130,6 +142,20 @@ mod tests {
         if let Ok(rel) = doc.strip_prefix(&cwd) {
             assert_eq!(slot_in(&dir, Some(&doc)), slot_in(&dir, Some(rel)));
         }
+    }
+
+    /// A document opened from an image has no `.qsdoc` until its first save;
+    /// the copy made before that save must be the one the save removes.
+    #[test]
+    fn first_save_keeps_the_slot() {
+        let dir = scratch("first-save");
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        // a path whose canonical spelling differs from the one given
+        let doc = dir.join("real").join("..").join("real").join("capture.qsdoc");
+        let before = slot_in(&dir, Some(&doc));
+        fs::write(&doc, b"x").unwrap();
+        assert_eq!(before, slot_in(&dir, Some(&doc)));
     }
 
     #[test]
@@ -178,19 +204,19 @@ mod tests {
     }
 
     #[test]
-    fn orphans_list_only_untitled_copies() {
-        let dir = scratch("orphans");
-        fs::write(slot_in(&dir, None), b"x").unwrap();
-        fs::write(dir.join("0123456789abcdef.qsdoc"), b"y").unwrap();
-        fs::write(dir.join("notes.txt"), b"z").unwrap();
-        let found = orphans_in(&dir);
-        assert_eq!(found.len(), 1);
-        assert!(found[0]
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with(UNTITLED_PREFIX));
+    fn old_copies_are_pruned_whether_or_not_the_document_was_saved() {
+        let dir = scratch("prune");
+        let untitled = slot_in(&dir, None);
+        let saved = dir.join("0123456789abcdef.qsdoc");
+        let other = dir.join("notes.txt");
+        for p in [&untitled, &saved, &other] {
+            fs::write(p, b"x").unwrap();
+        }
+        let now = SystemTime::now();
+        assert_eq!(prune_in(&dir, MAX_AGE, now), 0);
+        let later = now + MAX_AGE + Duration::from_secs(60);
+        assert_eq!(prune_in(&dir, MAX_AGE, later), 2);
+        assert!(!untitled.exists() && !saved.exists() && other.exists());
     }
 
     #[test]

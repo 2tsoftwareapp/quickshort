@@ -177,7 +177,7 @@ impl EditorApp {
     /// disk. The copy itself stays put until the user answers, so a crash
     /// inside the prompt loses nothing.
     pub(crate) fn pending_recovery(doc_path: Option<&Path>) -> Option<(Document, RgbaImage)> {
-        recovery::prune_orphans(recovery::ORPHAN_MAX_AGE);
+        recovery::prune_old(recovery::MAX_AGE);
         let slot = recovery::slot_path(doc_path)?;
         if !recovery::is_newer(&slot, doc_path) {
             return None;
@@ -773,7 +773,7 @@ Self {
         }
         #[cfg(target_os = "windows")]
         {
-            std::process::Command::new("cmd")
+            qs_core::process::background_command("cmd")
                 .args(["/c", "start", ""])
                 .arg(&tmp)
                 .spawn()?;

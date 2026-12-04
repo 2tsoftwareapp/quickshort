@@ -4,6 +4,7 @@
 //! paints state it already owns, so no frame ever waits on the filesystem.
 
 use crate::components;
+use crate::filmstrip::fit_within;
 use crate::theme;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, TextureHandle,
@@ -17,7 +18,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-/// Decoded thumbnail box. Matches the filmstrip so the two surfaces agree.
+/// Box a row's thumbnail is drawn in.
 const THUMB_W: u32 = 132;
 const THUMB_H: u32 = 84;
 /// Tall enough to hold the 84 px thumbnail with breathing room; a shorter
@@ -75,8 +76,9 @@ fn thumb_image(path: &Path) -> Option<ColorImage> {
     } else {
         image::open(path).ok()?.to_rgba8()
     };
-    // `thumbnail` fits inside the box without distorting the aspect ratio.
-    let small = image::imageops::thumbnail(&rgba, THUMB_W, THUMB_H);
+    // `imageops::thumbnail` resizes to exactly the size it is given.
+    let (w, h) = fit_within(rgba.dimensions(), (THUMB_W, THUMB_H));
+    let small = image::imageops::thumbnail(&rgba, w, h);
     Some(ColorImage::from_rgba_unmultiplied(
         [small.width() as usize, small.height() as usize],
         small.as_raw(),
@@ -1038,6 +1040,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         dir
+    }
+
+    #[test]
+    fn row_thumbnails_are_not_stretched() {
+        let dir = scratch("aspect");
+        let wide = dir.join("wide.png");
+        image::RgbaImage::new(614, 173)
+            .save(&wide)
+            .expect("write sample");
+        let thumb = thumb_image(&wide).expect("thumbnail");
+        assert_eq!(thumb.size, [132, 37]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

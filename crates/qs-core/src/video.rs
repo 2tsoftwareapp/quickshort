@@ -4,9 +4,10 @@
 //! Only `ffmpeg` is a runtime dependency (the README asks for nothing else),
 //! so the duration is read from the banner `ffmpeg -i` prints, not ffprobe.
 
+use crate::process::background_command;
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// GIF frame rate and maximum width: a GIF holds a full palette image per
 /// frame, so the mp4's frame rate at full size would be several times its size.
@@ -24,7 +25,7 @@ pub struct Range {
 pub fn duration_secs(video: &Path) -> Result<f64, String> {
     // No output file: ffmpeg prints the input banner and exits non-zero,
     // which is expected here.
-    let out = Command::new("ffmpeg")
+    let out = background_command("ffmpeg")
         .args(["-hide_banner", "-i"])
         .arg(video)
         .stdin(Stdio::null())
@@ -50,7 +51,7 @@ pub fn frame_at(video: &Path, t: f64, max_w: u32, max_h: u32) -> Result<RgbaImag
     let fit = format!(
         "scale=w='min({max_w},iw)':h='min({max_h},ih)':force_original_aspect_ratio=decrease"
     );
-    let out = Command::new("ffmpeg")
+    let out = background_command("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-ss", &secs_arg(t), "-i"])
         .arg(video)
         .args(["-frames:v", "1", "-vf", &fit, "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
@@ -125,7 +126,7 @@ pub fn gif(video: &Path, range: Option<Range>) -> Result<PathBuf, String> {
 }
 
 fn run_ffmpeg(args: &[String], output: &Path) -> Result<(), String> {
-    let out = Command::new("ffmpeg")
+    let out = background_command("ffmpeg")
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -207,7 +208,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qs-video-rt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("clip.mp4");
-        let made = Command::new("ffmpeg")
+        let made = background_command("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
             .arg("testsrc=size=1280x720:rate=15:duration=3")
             .args(["-pix_fmt", "yuv420p"])

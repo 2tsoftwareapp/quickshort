@@ -4,10 +4,11 @@
 
 use anyhow::{bail, Context, Result};
 use image::RgbaImage;
+use qs_core::process::background_command;
 use qs_core::Rect;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Arc;
@@ -143,7 +144,7 @@ impl Encoder {
         // no input -r: wallclock pts stamps each packet when ffmpeg reads
         // it, so mp4 duration tracks real time no matter the feed rate;
         // fps=15 resamples to CFR for a normal container
-        let mut child = Command::new("ffmpeg")
+        let mut child = background_command("ffmpeg")
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -259,7 +260,7 @@ mod tests {
         });
         let (_thumb, path, dur) = run(mon, Path::new("/tmp"), stop).unwrap();
         assert!(dur >= 2);
-        let out = Command::new("ffprobe")
+        let out = std::process::Command::new("ffprobe")
             .args([
                 "-v",
                 "error",

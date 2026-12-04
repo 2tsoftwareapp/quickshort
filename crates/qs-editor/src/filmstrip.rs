@@ -178,6 +178,17 @@ fn scan_dirs(dirs: &[PathBuf]) -> Vec<LoadedThumb> {
         .collect()
 }
 
+/// `size` shrunk to fit inside `max` with its aspect ratio kept; a smaller
+/// image keeps its size.
+pub(crate) fn fit_within((w, h): (u32, u32), (max_w, max_h): (u32, u32)) -> (u32, u32) {
+    let scale = (max_w as f32 / w.max(1) as f32)
+        .min(max_h as f32 / h.max(1) as f32)
+        .min(1.0);
+    let tw = ((w as f32 * scale).round() as u32).max(1);
+    let th = ((h as f32 * scale).round() as u32).max(1);
+    (tw, th)
+}
+
 fn load_thumbnail(path: &Path, is_qsdoc: bool) -> Option<ColorImage> {
     let rgba = if is_qsdoc {
         qsdoc::read_thumb(path)
@@ -191,11 +202,7 @@ fn load_thumbnail(path: &Path, is_qsdoc: bool) -> Option<ColorImage> {
     if w == 0 || h == 0 {
         return None;
     }
-    let scale = (THUMB_MAX_W as f32 / w as f32)
-        .min(THUMB_MAX_H as f32 / h as f32)
-        .min(1.0);
-    let tw = ((w as f32 * scale).round() as u32).max(1);
-    let th = ((h as f32 * scale).round() as u32).max(1);
+    let (tw, th) = fit_within((w, h), (THUMB_MAX_W, THUMB_MAX_H));
     let resized = if tw != w || th != h {
         image::imageops::resize(&rgba, tw, th, FilterType::Triangle)
     } else {
@@ -210,6 +217,14 @@ fn load_thumbnail(path: &Path, is_qsdoc: bool) -> Option<ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnails_keep_the_aspect_ratio() {
+        assert_eq!(fit_within((614, 173), (132, 84)), (132, 37));
+        assert_eq!(fit_within((232, 504), (132, 84)), (39, 84));
+        assert_eq!(fit_within((40, 30), (132, 84)), (40, 30));
+        assert_eq!(fit_within((5000, 2), (132, 84)), (132, 1));
+    }
 
     #[test]
     fn names_with_multi_byte_letters_can_be_cut_anywhere() {

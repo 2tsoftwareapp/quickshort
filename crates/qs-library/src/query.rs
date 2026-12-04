@@ -4,6 +4,8 @@
 //! folder or re-decode a thumbnail.
 
 use crate::entry::{EntryKind, LibraryEntry};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sort {
@@ -42,9 +44,9 @@ impl DateFilter {
         }
     }
 
-    /// Oldest epoch day (UTC) the filter admits, if it admits anything bounded.
-    fn cutoff_day(self, now_unix: i64) -> Option<i64> {
-        let today = days_since_epoch(now_unix);
+    /// Oldest calendar day in `zone` the filter admits, if it is bounded.
+    fn cutoff_day(self, now_unix: i64, zone: &TimeZone) -> Option<i64> {
+        let today = day_in(zone, now_unix);
         match self {
             DateFilter::All => None,
             DateFilter::Today => Some(today),
@@ -64,19 +66,26 @@ pub struct FilterState {
     pub sort: Sort,
 }
 
-/// Days since the Unix epoch. Dates are bucketed in UTC: the standard library
-/// exposes no timezone data, and a wrong-by-hours "today" is better than a
-/// dependency purely to shift a boundary.
-pub fn days_since_epoch(unix: i64) -> i64 {
-    unix.div_euclid(86_400)
+/// The calendar day `unix` falls on in `zone`, counted in days since
+/// 1970-01-01.
+fn day_in(zone: &TimeZone, unix: i64) -> i64 {
+    let offset = Timestamp::from_second(unix)
+        .map(|at| i64::from(zone.to_offset(at).seconds()))
+        .unwrap_or(0);
+    unix.saturating_add(offset).div_euclid(86_400)
 }
 
-/// `YYYY-MM-DD` (UTC) for display.
+/// `YYYY-MM-DD` in the system's time zone, for display.
 pub fn format_date(unix: i64) -> String {
+    format_date_in(unix, &TimeZone::system())
+}
+
+/// [`format_date`] in a given time zone.
+pub fn format_date_in(unix: i64, zone: &TimeZone) -> String {
     if unix <= 0 {
         return "—".to_string();
     }
-    let (y, m, d) = civil_from_days(days_since_epoch(unix));
+    let (y, m, d) = civil_from_days(day_in(zone, unix));
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -96,13 +105,24 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 impl FilterState {
     /// Entries admitted by the current search, kind, date and tag filters, in
-    /// the selected order. `now_unix` is injected so date buckets are testable.
+    /// the selected order. Date filters count days in the system's time zone.
     pub fn apply<'a>(
         &self,
         entries: impl IntoIterator<Item = &'a LibraryEntry>,
         now_unix: i64,
     ) -> Vec<&'a LibraryEntry> {
-        let cutoff = self.date.cutoff_day(now_unix);
+        self.apply_in(entries, now_unix, &TimeZone::system())
+    }
+
+    /// [`FilterState::apply`] with the time zone given, so date buckets are
+    /// testable.
+    pub fn apply_in<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a LibraryEntry>,
+        now_unix: i64,
+        zone: &TimeZone,
+    ) -> Vec<&'a LibraryEntry> {
+        let cutoff = self.date.cutoff_day(now_unix, zone);
         let needle = self.search.trim();
         let mut out: Vec<&LibraryEntry> = entries
             .into_iter()
@@ -114,7 +134,7 @@ impl FilterState {
                 None => true,
             })
             .filter(|e| match cutoff {
-                Some(min_day) => days_since_epoch(e.modified_unix) >= min_day,
+                Some(min_day) => day_in(zone, e.modified_unix) >= min_day,
                 None => true,
             })
             .collect();

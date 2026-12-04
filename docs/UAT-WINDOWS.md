@@ -1,7 +1,8 @@
 # Windows UAT Script — smoke test for v1.0.0
 
-Current candidate: **v1.0.0 preview** (commit `e2ca8b7`, not yet published). It has not
-been run on Windows; the [run log](#run-log) at the end describes v0.4.4 and earlier.
+Current candidate: **v1.0.0 preview** (commit `8aee777`, not yet published). It was run
+on Windows in [run 4](#run-4--preview-with-the-run-3-fixes), where recording fails (D21), so
+it is not ready to tag. The [run log](#run-log) at the end also describes earlier builds.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
 **action**, an **expected** result, and the **evidence** to capture. Goal: enough
@@ -12,11 +13,11 @@ evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 min
 - [ ] Identify the installed version (if any): Settings → Apps → Quickshort, or
   `C:\Program Files\Quickshort` (the installer writes to Program Files) — record the old version.
 - [ ] Get the candidate installer. v1.0.0 is not a GitHub release yet, so take the
-  `dist-windows` artifact of release run `47353247092` and check it against the
+  `dist-windows` artifact of release run `47380476334` and check it against the
   bundled `.sha256` file:
 
 ```powershell
-gh run download 47353247092 --repo 2tsoftwareapp/quickshort --name dist-windows
+gh run download 47380476334 --repo 2tsoftwareapp/quickshort --name dist-windows
 ```
 
   Once `v1.0.0` is published, download the release installer instead:
@@ -157,6 +158,11 @@ build named in the column header; unit tests, CI builds and code reading are not
   preview (release preview run `47353247092`, built from `e2ca8b7`, installer SHA256
   `4dd4470e…4eef`). Retest of D1–D11, the new 1.0.0 features and items left over from
   run 2. Results are under [Run 3](#run-3--100-preview) below.
+- **Run 4 — 2026-12-04 and 2026-12-05.** Same machine over RDP, with a remote desktop too
+  small for a 1600×1000 window. Upgrade from the run 3 preview to the preview built from
+  `8aee777` (release preview run `47380476334`, installer SHA256 `612bcc3c…f14d`). ffmpeg
+  was installed for this run. Results are under
+  [Run 4](#run-4--preview-with-the-run-3-fixes) below.
 
 **Verdict for v0.4.4: not ready to tag `v1.0.0`.** Blockers: D4 (Revoke does not revoke),
 D8 (Library tags and favourites lose the last change), D2 (card and toast unreadable) and
@@ -303,8 +309,8 @@ number, a password, a phone number and a QR code) and captures of a test text fi
 
 **Verdict: the v0.4.4 blockers (D1, D2, D4, D8) pass their retest. Do not tag `v1.0.0`
 yet:** fix D12 (redacted text is sent to Google Translate) and D13 (no config directory on
-Windows) first. Both are changed in source since this run and wait for a retest (see
-[Fixes after run 3](#fixes-after-run-3--not-yet-retested-on-windows)).
+Windows) first. Both were changed in source after this run (see
+[Fixes after run 3](#fixes-after-run-3)) and pass in [run 4](#run-4--preview-with-the-run-3-fixes).
 
 | Retest | Result |
 |---|---|
@@ -369,12 +375,12 @@ Minor:
 - From code: Quick export writes `<name>.png` next to the document and replaces an existing
   file without asking.
 
-### Fixes after run 3 — not yet retested on Windows
+### Fixes after run 3
 
-The changes below are in the source after the 1.0.0 preview. On macOS they pass
-`cargo clippy -D warnings` and `cargo test --workspace`; `qs-core` and `qs-editor` also
-type-check and lint for `x86_64-pc-windows-msvc`. The installer script has not been compiled.
-None of this has been run on Windows.
+The changes below are in `8aee777`. Before the Windows run they passed
+`cargo clippy -D warnings` and `cargo test --workspace` on macOS, and `qs-core` and
+`qs-editor` type-checked and linted for `x86_64-pc-windows-msvc`. They were retested on
+Windows in [run 4](#run-4--preview-with-the-run-3-fixes).
 
 D16 was found while fixing D12 and was not part of run 3:
 
@@ -408,6 +414,88 @@ and its D9 and D11 passes did not cover them:
 
 Retest on Windows: open the Library with several captures at a small and a maximized
 window size; open the filmstrip and a narrow window with a long accented file name.
+
+### Run 4 — preview with the run 3 fixes
+
+Test data was the same kind of generated fake image, two copies with long accented file
+names, and captures and recordings of test content.
+
+**Verdict: D12–D18 pass their retest. Do not tag `v1.0.0` yet:** with ffmpeg installed,
+recording can produce a black video (D21). D19 (an unredacted recovery copy stays on disk)
+should be fixed before tagging as well.
+
+| Retest | Result |
+|---|---|
+| Install over the run 3 preview | PASS: checksum matched, SmartScreen → More info → Run anyway, then UAC |
+| D1 installer prompts | PASS: with the editor open the installer asks to close it and Retry, and Cancel aborts; with only the tray app running it says the app will be closed, Cancel keeps it and OK completes. Uninstaller prompts NOT TESTED |
+| D2 recording badge | PASS: rounded card with transparent corners, Stop works |
+| D12 redacted text | PASS: after Auto-Redact, and after a hand-drawn blur plus a crop, neither Copy text nor the Translate input held the covered or cropped text. Filled shapes, eraser and Smart Move sources NOT TESTED |
+| D13 config directories | PASS: a Quick Style saves and survives a restart; after killing the editor the recovery prompt restores the redactions; the filmstrip works with a document outside the capture folder. Favourites NOT TESTED (no right-click from the client) |
+| D14 elevation after install | PASS: the app started from the finish page is not elevated |
+| D15 phone number | PASS: 10 items, every phone group covered |
+| D16 boxes after a crop | PASS: Auto-Redact and Find land on the right words after a crop from the top left |
+| D17 Library rows | PASS maximized, mid-size and about 640 px wide. At the minimum size with the Recent filmstrip open, the list has no room for a single row |
+| D18 long accented file names | PASS: no crash; long names are cut with "…" |
+| Minor: Quick export, ☰ New capture | PASS. The warning icon on "Could not …" toasts NOT TESTED |
+
+| Left over from earlier runs | Result |
+|---|---|
+| Recording with ffmpeg | **FAIL** (D21). A region that stayed clear of the console window recorded correctly (232×504, 9.4 s, 15 fps) |
+| GIF recording | PASS on that clip: the GIF is written next to the mp4 |
+| Recording trim view | PASS: moving the start updates the kept duration; the trimmed mp4 (7.3 s) and the GIF (7.4 s, 10 fps) are saved without replacing the existing GIF. Console windows pop up (D20) |
+| Region capture → Done card | PASS |
+| PrintScreen key | PASS: pressed on the Windows on-screen keyboard; the overlay appeared |
+| Light theme sizes | PASS at about 1280×800 and 1000×700, image view and Library. 1600×1000 NOT TESTED |
+| "Open" on the recording card | NOT TESTED |
+| 10. Reboot with Launch at login | NOT TESTED (needs the machine owner's consent) |
+
+#### Defects found in run 4
+
+Causes marked "from code" were read in the source and are not proven on the machine.
+
+- **D19 (medium, privacy) — a recovery copy made before the first save is never removed.**
+  The copy was still there after the document had been saved and the editor closed, and a
+  newly generated file with the same name was later offered that stale copy for recovery.
+  The copy holds the unredacted base image. From code: `recovery::slot_in` in
+  `crates/qs-editor/src/recovery.rs` canonicalizes the path only when the file exists, so the
+  slot name differs before and after the first save.
+- **D20 (medium) — the trim view pops up console windows.** Every ffmpeg call opens a console
+  window titled with the ffmpeg path, which covers the editor. From code:
+  `crates/qs-core/src/video.rs` starts ffmpeg without `CREATE_NO_WINDOW`.
+- **D21 (high) — the ffmpeg console window is recorded instead of the screen.** Starting a
+  recording opens a large black console window over the screen. Where it covered the selected
+  region, the saved mp4 was black throughout. The card thumbnail is taken from the first
+  frame, so the failure does not show until the file is opened. The GIF step opens a second
+  window. From code: `Encoder::spawn` in `crates/qs-app/src/record.rs` has the same cause as
+  D20. Closing the console window by hand was not tried.
+- **D22 (medium) — Library thumbnails are stretched.** Wide, short captures are squeezed into
+  the fixed thumbnail box. From code: `thumb_image` in `crates/qs-editor/src/library.rs` uses
+  `image::imageops::thumbnail`, which resizes to the exact size. Probably affects every
+  platform.
+- **D23 (low) — Library dates are in UTC.** A capture taken on 2026-12-05 at 00:21 (UTC+7)
+  is listed as 2026-12-04. From code: `format_date` in `crates/qs-library/src/query.rs`
+  works on UTC days. The "Today" filter was not checked.
+
+Minor:
+
+- The region action bar covers the status toast.
+- Once, a small empty window titled "quickshort" flashed before the capture overlay. It did
+  not reproduce and may be RDP lag.
+
+### Fixes after run 4 — not yet retested on Windows
+
+The changes below are in the source after `8aee777`. On macOS they pass
+`cargo clippy -D warnings`, `cargo test --workspace` and the ignored ffmpeg round trip.
+`qs-core`, `qs-library` and `qs-editor` also lint for `x86_64-pc-windows-msvc`; `qs-app`
+cannot be built for Windows on the Mac, so its change waits for CI. None of this has been
+run on Windows. The minor issues from run 4 are not addressed.
+
+| Defect | Change | What to retest |
+|---|---|---|
+| D19 | The recovery slot is the same before and after the first save. Any recovery copy older than 7 days is now deleted when a document opens, which also removes copies left behind by earlier builds | Open a new image, wait 20 s with unsaved edits, save, close: `%LOCALAPPDATA%\quickshort\editor` holds no copy |
+| D20, D21 | ffmpeg is started with `CREATE_NO_WINDOW`; so is the `cmd` that opens the Print preview (its console was not observed in run 4) | Record a large region and play the mp4; record with GIF; use the trim view; Print. No console window may appear |
+| D22 | Library thumbnails keep the aspect ratio | Library with wide and tall captures |
+| D23 | Library dates and the date filters use the system time zone (adds the `jiff` crate to `qs-library`) | A capture taken shortly after local midnight shows today's date and is listed under "Today" |
 
 ### Script and spec drift
 

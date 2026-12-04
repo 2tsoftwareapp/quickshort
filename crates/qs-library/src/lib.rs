@@ -13,7 +13,7 @@ pub mod trash;
 
 pub use entry::{CaptureMode, EntryKind, LibraryEntry, Provenance};
 pub use index::{IndexState, LibraryIndex, INDEX_FILE, INDEX_VERSION};
-pub use query::{format_date, DateFilter, FilterState, Sort};
+pub use query::{format_date, format_date_in, DateFilter, FilterState, Sort};
 pub use scan::{is_supported, kind_of};
 pub use trash::TrashOutcome;
 
