@@ -41,7 +41,7 @@ impl Host {
                 }
             }
             tray::ID_SETTINGS => {
-                self.refresh_appearance();
+                self.reload_config(el);
                 if self.settings.is_none() {
                     match Settings::open(el, &self.cfg) {
                         Ok(mut s) => {

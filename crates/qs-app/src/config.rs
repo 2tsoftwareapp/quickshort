@@ -73,7 +73,7 @@ pub fn default_profiles() -> Vec<CaptureProfile> {
     ]
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Global hotkey in `global-hotkey` syntax, e.g. "CmdOrCtrl+Shift+S".
@@ -256,6 +256,33 @@ impl Config {
     }
 }
 
+/// Notices writes to the settings file, so the resident app also sees the
+/// changes made by another process: the Settings window opened from the editor.
+pub struct ConfigWatch {
+    path: PathBuf,
+    /// File contents at the last successful read.
+    seen: Option<String>,
+}
+
+impl ConfigWatch {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, seen: None }
+    }
+
+    /// The settings on disk, if the file changed since the last call. A
+    /// missing or unreadable file reports nothing, so it is never mistaken
+    /// for a reset to the defaults.
+    pub fn poll(&mut self) -> Option<Config> {
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        if self.seen.as_ref() == Some(&text) {
+            return None;
+        }
+        let config = qs_core::config::read(&self.path).ok()?;
+        self.seen = Some(text);
+        Some(config)
+    }
+}
+
 /// Post-capture behaviours offered by the Appearance page — (key, label).
 /// Unknown keys fall back to the first entry.
 pub const AFTER_CAPTURE: &[(&str, &str)] = &[
@@ -339,6 +366,29 @@ fn luminance(r: f64, g: f64, b: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_reports_each_write_once_and_ignores_unreadable_files() {
+        let dir = std::env::temp_dir().join(format!("qs-config-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut watch = ConfigWatch::new(path.clone());
+        assert!(watch.poll().is_none(), "no file yet");
+
+        std::fs::write(&path, "record_gif = false\n").unwrap();
+        assert!(!watch.poll().unwrap().record_gif);
+        assert!(watch.poll().is_none(), "unchanged");
+
+        std::fs::write(&path, "record_gif = true\n").unwrap();
+        assert!(watch.poll().unwrap().record_gif);
+
+        std::fs::write(&path, "record_gif = [").unwrap();
+        assert!(watch.poll().is_none(), "invalid");
+        std::fs::remove_file(&path).unwrap();
+        assert!(watch.poll().is_none(), "removed");
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_accent_carries_white_content() {

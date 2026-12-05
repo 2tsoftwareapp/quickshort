@@ -255,3 +255,66 @@ mod face_tests {
         }
     }
 }
+
+/// Trim `s` with a trailing "…" until it fits `max_w` logical px.
+pub fn ellipsize(t: &Txt, size: f64, s: &str, max_w: f64) -> String {
+    if t.width(size, s) <= max_w {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for ch in s.chars() {
+        if t.width(size, &format!("{out}{ch}…")) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    format!("{out}…")
+}
+
+/// Fit `s` into at most two lines of `max_w` logical px, breaking between
+/// words; whatever still does not fit is ellipsized.
+pub fn two_lines(t: &Txt, size: f64, s: &str, max_w: f64) -> (String, Option<String>) {
+    if t.width(size, s) <= max_w {
+        return (s.to_string(), None);
+    }
+    let split = s
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .take_while(|&i| t.width(size, &s[..i]) <= max_w)
+        .last();
+    match split {
+        Some(i) => (
+            s[..i].to_string(),
+            Some(ellipsize(t, size, &s[i + 1..], max_w)),
+        ),
+        None => (ellipsize(t, size, s, max_w), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_wraps_between_words_and_stays_inside_the_width() {
+        let font = crate::settings::system_font().unwrap();
+        let t = Txt {
+            font: &font,
+            scale: 1.0,
+        };
+        assert_eq!(two_lines(&t, 13.0, "Saved", 300.0), ("Saved".into(), None));
+
+        let msg = "Recording saved quickshort-1796465945.mp4 + GIF";
+        let (first, second) = two_lines(&t, 13.0, msg, 300.0);
+        let second = second.unwrap();
+        assert_eq!(format!("{first} {second}"), msg);
+        assert!(t.width(13.0, &first) <= 300.0);
+        assert!(t.width(13.0, &second) <= 300.0);
+
+        let long = "Recording saved (GIF failed: ".repeat(8);
+        let (first, second) = two_lines(&t, 13.0, &long, 300.0);
+        let second = second.unwrap();
+        assert!(second.ends_with('…'));
+        assert!(t.width(13.0, &first) <= 300.0 && t.width(13.0, &second) <= 300.0);
+    }
+}

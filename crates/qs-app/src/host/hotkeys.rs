@@ -59,7 +59,7 @@ impl Host {
 
     /// Capture every monitor and spawn the overlay session.
     pub(super) fn trigger(&mut self, el: &ActiveEventLoop) {
-        self.refresh_appearance();
+        self.reload_config(el);
         if self.overlay.is_some() {
             // second trigger while a selection is up = reset: drop the
             // stale layer and start a fresh capture rather than
@@ -87,7 +87,7 @@ impl Host {
     /// no overlay, no action picker. The PNG lands in the album like a
     /// region Save so Copy/Share/Pin stay one right-click away.
     pub(super) fn trigger_full(&mut self, el: &ActiveEventLoop) {
-        self.refresh_appearance();
+        self.reload_config(el);
         if self.overlay.is_some() {
             // same reset as `trigger` — the fullscreen chord honors the
             // press instead of dead-ending behind the region overlay

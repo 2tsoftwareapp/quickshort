@@ -19,12 +19,15 @@ use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::settings::system_font;
 use crate::ui::{card_chrome, disc, pill, strip};
-use crate::widgets::Txt;
+use crate::widgets::{two_lines, Txt};
 
 const W: f64 = 424.0;
 const H: f64 = 108.0;
 const TTL: Duration = Duration::from_secs(8);
 const THUMB: usize = 80;
+/// Left edge of the status text, and the width it may use.
+const MSG_X: f64 = 104.0;
+const MSG_W: f64 = W - MSG_X - 16.0;
 
 /// What the host should do in response to a card click.
 #[derive(Clone, Copy)]
@@ -380,7 +383,16 @@ impl CardState {
             font: &self.font,
             scale,
         };
-        t.draw(&mut cv, 104.0, 40.0, 13.0, &self.msg, qs_theme::pal().fg);
+        // the card is fixed-width: a long status takes a second line, so a
+        // suffix such as "+ GIF" stays readable
+        let fg = qs_theme::pal().fg;
+        match two_lines(&t, 13.0, &self.msg, MSG_W) {
+            (line, None) => t.draw(&mut cv, MSG_X, 40.0, 13.0, &line, fg),
+            (first, Some(second)) => {
+                t.draw(&mut cv, MSG_X, 34.0, 13.0, &first, fg);
+                t.draw(&mut cv, MSG_X, 52.0, 13.0, &second, fg);
+            }
+        }
 
         // action pills
         for (i, b) in self.btns.iter().enumerate() {

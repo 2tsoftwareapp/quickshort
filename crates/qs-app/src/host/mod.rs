@@ -14,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::actions::{self, Dispatch, Outcome, SaveTarget};
-use crate::config::{AfterCapture, Config};
+use crate::config::{AfterCapture, Config, ConfigWatch};
 use crate::pin::Pin;
 use crate::quick_access::{QaAction, QuickAccess};
 use crate::settings::{Settings, SettingsEvent};
@@ -125,7 +125,8 @@ struct Host {
     #[cfg(target_os = "linux")]
     hotkey_guard: Option<crate::hotkey_linux::Guard>,
     settings: Option<Settings>,
-    next_appearance_poll: Instant,
+    config_watch: ConfigWatch,
+    next_config_poll: Instant,
     toast: Option<Toast>,
     /// Post-capture thumbnail card with the quick actions.
     card: Option<QuickAccess>,
@@ -164,7 +165,8 @@ impl Host {
             #[cfg(target_os = "linux")]
             hotkey_guard: None,
             settings: None,
-            next_appearance_poll: Instant::now(),
+            config_watch: ConfigWatch::new(Config::path()),
+            next_config_poll: Instant::now(),
             toast: None,
             card: None,
             pins: Vec::new(),
@@ -233,11 +235,24 @@ impl Host {
         }
     }
 
-    fn refresh_appearance(&mut self) {
-        if self.cfg.refresh_appearance() {
-            if let Some(settings) = &self.settings {
-                settings.win().request_redraw();
-            }
+    /// Apply settings saved by another Quickshort process.
+    fn reload_config(&mut self, el: &ActiveEventLoop) {
+        let Some(current) = self.config_watch.poll() else {
+            return;
+        };
+        if current == self.cfg {
+            return; // our own write
+        }
+        let before = std::mem::replace(&mut self.cfg, current);
+        self.cfg.apply_appearance();
+        // only on a real change: re-registering an untouched chord would
+        // retry one the system already refused
+        if self.cfg.hotkey != before.hotkey || self.cfg.hotkey_full != before.hotkey_full {
+            self.rebind_hotkeys(el);
+        }
+        self.rebuild_menu();
+        if let Some(settings) = &self.settings {
+            settings.win().request_redraw();
         }
     }
 
@@ -250,6 +265,11 @@ impl Host {
     /// called after the settings window mutates `cfg`.
     fn apply_cfg(&mut self, el: &ActiveEventLoop, before: &Config) {
         self.cfg.save_changes(before);
+        self.rebind_hotkeys(el);
+        self.rebuild_menu();
+    }
+
+    fn rebind_hotkeys(&mut self, el: &ActiveEventLoop) {
         let (region, full) = (self.cfg.hotkey.clone(), self.cfg.hotkey_full.clone());
         self.rebind_slot(el, &region, false);
         self.rebind_slot(el, &full, true);
@@ -265,7 +285,6 @@ impl Host {
             // leave the binding live
             g.suspend(self.hotkey_suspended);
         }
-        self.rebuild_menu();
     }
 }
 
@@ -606,15 +625,14 @@ impl ApplicationHandler<HostEvent> for Host {
         }
         // earliest wake wins — the settings poll (pack install) must not
         // be starved by a longer toast timeout, and vice versa
-        let mut wake = None;
-        if self.settings.is_some() {
-            let now = Instant::now();
-            if now >= self.next_appearance_poll {
-                self.refresh_appearance();
-                self.next_appearance_poll = now + Duration::from_millis(500);
-            }
-            wake = Some(self.next_appearance_poll);
+        let now = Instant::now();
+        if now >= self.next_config_poll {
+            self.reload_config(el);
+            // quicker while Settings is open, so both windows stay in step
+            let every = if self.settings.is_some() { 500 } else { 1000 };
+            self.next_config_poll = now + Duration::from_millis(every);
         }
+        let mut wake = Some(self.next_config_poll);
         if let Some(s) = &mut self.settings {
             s.about_to_wait();
             if s.poll_needed() {

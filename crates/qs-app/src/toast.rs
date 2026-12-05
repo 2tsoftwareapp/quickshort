@@ -25,7 +25,7 @@ use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::settings::system_font;
 use crate::ui::{card_chrome, mark, Mark};
-use crate::widgets::Txt;
+use crate::widgets::{ellipsize, Txt};
 
 const W: f64 = 300.0;
 const H: f64 = 60.0;
@@ -361,19 +361,4 @@ fn spinner(cv: &mut Canvas, cx: f64, cy: f64, r: f64, w: f64, phase: f64, rgb: u
             }
         }
     }
-}
-
-/// Trim `s` with a trailing "…" until it fits `max_w` logical px.
-fn ellipsize(t: &Txt, size: f64, s: &str, max_w: f64) -> String {
-    if t.width(size, s) <= max_w {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for ch in s.chars() {
-        if t.width(size, &format!("{out}{ch}…")) > max_w {
-            break;
-        }
-        out.push(ch);
-    }
-    format!("{out}…")
 }

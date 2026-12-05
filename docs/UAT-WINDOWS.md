@@ -1,8 +1,10 @@
 # Windows UAT Script — smoke test for v1.0.0
 
-Current candidate: **v1.0.0 preview** (commit `8aee777`, not yet published). It was run
-on Windows in [run 4](#run-4--preview-with-the-run-3-fixes), where recording fails (D21), so
-it is not ready to tag. The [run log](#run-log) at the end also describes earlier builds.
+Current candidate: **v1.0.0 preview** (commit `9f7bbb4`, not yet published). It was run
+on Windows in [run 5](#run-5--preview-with-the-run-4-fixes): the run 4 fixes pass their retest,
+and two new defects were found (D24, D25). Both have [fixes](#fixes-after-run-5) that are newer
+than this candidate and not yet tested on Windows. The [run log](#run-log) at the end also
+describes earlier builds.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
 **action**, an **expected** result, and the **evidence** to capture. Goal: enough
@@ -13,11 +15,11 @@ evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 min
 - [ ] Identify the installed version (if any): Settings → Apps → Quickshort, or
   `C:\Program Files\Quickshort` (the installer writes to Program Files) — record the old version.
 - [ ] Get the candidate installer. v1.0.0 is not a GitHub release yet, so take the
-  `dist-windows` artifact of release run `47380476334` and check it against the
+  `dist-windows` artifact of release run `47466125064` and check it against the
   bundled `.sha256` file:
 
 ```powershell
-gh run download 47380476334 --repo 2tsoftwareapp/quickshort --name dist-windows
+gh run download 47466125064 --repo 2tsoftwareapp/quickshort --name dist-windows
 ```
 
   Once `v1.0.0` is published, download the release installer instead:
@@ -163,6 +165,11 @@ build named in the column header; unit tests, CI builds and code reading are not
   `8aee777` (release preview run `47380476334`, installer SHA256 `612bcc3c…f14d`). ffmpeg
   was installed for this run. Results are under
   [Run 4](#run-4--preview-with-the-run-3-fixes) below.
+- **Run 5 — 2026-12-05.** Same machine over RDP. Upgrade from the run 4 preview to the
+  preview built from `9f7bbb4` (release preview run `47466125064`, installer SHA256
+  `afb99567…81b4`, verified on the Windows machine). Retest of the run 4 defects. The RDP
+  session disconnected once, before the recording retest, which was done after reconnecting.
+  Results are under [Run 5](#run-5--preview-with-the-run-4-fixes) below.
 
 **Verdict for v0.4.4: not ready to tag `v1.0.0`.** Blockers: D4 (Revoke does not revoke),
 D8 (Library tags and favourites lose the last change), D2 (card and toast unreadable) and
@@ -482,13 +489,12 @@ Minor:
 - Once, a small empty window titled "quickshort" flashed before the capture overlay. It did
   not reproduce and may be RDP lag.
 
-### Fixes after run 4 — not yet retested on Windows
+### Fixes after run 4
 
-The changes below are in the source after `8aee777`. On macOS they pass
-`cargo clippy -D warnings`, `cargo test --workspace` and the ignored ffmpeg round trip.
-`qs-core`, `qs-library` and `qs-editor` also lint for `x86_64-pc-windows-msvc`; `qs-app`
-cannot be built for Windows on the Mac, so its change waits for CI. None of this has been
-run on Windows. The minor issues from run 4 are not addressed.
+The changes below are in `9f7bbb4`. Before the Windows run they passed
+`cargo clippy -D warnings`, `cargo test --workspace` and the ignored ffmpeg round trip on
+macOS, and release preview run `47466125064` built the Windows installer. The minor issues
+from run 4 are not addressed. Windows results are in [run 5](#run-5--preview-with-the-run-4-fixes).
 
 | Defect | Change | What to retest |
 |---|---|---|
@@ -496,6 +502,54 @@ run on Windows. The minor issues from run 4 are not addressed.
 | D20, D21 | ffmpeg is started with `CREATE_NO_WINDOW`; so is the `cmd` that opens the Print preview (its console was not observed in run 4) | Record a large region and play the mp4; record with GIF; use the trim view; Print. No console window may appear |
 | D22 | Library thumbnails keep the aspect ratio | Library with wide and tall captures |
 | D23 | Library dates and the date filters use the system time zone (adds the `jiff` crate to `qs-library`) | A capture taken shortly after local midnight shows today's date and is listed under "Today" |
+
+### Run 5 — preview with the run 4 fixes
+
+Test data was generated fake content and captures of test content.
+
+**Verdict: D19–D23 pass their retest. Two new defects were found: D24 (medium) and D25
+(low). Step 10 (reboot) was not run.**
+
+| Retest | Result |
+|---|---|
+| Install over the run 4 preview | PASS: checksum matched, SmartScreen appeared as expected for the unsigned installer; the new binaries are in place and the tray app runs without elevation |
+| D19 recovery copy | PASS: with an unsaved edit on a document that had never been saved, `%LOCALAPPDATA%\quickshort\editor` held one copy; after Save and close it held none. The 7-day cleanup NOT TESTED |
+| D21 recording a large region | PASS: no console window was seen while recording or after Stop. The mp4 files (14.2 s and 8.3 s, 1926×1086, 15 fps) show the recorded screen, not black frames |
+| D21 recording with GIF on | PASS: an 8.3 s GIF (960×270, 10 fps) was saved next to the mp4 and no console window was seen. It worked only after the tray app was restarted (D24) |
+| D20 trim view | PASS: moving the start updates the kept duration; the trimmed mp4 (6.2 s) and the GIF (6.2 s, 10 fps) are saved; no console window was seen |
+| D20 Print | PASS: the temporary PNG opens in the default image viewer; no console window was seen. Nothing was printed on paper |
+| D22 Library thumbnails | PASS: wide captures (614×173, 525×67), a 791×650 capture and a portrait capture (345×1262) keep their aspect ratio |
+| D23 Library dates | PASS: the capture taken on 2026-12-05 at 00:21 (UTC+7), listed as 2026-12-04 in run 4, now shows 2026-12-05 and is the only entry under "Today" |
+
+Console windows were checked with screenshots, so a window that only flashed between two of
+them could have been missed.
+
+#### Defects found in run 5
+
+Causes marked "from code" were read in the source.
+
+- **D24 (medium) — settings changed from the editor do not reach the running tray app.**
+  "Also save recordings as GIF" was turned on in the Settings window opened from the editor's
+  ☰ menu. The config file was updated, but later recordings produced no GIF and no "+ GIF" in
+  the notification. After the tray app was restarted, the same setting produced a GIF. From
+  code: that window is a separate process (`quickshort --settings`) that only writes the config
+  file, and the tray app reloads only the theme and accent color from it
+  (`refresh_appearance` in `crates/qs-app/src/config.rs`). Other settings the tray app reads
+  are probably affected too, on every platform; only the GIF setting was observed.
+- **D25 (low) — the "Recording saved" notification cuts off its text.** With
+  "Recording saved <file>.mp4 + GIF", the text runs past the right edge of the card after
+  "+ G". A "GIF failed" message, which uses the same place, would likely be unreadable. The
+  cause was not investigated.
+
+### Fixes after run 5
+
+The changes below are newer than `9f7bbb4`. They pass `cargo clippy -D warnings` and
+`cargo test --workspace` on macOS. No Windows build contains them yet.
+
+| Defect | Change | What to retest |
+|---|---|---|
+| D24 | The tray app reloads the whole config file when another Quickshort process saves it, not only the theme and accent color. It checks about once a second and again before a capture and before opening Settings, and registers the hotkeys again if they changed | With the tray app running, open Settings from the editor's ☰ menu. Turn on "Also save recordings as GIF", then record without restarting: a GIF is saved. Change the capture hotkey there: the new one works and the tray menu shows it |
+| D25 | A long notification on the card wraps onto a second line and ends with an ellipsis if it still does not fit. Checked by rendering the card offscreen on macOS | Record with GIF on: "+ GIF" is fully visible |
 
 ### Script and spec drift
 
