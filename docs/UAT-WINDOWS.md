@@ -1,10 +1,10 @@
 # Windows UAT Script — smoke test for v1.0.0
 
-Current candidate: **v1.0.0 preview** (commit `9f7bbb4`, not yet published). It was run
-on Windows in [run 5](#run-5--preview-with-the-run-4-fixes): the run 4 fixes pass their retest,
-and two new defects were found (D24, D25). Both have [fixes](#fixes-after-run-5) that are newer
-than this candidate and not yet tested on Windows. The [run log](#run-log) at the end also
-describes earlier builds.
+Current candidate: **v1.0.0 preview** (commit `0182d2e`, release preview run `47509966625`,
+not yet published). It has not been run on Windows. It adds the
+[fixes after run 5](#fixes-after-run-5) to `9f7bbb4`, which was run in
+[run 5](#run-5--preview-with-the-run-4-fixes): the run 4 fixes pass their retest, and two new
+defects were found (D24, D25). The [run log](#run-log) at the end also describes earlier builds.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
 **action**, an **expected** result, and the **evidence** to capture. Goal: enough
@@ -543,8 +543,9 @@ Causes marked "from code" were read in the source.
 
 ### Fixes after run 5
 
-The changes below are newer than `9f7bbb4`. They pass `cargo clippy -D warnings` and
-`cargo test --workspace` on macOS. No Windows build contains them yet.
+The changes below are in `0182d2e`. Before the Windows run they passed
+`cargo clippy -D warnings` and `cargo test --workspace` on macOS, the Linux CI job passed, and
+release preview run `47509966625` built the Windows installer.
 
 | Defect | Change | What to retest |
 |---|---|---|
