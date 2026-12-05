@@ -15,11 +15,11 @@ evidence to tag `v1.0.0`, or a concrete blocker list. Estimated duration ~30 min
 - [ ] Identify the installed version (if any): Settings → Apps → Quickshort, or
   `C:\Program Files\Quickshort` (the installer writes to Program Files) — record the old version.
 - [ ] Get the candidate installer. v1.0.0 is not a GitHub release yet, so take the
-  `dist-windows` artifact of release run `47466125064` and check it against the
+  `dist-windows` artifact of release run `47509966625` and check it against the
   bundled `.sha256` file:
 
 ```powershell
-gh run download 47466125064 --repo 2tsoftwareapp/quickshort --name dist-windows
+gh run download 47509966625 --repo 2tsoftwareapp/quickshort --name dist-windows
 ```
 
   Once `v1.0.0` is published, download the release installer instead:
