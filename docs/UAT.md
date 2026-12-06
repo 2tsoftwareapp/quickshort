@@ -306,6 +306,8 @@ rm "$HOME/Library/Application Support/quickshort/config.toml"
 
 ### 8.4 Share qua Google Drive
 
+> Deferred for 1.0.0: release builds carry no OAuth client, so the Drive menu items are disabled. Skip this section until the client exists (see `LAUNCH.md`).
+
 - Cần build với `QS_GDRIVE_CLIENT_ID` và `QS_GDRIVE_CLIENT_SECRET`; thiếu thì 2 mục Drive trên tray
   bị mờ.
 - Tick **Share Links via Google Drive** (`share_to_drive = true`) → Share mở trình duyệt đăng nhập

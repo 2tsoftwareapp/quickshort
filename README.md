@@ -59,7 +59,6 @@ No Electron, no runtime, no model downloads.
 | **Editor** | `.qsdoc` documents with layers, Inspector (style, Canvas, Align), in-canvas Library, pinned Find bar with word-level OCR highlights, Export (PNG/JPEG/WebP, Copy, Print), undoable Flatten/Trash |
 | **Evidence sessions** | For manual testers: each Done saves `TC-001_01.png`, `TC-001_02.png`…; *Next Test Case* stitches the case into one tall `TC-001_all.png` |
 | **Link sharing** | One click uploads WebP (~half a PNG) to a Cloudflare Worker and copies an unguessable URL — kept 30 days after its last view, no account |
-| **Google Drive** | Opt-in alternative: images land in a `Quickshort` folder in *your* Drive (`drive.file` scope only), share again to revoke |
 | **OCR** | Vision on macOS, `Windows.Media.Ocr` on Windows, Tesseract on Linux with script auto-detection — nothing ships in the binary |
 | **Auto-Redact** | One click blacks out emails, IPs, API keys and tokens, JWTs, labelled passwords, phone and card numbers (Luhn-checked) — only the sensitive words, so their labels stay readable |
 | **Translate Text** | Opens the recognized text (or the selected region's) in Google Translate in your browser — nothing is sent until you click |
@@ -227,8 +226,6 @@ recent_max = 8                 # entries in the tray menu
 accent = "blue"                # blue/purple/pink/orange/green/gray
 copy_after_save = true         # also put the PNG on the clipboard
 record_gif = false             # also save each screen recording as a GIF
-share_to_drive = false         # Share uploads to your Google Drive
-                               # (needs a build with QS_GDRIVE_CLIENT_ID)
 theme = "light"                # light/dark
 ocr_lang = "auto"              # Linux tesseract: detect the script,
                                # or pin e.g. "eng+jpn"

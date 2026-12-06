@@ -27,11 +27,12 @@ Non-Windows validation before the tag:
       isolated headless Wayland rfd save/open/folder checks passed through
       `xdg-desktop-portal-gtk` on 2026-12-03; editor integration and KDE still
       need their own smoke tests.
-- [ ] Google Drive sharing: either complete OAuth connect/share/revoke/disconnect
-      with real credentials, or explicitly defer it and mark sharing unvalidated.
-      Currently unvalidated: no `QS_GDRIVE_CLIENT_ID` / `QS_GDRIVE_CLIENT_SECRET`
-      is present in the local environment or GitHub secrets, and `release.yml`
-      does not bake them into artifacts.
+- [x] Google Drive sharing: deferred for 1.0.0. No `QS_GDRIVE_CLIENT_ID` /
+      `QS_GDRIVE_CLIENT_SECRET` exists in GitHub secrets and `release.yml` does not
+      bake them in, so release builds have the Drive menu items disabled. The README
+      and the website no longer mention Drive sharing. Re-add them after a Google
+      Cloud OAuth client (Desktop app, `drive.file` scope) is created, wired into
+      `release.yml`, and the connect/share/revoke/disconnect flow is validated.
 - [x] Smart Move cursor behavior: cursor-level smoke passed on 2026-12-03 in an
       isolated Xvfb session. Hovering the recognized `General` line drew the
       accent proposal box; clicking it and then a destination moved the pixels
