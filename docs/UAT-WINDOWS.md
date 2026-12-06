@@ -4,7 +4,7 @@ Current candidate: **v1.0.0 preview** (commit `0182d2e`, release preview run `47
 not yet published). It was run on Windows in [run 6](#run-6--preview-with-the-run-5-fixes): the
 [fixes after run 5](#fixes-after-run-5) (D24, D25) pass their retest. It adds those fixes to
 `9f7bbb4`, which was run in [run 5](#run-5--preview-with-the-run-4-fixes). Step 10 (reboot)
-and the 7-day recovery cleanup of D19 are still not run. The [run log](#run-log) at the end also
+is still not run; the 7-day recovery cleanup of D19 passed in run 6. The [run log](#run-log) at the end also
 describes earlier builds.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
@@ -518,7 +518,7 @@ Test data was generated fake content and captures of test content.
 | Retest | Result |
 |---|---|
 | Install over the run 4 preview | PASS: checksum matched, SmartScreen appeared as expected for the unsigned installer; the new binaries are in place and the tray app runs without elevation |
-| D19 recovery copy | PASS: with an unsaved edit on a document that had never been saved, `%LOCALAPPDATA%\quickshort\editor` held one copy; after Save and close it held none. The 7-day cleanup NOT TESTED |
+| D19 recovery copy | PASS: with an unsaved edit on a document that had never been saved, `%LOCALAPPDATA%\quickshort\editor` held one copy; after Save and close it held none. The 7-day cleanup was tested in [run 6](#run-6--preview-with-the-run-5-fixes): PASS |
 | D21 recording a large region | PASS: no console window was seen while recording or after Stop. The mp4 files (14.2 s and 8.3 s, 1926×1086, 15 fps) show the recorded screen, not black frames |
 | D21 recording with GIF on | PASS: an 8.3 s GIF (960×270, 10 fps) was saved next to the mp4 and no console window was seen. It worked only after the tray app was restarted (D24) |
 | D20 trim view | PASS: moving the start updates the kept duration; the trimmed mp4 (6.2 s) and the GIF (6.2 s, 10 fps) are saved; no console window was seen |
@@ -562,8 +562,8 @@ built the Windows installer. Both pass their retest on Windows, see
 
 Test data was generated fake content. Only D24 and D25 were retested.
 
-**Verdict: D24 and D25 pass their retest. No new defects were found. Step 10 (reboot) was not
-run.**
+**Verdict: D24 and D25 pass their retest, and so does the 7-day recovery cleanup left over
+from D19. No new defects were found. Step 10 (reboot) was not run.**
 
 | Retest | Result |
 |---|---|
@@ -574,8 +574,12 @@ run.**
 
 The test machine's settings were set back afterwards (capture hotkey Ctrl+Shift+S, GIF off).
 
-Not run: step 10 (reboot), the 7-day cleanup of recovery copies (D19), and everything else in
-the script. Console windows and overlays were checked with screenshots only. When text was
+The 7-day cleanup of recovery copies (D19) was tested separately, with two placeholder files
+in `%LOCALAPPDATA%\quickshort\editor` (the folder was empty before): one with a modification
+time 10 days back and one fresh, both with fake content. After the editor opened a document the
+old one was gone and the fresh one was still there. Both were removed afterwards.
+
+Not run: step 10 (reboot) and everything else in the script. Console windows and overlays were checked with screenshots only. When text was
 typed over RDP some characters were repeated or altered; this comes from the remote session,
 not from the product.
 
