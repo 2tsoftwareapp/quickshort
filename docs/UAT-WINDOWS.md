@@ -1,10 +1,11 @@
 # Windows UAT Script — smoke test for v1.0.0
 
 Current candidate: **v1.0.0 preview** (commit `0182d2e`, release preview run `47509966625`,
-not yet published). It has not been run on Windows. It adds the
-[fixes after run 5](#fixes-after-run-5) to `9f7bbb4`, which was run in
-[run 5](#run-5--preview-with-the-run-4-fixes): the run 4 fixes pass their retest, and two new
-defects were found (D24, D25). The [run log](#run-log) at the end also describes earlier builds.
+not yet published). It was run on Windows in [run 6](#run-6--preview-with-the-run-5-fixes): the
+[fixes after run 5](#fixes-after-run-5) (D24, D25) pass their retest. It adds those fixes to
+`9f7bbb4`, which was run in [run 5](#run-5--preview-with-the-run-4-fixes). Step 10 (reboot)
+and the 7-day recovery cleanup of D19 are still not run. The [run log](#run-log) at the end also
+describes earlier builds.
 
 A linear checklist to execute on a real Windows machine (10/11). Each step has an
 **action**, an **expected** result, and the **evidence** to capture. Goal: enough
@@ -170,6 +171,10 @@ build named in the column header; unit tests, CI builds and code reading are not
   `afb99567…81b4`, verified on the Windows machine). Retest of the run 4 defects. The RDP
   session disconnected once, before the recording retest, which was done after reconnecting.
   Results are under [Run 5](#run-5--preview-with-the-run-4-fixes) below.
+- **Run 6 — 2026-12-07.** Same machine over RDP. Upgrade from the run 5 preview to the
+  preview built from `0182d2e` (release preview run `47509966625`, installer SHA256
+  `a9ca7ba7…f5a0`, verified on the Windows machine). Retest of D24 and D25 only. Results are
+  under [Run 6](#run-6--preview-with-the-run-5-fixes) below.
 
 **Verdict for v0.4.4: not ready to tag `v1.0.0`.** Blockers: D4 (Revoke does not revoke),
 D8 (Library tags and favourites lose the last change), D2 (card and toast unreadable) and
@@ -543,14 +548,40 @@ Causes marked "from code" were read in the source.
 
 ### Fixes after run 5
 
-The changes below are in `0182d2e`. Before the Windows run they passed
-`cargo clippy -D warnings` and `cargo test --workspace` on macOS, the Linux CI job passed, and
-release preview run `47509966625` built the Windows installer.
+The changes below are in `0182d2e`. They passed `cargo clippy -D warnings` and
+`cargo test --workspace` on macOS and the Linux CI job, and release preview run `47509966625`
+built the Windows installer. Both pass their retest on Windows, see
+[Run 6](#run-6--preview-with-the-run-5-fixes).
 
 | Defect | Change | What to retest |
 |---|---|---|
 | D24 | The tray app reloads the whole config file when another Quickshort process saves it, not only the theme and accent color. It checks about once a second and again before a capture and before opening Settings, and registers the hotkeys again if they changed | With the tray app running, open Settings from the editor's ☰ menu. Turn on "Also save recordings as GIF", then record without restarting: a GIF is saved. Change the capture hotkey there: the new one works and the tray menu shows it |
 | D25 | A long notification on the card wraps onto a second line and ends with an ellipsis if it still does not fit. Checked by rendering the card offscreen on macOS | Record with GIF on: "+ GIF" is fully visible |
+
+### Run 6 — preview with the run 5 fixes
+
+Test data was generated fake content. Only D24 and D25 were retested.
+
+**Verdict: D24 and D25 pass their retest. No new defects were found. Step 10 (reboot) was not
+run.**
+
+| Retest | Result |
+|---|---|
+| Install over the run 5 preview | PASS: the SHA256 computed on the Windows machine matched the one built by CI; SmartScreen and the elevation prompt appeared as expected for the unsigned installer; the installer closed the running tray app and offered to start it again |
+| D25 notification text | PASS: "Recording saved quickshort-<id>.mp4 + GIF" wraps onto two lines and is fully visible |
+| D24 setting reaches the tray app | PASS: "Also save recordings as GIF" was turned on in the Settings window opened from the editor's ☰ menu. The next recording, without restarting the tray app, produced an mp4 (10.87 s, 896×150, 15 fps) and a GIF (10.90 s, 896×150, 10 fps) |
+| D24 hotkey change | PASS: the capture hotkey was changed to Ctrl+Shift+D in the same Settings window. The new chord opened the region overlay, and the tray menu showed "Capture Region Ctrl+Shift+D" |
+
+The test machine's settings were set back afterwards (capture hotkey Ctrl+Shift+S, GIF off).
+
+Not run: step 10 (reboot), the 7-day cleanup of recovery copies (D19), and everything else in
+the script. Console windows and overlays were checked with screenshots only. When text was
+typed over RDP some characters were repeated or altered; this comes from the remote session,
+not from the product.
+
+One edge noticed while testing, not changed: the standalone Settings window does not suspend
+the tray app's global hotkeys while its hotkey recorder is open, so pressing a chord that is
+already registered there may trigger a capture instead of being recorded.
 
 ### Script and spec drift
 
