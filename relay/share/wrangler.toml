@@ -26,6 +26,16 @@ id = "7611e57597ef4ae1929668e4bfe751c6"
 binding = "BLOB"
 bucket_name = "quickshort-share"
 
+# Atomic per-IP upload limit (Workers rate-limiting binding). When this
+# is missing the worker falls back to the racy KV counter — bound here so
+# parallel uploads can't slip past the daily cap. The byte cap stays in
+# KV (rlb:) because the binding only counts requests.
+[[unsafe.bindings]]
+name = "RATE_LIMIT"
+type = "ratelimit"
+namespace_id = "1"
+simple = { limit = 30, period = 86400 }
+
 # Daily cleanup: drop shares nobody has requested in RETENTION_S.
 [triggers]
 crons = ["0 4 * * *"]

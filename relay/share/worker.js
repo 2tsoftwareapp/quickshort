@@ -27,7 +27,35 @@ const RETENTION_S = 30 * 24 * 3600;
 const META_TTL_S = 90 * 24 * 3600;
 const ACCESS_FLUSH_S = 3600;
 const RATE_PER_DAY = 30;
+// uploaded bytes per IP per day on top of the count cap — turns the
+// bucket back from "free file host" into a screenshot relay
+const BYTES_PER_DAY = 300 * 1024 * 1024;
 const TYPES = { "image/webp": "webp", "image/png": "png" };
+
+// The client says image/png — check the bytes too. Anything else is a
+// file store with an image extension.
+const MAGIC = {
+  "image/png": [0x89, 0x50, 0x4e, 0x47],
+};
+function hasMagic(ct, body) {
+  const b = new Uint8Array(body, 0, Math.min(12, body.byteLength));
+  if (ct === "image/png") {
+    return MAGIC["image/png"].every((v, i) => b[i] === v);
+  }
+  if (ct === "image/webp") {
+    const s = (off) =>
+      String.fromCharCode(b[off], b[off + 1], b[off + 2], b[off + 3]);
+    return b.length >= 12 && s(0) === "RIFF" && s(8) === "WEBP";
+  }
+  return false;
+}
+
+// 128-bit hex id — randomUUID() only carries 122 random bits
+function hex16() {
+  return [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((x) => x.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 // Display-ad slot — hidden until a network is approved. Paste the
 // snippet below and flip the flag; CSP already whitelists AdSense.
@@ -40,10 +68,10 @@ export default {
     if (req.method === "POST" && url.pathname === "/u") return upload(req, env, ctx, url);
     if (req.method === "DELETE") {
       const id = parseShareId(url);
-      if (id) return revoke(req, id, env);
+      if (id) return revoke(req, id, env, url);
     }
     const raw = parseRawPath(url);
-    if (raw && req.method === "GET") return serveRaw(raw, env, ctx);
+    if (raw && req.method === "GET") return serveRaw(req, raw, env, ctx);
     if (req.method === "GET" && parsePagePath(url)) {
       return servePage(url, env, ctx);
     }
@@ -115,14 +143,26 @@ async function upload(req, env, ctx, url) {
     return err(413, "too large");
   }
   const ip = req.headers.get("cf-connecting-ip") || "unknown";
-  const rk = `rl:${ip}:${new Date().toISOString().slice(0, 10)}`;
-  const n = Number((await env.SHARE.get(rk)) || 0);
-  if (n >= RATE_PER_DAY) return err(429, "daily share limit reached");
+  // Atomic per-IP limit when the ratelimit binding is bound (see
+  // wrangler.toml) — the KV counter races under parallel uploads.
+  if (env.RATE_LIMIT) {
+    const { success } = await env.RATE_LIMIT.limit({ key: ip });
+    if (!success) return err(429, "daily share limit reached");
+  } else {
+    const rk = `rl:${ip}:${new Date().toISOString().slice(0, 10)}`;
+    const n = Number((await env.SHARE.get(rk)) || 0);
+    if (n >= RATE_PER_DAY) return err(429, "daily share limit reached");
+    ctx.waitUntil(env.SHARE.put(rk, String(n + 1), { expirationTtl: 2 * 86400 }));
+  }
+  const bk = `rlb:${ip}:${new Date().toISOString().slice(0, 10)}`;
+  const bytes = Number((await env.SHARE.get(bk)) || 0);
+  if (bytes > BYTES_PER_DAY) return err(429, "daily share bytes reached");
 
   const body = await req.arrayBuffer();
   if (!body.byteLength || body.byteLength > MAX_BYTES) return err(413, "bad size");
-  const id = crypto.randomUUID().replaceAll("-", "");
-  const deleteKey = crypto.randomUUID().replaceAll("-", "");
+  if (!hasMagic(ct, body)) return err(415, `payload is not ${ct}`);
+  const id = hex16();
+  const deleteKey = hex16();
   const now = Math.floor(Date.now() / 1000);
 
   await env.BLOB.put(blobKey(id, ext), body, {
@@ -139,7 +179,9 @@ async function upload(req, env, ctx, url) {
     }),
     { expirationTtl: META_TTL_S },
   );
-  ctx.waitUntil(env.SHARE.put(rk, String(n + 1), { expirationTtl: 2 * 86400 }));
+  ctx.waitUntil(
+    env.SHARE.put(bk, String(bytes + body.byteLength), { expirationTtl: 2 * 86400 }),
+  );
   return Response.json({
     url: `${url.origin}/s/${id}`,
     delete_key: deleteKey,
@@ -158,15 +200,22 @@ function touch(env, ctx, id, meta) {
 }
 
 /// Raw bytes for og:image, embeds and the download button.
-async function serveRaw({ id, ext }, env, ctx) {
+async function serveRaw(req, { id, ext }, env, ctx) {
   const obj = await env.BLOB.get(blobKey(id, ext));
   if (!obj) return new Response("gone", { status: 404 });
+  // Revoke must actually take effect: private + short-lived with an
+  // ETag, so unfurler/proxy caches can't serve a revoked image for a
+  // day after the user killed it.
+  if (req.headers.get("if-none-match") === obj.httpEtag) {
+    return new Response(null, { status: 304 });
+  }
   const meta = await env.SHARE.get(metaKey(id)).then((v) => v && JSON.parse(v));
   if (meta) touch(env, ctx, id, meta);
   return new Response(obj.body, {
     headers: {
       "content-type": `image/${ext}`,
-      "cache-control": "public, max-age=86400",
+      "cache-control": "private, max-age=300",
+      etag: obj.httpEtag,
       "x-content-type-options": "nosniff",
     },
   });
@@ -241,14 +290,23 @@ function page(url, id, ext) {
   });
 }
 
-async function revoke(req, id, env) {
+async function revoke(req, id, env, url) {
   const key = req.headers.get("x-delete-key") || "";
   if (!/^[a-f0-9]{32}$/.test(key)) return err(403, "bad delete key");
   const meta = await env.SHARE.get(metaKey(id)).then((v) => v && JSON.parse(v));
   if (!meta) return new Response("gone", { status: 404 });
   if ((await sha256hex(key)) !== meta.dk) return err(403, "bad delete key");
-  // the stored extension, not the one in the request, names the blob
-  await Promise.all([env.BLOB.delete(blobKey(id, meta.ext)), env.SHARE.delete(metaKey(id))]);
+  // the stored extension, not the one in the request, names the blob.
+  // Also drop the edge-cached page + raw responses — a cached copy
+  // serving for a day is not a revoke the user can see.
+  const rawUrl = new URL(`/s/${id}.${meta.ext}`, url.origin).toString();
+  const pageUrl = new URL(`/s/${id}`, url.origin).toString();
+  await Promise.all([
+    env.BLOB.delete(blobKey(id, meta.ext)),
+    env.SHARE.delete(metaKey(id)),
+    globalThis.caches?.default?.delete(rawUrl),
+    globalThis.caches?.default?.delete(pageUrl),
+  ]);
   return Response.json({ ok: true });
 }
 
