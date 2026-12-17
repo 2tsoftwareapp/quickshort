@@ -120,11 +120,17 @@ pub fn share(img: &RgbaImage) -> Result<SharedLink> {
     let meta = serde_json::json!({ "name": name, "parents": [folder] });
     let file = upload(&token, &meta, &png.into_inner())?;
     let id = file["id"].as_str().context("drive: no file id")?.to_owned();
-    crate::http::agent()
+    let perm = crate::http::agent()
         .post(format!("{API}/files/{id}/permissions"))
         .header("Authorization", &format!("Bearer {token}"))
-        .send_json(serde_json::json!({ "type": "anyone", "role": "reader" }))
-        .context("drive: link sharing refused (blocked by a Workspace admin?)")?;
+        .send_json(serde_json::json!({ "type": "anyone", "role": "reader" }));
+    if let Err(e) = perm {
+        // a file we can't share is an orphan on the user's Drive —
+        // delete it before reporting the failure
+        let _ = delete(&id);
+        return Err(e)
+            .context("drive: link sharing refused (blocked by a Workspace admin?)");
+    }
     let url = file["webViewLink"]
         .as_str()
         .map(str::to_owned)
@@ -210,15 +216,33 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             Err(e) => return Err(e).context("loopback accept"),
         };
         stream.set_nonblocking(false)?;
+        // a local process can connect and send nothing — cap the read at
+        // 10s (and the overall deadline) so it can't pin the login thread
+        let read_cap = Duration::from_secs(10).min(deadline.saturating_duration_since(Instant::now()));
+        if read_cap.is_zero() {
+            bail!("Google sign-in timed out");
+        }
+        let _ = stream.set_read_timeout(Some(read_cap));
         let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line)?;
+        if BufReader::new(&stream).read_line(&mut line).is_err() {
+            continue; // stray/slow connection — close it and keep waiting
+        }
         let target = line.split_whitespace().nth(1).unwrap_or("");
         let q = parse_query(target.split_once('?').map(|(_, q)| q).unwrap_or(""));
         let get = |k: &str| q.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+        if get("code").is_some() && get("state").as_deref() != Some(state) {
+            // a stray request carrying a code (prefetch, another local
+            // app, replayed callback) must not kill the real sign-in —
+            // answer it and keep waiting for our state
+            let html = "<!doctype html><meta charset=utf-8><p>Sign-in failed.</p>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                html.len()
+            );
+            continue;
+        }
         let (ok, body) = match (get("code"), get("error")) {
-            (Some(_), _) if get("state").as_deref() != Some(state) => {
-                (Err(anyhow::anyhow!("sign-in state mismatch")), "Sign-in failed.")
-            }
             (Some(c), _) => (Ok(c), "Quickshort is connected to Google Drive. You can close this tab."),
             (None, Some(e)) => (Err(anyhow::anyhow!("Google sign-in: {e}")), "Sign-in was cancelled."),
             (None, None) => {
@@ -252,10 +276,32 @@ fn access_token(store: &Store) -> Result<String> {
                 .map(str::to_owned)
                 .context("google returned no access token")
         }
-        // revoked / expired grant — forget it so the next share signs in again
+        // revoked / expired grant — forget it so the next share signs in
+        // again, but only once the refusal is confirmed: ureq drops the
+        // error body (can't read `invalid_grant`), so one transient 400
+        // must not wipe a working refresh token
         Err(ureq::Error::StatusCode(400 | 401)) => {
-            let _ = std::fs::remove_file(store_path());
-            bail!("Google Drive access expired — share again to reconnect")
+            std::thread::sleep(Duration::from_secs(1));
+            let retry = crate::http::agent().post(TOKEN_URL).send_form([
+                ("client_id", id.as_str()),
+                ("client_secret", secret.as_str()),
+                ("refresh_token", store.refresh_token.as_str()),
+                ("grant_type", "refresh_token"),
+            ]);
+            match retry {
+                Ok(mut r) => {
+                    let v: serde_json::Value = r.body_mut().read_json()?;
+                    v["access_token"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .context("google returned no access token")
+                }
+                Err(ureq::Error::StatusCode(400 | 401)) => {
+                    let _ = std::fs::remove_file(store_path());
+                    bail!("Google Drive access expired — share again to reconnect")
+                }
+                Err(e) => Err(e).context("google token refresh failed"),
+            }
         }
         Err(e) => Err(e).context("google token refresh failed"),
     }
@@ -266,15 +312,26 @@ fn access_token(store: &Store) -> Result<String> {
 fn ensure_folder(token: &str, store: &mut Store) -> Result<String> {
     let auth = format!("Bearer {token}");
     if !store.folder_id.is_empty() {
-        let alive = crate::http::agent()
+        let check = crate::http::agent()
             .get(format!("{API}/files/{}?fields=trashed", store.folder_id))
             .header("Authorization", &auth)
-            .call()
-            .ok()
-            .and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok())
-            .is_some_and(|v| v["trashed"] == serde_json::Value::Bool(false));
-        if alive {
-            return Ok(store.folder_id.clone());
+            .call();
+        match check {
+            // only a *confirmed* trash means the folder is gone — a
+            // network error or 5xx here used to create a duplicate
+            // "Quickshort" folder on every share
+            Ok(mut r) => {
+                let trashed = r
+                    .body_mut()
+                    .read_json::<serde_json::Value>()
+                    .ok()
+                    .is_some_and(|v| v["trashed"] == serde_json::Value::Bool(true));
+                if !trashed {
+                    return Ok(store.folder_id.clone());
+                }
+            }
+            Err(ureq::Error::StatusCode(404)) => {} // really gone — recreate below
+            Err(_) => return Ok(store.folder_id.clone()),
         }
     }
     let mut r = crate::http::agent()
@@ -336,7 +393,18 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+/// Percent-decoding on raw bytes — the query can carry non-UTF-8
+/// escapes, and slicing `&str` at `%`+1..+3 panics on char boundaries
+/// (and accepted `+` as a hex digit: `%+5` decoded to byte 0x05).
 fn parse_query(q: &str) -> Vec<(String, String)> {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
     let dec = |s: &str| {
         let b = s.as_bytes();
         let mut out = Vec::with_capacity(b.len());
@@ -344,15 +412,13 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
         while i < b.len() {
             match b[i] {
                 b'+' => out.push(b' '),
-                b'%' if i + 2 < b.len() => {
-                    match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                        Ok(v) => {
-                            out.push(v);
-                            i += 2;
-                        }
-                        Err(_) => out.push(b'%'),
+                b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                    (Some(h), Some(l)) => {
+                        out.push(h << 4 | l);
+                        i += 2;
                     }
-                }
+                    _ => out.push(b'%'),
+                },
                 c => out.push(c),
             }
             i += 1;
@@ -387,6 +453,53 @@ mod tests {
         assert_eq!(q[1], ("code".into(), "4/0Ab-x_y".into()));
         assert_eq!(q[2].1, "https://x");
         assert_eq!(enc("http://127.0.0.1:9004"), "http%3A%2F%2F127.0.0.1%3A9004");
+    }
+
+    #[test]
+    fn percent_decode_never_panics_and_accepts_only_hex_pairs() {
+        // a multibyte char right after % — used to panic on the
+        // char-boundary slice
+        assert_eq!(parse_query("code=%中")[0].1, "%中");
+        // '+' is not a hex digit — used to decode to byte 0x05; now the
+        // '%' stays literal and the '+' decodes to a space as usual
+        assert_eq!(parse_query("x=%+5")[0].1, "% 5");
+        // proper UTF-8 percent escapes still decode
+        assert_eq!(parse_query("a=%E4%B8%AD")[0].1, "中");
+        assert_eq!(parse_query("a=%zz")[0].1, "%zz");
+    }
+
+    #[test]
+    fn loopback_ignores_a_request_with_the_wrong_state() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            for path in ["/?state=evil&code=bad", "/?state=s1&code=good"] {
+                let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(c, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                let mut r = String::new();
+                let _ = std::io::Read::read_to_string(&mut c, &mut r);
+            }
+        });
+        assert_eq!(wait_for_code(&l, "s1").unwrap(), "good");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn loopback_survives_a_connection_that_sends_nothing() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            // connect and close without a request, then the real callback
+            {
+                let _ = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            }
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(c, "GET /?state=s1&code=ok HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut r = String::new();
+            let _ = std::io::Read::read_to_string(&mut c, &mut r);
+        });
+        assert_eq!(wait_for_code(&l, "s1").unwrap(), "ok");
+        t.join().unwrap();
     }
 
     #[test]
