@@ -2,10 +2,11 @@
 //! builds thumbnail textures for quick document switching.
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use image::imageops::FilterType;
 use qs_doc::qsdoc;
 use qs_library::is_supported;
-use std::collections::HashSet;
+use qs_library::thumbs;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::SystemTime;
@@ -28,6 +29,9 @@ pub struct FilmItem {
     pub is_qsdoc: bool,
     pub texture: Option<TextureHandle>,
     pending_image: Option<ColorImage>,
+    /// Fingerprint of `pending_image`, so a refresh only re-uploads the
+    /// GPU texture when the thumbnail actually changed.
+    image_hash: u64,
 }
 
 struct LoadedThumb {
@@ -35,6 +39,18 @@ struct LoadedThumb {
     label: String,
     is_qsdoc: bool,
     image: Option<ColorImage>,
+    image_hash: u64,
+}
+
+/// Fingerprint of the decoded thumbnail — compared across refreshes so an
+/// unchanged image keeps its GPU texture instead of re-uploading.
+fn image_hash(image: &Option<ColorImage>) -> u64 {
+    let Some(img) = image else { return 0 };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for px in &img.pixels {
+        h.write(&px.to_array());
+    }
+    h.finish()
 }
 
 pub struct Filmstrip {
@@ -42,6 +58,9 @@ pub struct Filmstrip {
     pub scanning: bool,
     rx: Option<Receiver<Vec<LoadedThumb>>>,
     last_dir: Option<PathBuf>,
+    /// path → (image_hash, texture). Survives `refresh()` so unchanged
+    /// thumbnails keep their GPU texture instead of re-uploading every scan.
+    textures: HashMap<PathBuf, (u64, TextureHandle)>,
 }
 
 impl Filmstrip {
@@ -51,6 +70,7 @@ impl Filmstrip {
             scanning: false,
             rx: None,
             last_dir: doc_path.and_then(|p| p.parent().map(Path::to_path_buf)),
+            textures: HashMap::new(),
         };
         s.refresh(doc_path);
         s
@@ -78,13 +98,20 @@ impl Filmstrip {
                 self.items = loaded
                     .into_iter()
                     .map(|l| FilmItem {
+                        texture: self
+                            .textures
+                            .get(&l.path)
+                            .filter(|(hash, _)| *hash == l.image_hash)
+                            .map(|(_, t)| t.clone()),
                         path: l.path,
                         label: l.label,
                         is_qsdoc: l.is_qsdoc,
-                        texture: None,
                         pending_image: l.image,
+                        image_hash: l.image_hash,
                     })
                     .collect();
+                self.textures
+                    .retain(|p, _| self.items.iter().any(|i| &i.path == p));
                 self.scanning = false;
                 self.rx = None;
                 ctx.request_repaint();
@@ -95,7 +122,10 @@ impl Filmstrip {
             if item.texture.is_none() {
                 if let Some(img) = item.pending_image.take() {
                     let name = format!("filmstrip_{}", item.path.display());
-                    item.texture = Some(ctx.load_texture(name, img, TextureOptions::LINEAR));
+                    let handle = ctx.load_texture(name, img, TextureOptions::LINEAR);
+                    self.textures
+                        .insert(item.path.clone(), (item.image_hash, handle.clone()));
+                    item.texture = Some(handle);
                 }
             }
         }
@@ -168,48 +198,22 @@ fn scan_dirs(dirs: &[PathBuf]) -> Vec<LoadedThumb> {
                 .to_string();
             let is_qsdoc = qsdoc::is_qsdoc(&path);
             let image = load_thumbnail(&path, is_qsdoc);
+            let image_hash = image_hash(&image);
             LoadedThumb {
                 path,
                 label,
                 is_qsdoc,
                 image,
+                image_hash,
             }
         })
         .collect()
 }
 
-/// `size` shrunk to fit inside `max` with its aspect ratio kept; a smaller
-/// image keeps its size.
-pub(crate) fn fit_within((w, h): (u32, u32), (max_w, max_h): (u32, u32)) -> (u32, u32) {
-    let scale = (max_w as f32 / w.max(1) as f32)
-        .min(max_h as f32 / h.max(1) as f32)
-        .min(1.0);
-    let tw = ((w as f32 * scale).round() as u32).max(1);
-    let th = ((h as f32 * scale).round() as u32).max(1);
-    (tw, th)
-}
-
 fn load_thumbnail(path: &Path, is_qsdoc: bool) -> Option<ColorImage> {
-    let rgba = if is_qsdoc {
-        qsdoc::read_thumb(path)
-            .ok()
-            .or_else(|| qsdoc::read(path).ok().map(|l| l.base))?
-    } else {
-        image::open(path).ok()?.to_rgba8()
-    };
-
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let (tw, th) = fit_within((w, h), (THUMB_MAX_W, THUMB_MAX_H));
-    let resized = if tw != w || th != h {
-        image::imageops::resize(&rgba, tw, th, FilterType::Triangle)
-    } else {
-        rgba
-    };
+    let resized = thumbs::thumbnail(path, is_qsdoc, (THUMB_MAX_W, THUMB_MAX_H))?;
     Some(ColorImage::from_rgba_unmultiplied(
-        [tw as usize, th as usize],
+        [resized.width() as usize, resized.height() as usize],
         resized.as_raw(),
     ))
 }
@@ -220,6 +224,7 @@ mod tests {
 
     #[test]
     fn thumbnails_keep_the_aspect_ratio() {
+        use qs_library::thumbs::fit_within;
         assert_eq!(fit_within((614, 173), (132, 84)), (132, 37));
         assert_eq!(fit_within((232, 504), (132, 84)), (39, 84));
         assert_eq!(fit_within((40, 30), (132, 84)), (40, 30));

@@ -9,6 +9,7 @@ pub mod entry;
 pub mod index;
 pub mod query;
 pub mod scan;
+pub mod thumbs;
 pub mod trash;
 
 pub use entry::{CaptureMode, EntryKind, LibraryEntry, Provenance};

@@ -33,6 +33,16 @@ pub fn runtime_base() -> Option<PathBuf> {
     dirs::runtime_dir().or_else(state_base)
 }
 
+/// `$XDG_CACHE_HOME`, `%LOCALAPPDATA%` on Windows, otherwise `~/.cache`.
+pub fn cache_base() -> Option<PathBuf> {
+    base(
+        std::env::var_os("XDG_CACHE_HOME"),
+        windows_only(dirs::data_local_dir),
+        std::env::var_os("HOME"),
+        &[".cache"],
+    )
+}
+
 /// Folders that may hold the user's pictures: the platform's pictures folder
 /// (redirected by OneDrive on many Windows machines) and `~/Pictures`.
 pub fn picture_roots() -> Vec<PathBuf> {

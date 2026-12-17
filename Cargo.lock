@@ -4141,6 +4141,7 @@ dependencies = [
  "anyhow",
  "image",
  "jiff",
+ "qs-core",
  "qs-doc",
  "serde",
  "serde_json",
