@@ -133,6 +133,7 @@ pub fn share(img: &RgbaImage) -> Result<SharedLink> {
         url,
         delete_key: format!("{KEY_PREFIX}{id}"),
         expires_s: 0,
+        hard_expires_at: None,
         // Drive revoke goes by file id, not by URL
         ext: String::new(),
     })

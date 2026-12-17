@@ -144,6 +144,10 @@ async function upload(req, env, ctx, url) {
     url: `${url.origin}/s/${id}`,
     delete_key: deleteKey,
     expires_in: RETENTION_S,
+    // hard ceiling (meta TTL / R2 lifecycle): a frequently-viewed link
+    // outlives expires_in, so the client must keep its delete key
+    // until this stamp — not until created + RETENTION_S
+    hard_expires_at: now + META_TTL_S,
   });
 }
 
