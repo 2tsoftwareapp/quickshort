@@ -36,6 +36,8 @@ type = "ratelimit"
 namespace_id = "1"
 simple = { limit = 30, period = 86400 }
 
-# Daily cleanup: drop shares nobody has requested in RETENTION_S.
+# Hourly cleanup: each run sweeps at most SWEEP_BATCH meta keys and
+# checkpoints the list cursor in KV (cron:sweep), so a large backlog
+# drains over a few runs instead of being truncated mid-scan.
 [triggers]
-crons = ["0 4 * * *"]
+crons = ["0 * * * *"]

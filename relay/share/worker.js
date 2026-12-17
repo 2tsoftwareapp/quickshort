@@ -27,6 +27,12 @@ const RETENTION_S = 30 * 24 * 3600;
 const META_TTL_S = 90 * 24 * 3600;
 const ACCESS_FLUSH_S = 3600;
 const RATE_PER_DAY = 30;
+// Sweep cron budget: keys scanned per invocation. Deleting one expired
+// share costs 2 subrequests (KV + R2) — 400 keys stays far under even
+// the Free-plan 50/invocation cap only because deletions are rare in
+// practice; hourly cadence drains any backlog within a day.
+const SWEEP_BATCH = 400;
+const SWEEP_CURSOR = "cron:sweep";
 // uploaded bytes per IP per day on top of the count cap — turns the
 // bucket back from "free file host" into a screenshot relay
 const BYTES_PER_DAY = 300 * 1024 * 1024;
@@ -79,31 +85,72 @@ export default {
     return new Response("not found", { status: 404 });
   },
 
-  // Daily cron: delete shares nobody has requested in RETENTION_S,
-  // blob and meta together. KV list is cursor-paginated.
+  // Hourly cron: bounded sweep — SWEEP_BATCH keys per invocation, the
+  // list cursor persists in KV so the next run continues where this
+  // one stopped. A one-shot "list everything, get+delete each" cron
+  // hits the per-invocation subrequest cap long before finishing a
+  // few thousand shares, silently leaving expired links forever.
+  // last_access/ext live in KV metadata (written by upload/touch), so
+  // list() alone decides expiry — no get() per key. Legacy records
+  // without metadata fall back to one get().
   async scheduled(_event, env, ctx) {
     const cutoff = Date.now() / 1000 - RETENTION_S;
-    let cursor;
-    do {
-      const page = await env.SHARE.list({ prefix: "meta:", cursor, limit: 512 });
-      for (const k of page.keys) {
-        ctx.waitUntil(
-          env.SHARE.get(k.name)
-            .then((v) => (v ? JSON.parse(v) : null))
-            .then(async (m) => {
-              if (!m || (m.last_access ?? m.created ?? 0) > cutoff) return;
-              await Promise.all([
-                env.BLOB.delete(`shares/${k.name.slice(5)}.${m.ext}`),
-                env.SHARE.delete(k.name),
-              ]);
-            })
-            .catch(() => {}),
-        );
+    let cursor = (await env.SHARE.get(SWEEP_CURSOR)) || undefined;
+    let scanned = 0;
+    try {
+      while (scanned < SWEEP_BATCH) {
+        const page = await env.SHARE.list({
+          prefix: "meta:",
+          cursor,
+          limit: Math.min(512, SWEEP_BATCH - scanned),
+        });
+        scanned += page.keys.length;
+        for (const k of page.keys) {
+          ctx.waitUntil(sweepOne(k, cutoff, env));
+        }
+        if (page.list_complete) {
+          cursor = undefined;
+          break;
+        }
+        cursor = page.cursor;
       }
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
+    } catch {
+      // a stale/invalid cursor just means start over next run
+      cursor = undefined;
+    }
+    ctx.waitUntil(
+      cursor
+        ? env.SHARE.put(SWEEP_CURSOR, cursor, { expirationTtl: 7 * 86400 })
+        : env.SHARE.delete(SWEEP_CURSOR),
+    );
   },
 };
+
+// Delete one share if its recorded last_access/created is past cutoff.
+// KV metadata carries the decision fields for uploads since the sweep
+// shipped; older records still need a value fetch.
+async function sweepOne(k, cutoff, env) {
+  try {
+    let m = k.metadata;
+    if (!m || m.ext === undefined) {
+      const v = await env.SHARE.get(k.name);
+      m = v && JSON.parse(v);
+    }
+    if (!m || (m.last_access ?? m.created ?? 0) > cutoff) return;
+    await Promise.all([
+      env.BLOB.delete(`shares/${k.name.slice(5)}.${m.ext}`),
+      env.SHARE.delete(k.name),
+    ]);
+  } catch {}
+}
+
+// The fields the sweep needs, duplicated into KV metadata so list()
+// can decide expiry without a get() per key.
+const sweepMeta = (m) => ({
+  ext: m.ext,
+  created: m.created,
+  last_access: m.last_access,
+});
 
 // /s/<32-hex>.<webp|png> — the raw image route
 function parseRawPath(url) {
@@ -168,17 +215,17 @@ async function upload(req, env, ctx, url) {
   await env.BLOB.put(blobKey(id, ext), body, {
     httpMetadata: { contentType: ct },
   });
-  await env.SHARE.put(
-    metaKey(id),
-    JSON.stringify({
-      ext,
-      dk: await sha256hex(deleteKey),
-      created: now,
-      last_access: now,
-      hits: 0,
-    }),
-    { expirationTtl: META_TTL_S },
-  );
+  const meta = {
+    ext,
+    dk: await sha256hex(deleteKey),
+    created: now,
+    last_access: now,
+    hits: 0,
+  };
+  await env.SHARE.put(metaKey(id), JSON.stringify(meta), {
+    expirationTtl: META_TTL_S,
+    metadata: sweepMeta(meta),
+  });
   ctx.waitUntil(
     env.SHARE.put(bk, String(bytes + body.byteLength), { expirationTtl: 2 * 86400 }),
   );
@@ -196,7 +243,12 @@ function touch(env, ctx, id, meta) {
   if (now - (meta.last_access ?? 0) < ACCESS_FLUSH_S) return;
   meta.last_access = now;
   meta.hits = (meta.hits ?? 0) + 1;
-  ctx.waitUntil(env.SHARE.put(metaKey(id), JSON.stringify(meta), { expirationTtl: META_TTL_S }));
+  ctx.waitUntil(
+    env.SHARE.put(metaKey(id), JSON.stringify(meta), {
+      expirationTtl: META_TTL_S,
+      metadata: sweepMeta(meta),
+    }),
+  );
 }
 
 /// Raw bytes for og:image, embeds and the download button.
