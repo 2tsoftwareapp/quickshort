@@ -13,7 +13,7 @@ use qs_doc::{Document, ObjectId, PointF};
 use qs_edit::Editor;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{atomic::{AtomicBool, AtomicU64}, Arc};
 use std::time::Instant;
 
 /// The .qsdoc lifecycle: the document plus the image under it, the dirty
@@ -21,7 +21,15 @@ use std::time::Instant;
 /// filmstrip uses when swapping captures.
 pub(crate) struct DocumentState {
     pub editor: Editor,
-    pub base: RgbaImage,
+    /// Shared so autosave can hand the pixels to a worker thread without
+    /// cloning a whole frame; the image itself never changes in place.
+    pub base: Arc<RgbaImage>,
+    /// Bumped every time `base` is replaced (load, flatten, filmstrip
+    /// swap); the autosave thread compares it with `autosaved_base` to
+    /// decide whether base.png must be rewritten in the recovery copy.
+    pub base_seq: u64,
+    /// The `base_seq` value the last successful full recovery write used.
+    pub autosaved_base: Arc<AtomicU64>,
     pub path: Option<PathBuf>,
     /// The document holds edits that are not on disk yet.
     pub unsaved: bool,
@@ -37,7 +45,7 @@ pub(crate) struct DocumentState {
     pub autosave_at: Option<Instant>,
     /// Document and base image before "Flatten all", so undo can bring
     /// the layers back.
-    pub pre_flatten: Option<(Document, RgbaImage)>,
+    pub pre_flatten: Option<(Document, Arc<RgbaImage>)>,
 }
 
 /// Canvas viewport: the zoom/pan mapping (`view`), fit bookkeeping, and
@@ -78,7 +86,7 @@ pub(crate) struct ToolState {
 /// back restores edits, view and dirty state.
 pub(crate) struct SavedDocSession {
     pub editor: Editor,
-    pub base: RgbaImage,
+    pub base: Arc<RgbaImage>,
     pub doc_path: Option<PathBuf>,
     pub view: CanvasView,
     pub unsaved: bool,

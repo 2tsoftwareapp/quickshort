@@ -97,7 +97,7 @@ fn pending_untitled_in(dir: &Path, alive: impl Fn(u32) -> bool) -> Option<PathBu
     copies_in(dir)
         .into_iter()
         .filter(|p| untitled_pid(p).is_some_and(|pid| !alive(pid)))
-        .max_by_key(|p| modified(p))
+        .max_by_key(|p| copy_modified(p))
 }
 
 /// Untitled recovery copy left behind by a crashed session. A new process has
@@ -130,21 +130,63 @@ pub fn slot_path(doc_path: Option<&Path>) -> Option<PathBuf> {
     state_dir().map(|d| slot_in(&d, doc_path))
 }
 
-/// Removes the recovery copy; a missing file is not an error.
+/// doc.json sidecar for `slot`: the first autosave writes a full .qsdoc
+/// (manifest + doc.json + base.png + thumb.png); later autosaves only
+/// rewrite this sidecar, so re-encoding a multi-MB base.png happens once
+/// per base image, not once per interval.
+pub fn doc_sidecar(slot: &Path) -> PathBuf {
+    slot.with_extension("json")
+}
+
+/// Atomically (tmp + rename) refresh just the document half of a copy.
+/// Only valid while the base.png inside `slot` still matches the session —
+/// `EditorApp::autosave_tick` decides that via `base_seq`.
+pub fn write_doc(slot: &Path, doc: &qs_doc::Document) -> anyhow::Result<()> {
+    let sidecar = doc_sidecar(slot);
+    let tmp = sidecar.with_extension("json.tmp");
+    fs::write(&tmp, doc.to_json()?)?;
+    fs::rename(&tmp, &sidecar)?;
+    Ok(())
+}
+
+/// Load a recovery copy: pixels and (stale) doc from the .qsdoc, then the
+/// sidecar doc.json when a later autosave wrote one. Validation of the
+/// container (manifest, base/doc size match) still comes from qsdoc::read.
+pub fn read(slot: &Path) -> anyhow::Result<qs_doc::qsdoc::Loaded> {
+    let mut l = qs_doc::qsdoc::read(slot)?;
+    if let Ok(json) = fs::read_to_string(doc_sidecar(slot)) {
+        l.doc = qs_doc::Document::from_json(&json)?;
+    }
+    Ok(l)
+}
+
+/// Removes the recovery copy and its sidecar; missing files are not errors.
 pub fn clear(slot: &Path) {
     let _ = fs::remove_file(slot);
     let _ = fs::remove_file(slot.with_extension("tmp"));
+    let sidecar = doc_sidecar(slot);
+    let _ = fs::remove_file(&sidecar);
+    let _ = fs::remove_file(sidecar.with_extension("json.tmp"));
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// Last write time of the copy, counting the sidecar too — the .qsdoc
+/// file itself is only touched when the base image changes.
+fn copy_modified(slot: &Path) -> Option<SystemTime> {
+    [modified(slot), modified(&doc_sidecar(slot))]
+        .into_iter()
+        .flatten()
+        .max()
+}
+
 /// True when the recovery copy holds edits the saved file does not have.
 ///
 /// An unsaved document has no file to compare against, so any copy counts.
 pub fn is_newer(slot: &Path, doc: Option<&Path>) -> bool {
-    let Some(copy_m) = modified(slot) else {
+    let Some(copy_m) = copy_modified(slot) else {
         return false;
     };
     match doc.and_then(modified) {
@@ -167,15 +209,26 @@ fn copies_in(dir: &Path) -> Vec<PathBuf> {
 
 /// Deletes the copies in `dir` last written more than `max_age` before `now`.
 fn prune_in(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
-    copies_in(dir)
+    let removed = copies_in(dir)
         .into_iter()
         .filter(|p| {
-            now.duration_since(modified(p).unwrap_or(now))
+            now.duration_since(copy_modified(p).unwrap_or(now))
                 .map(|age| age > max_age)
                 .unwrap_or(false)
         })
         .inspect(|p| clear(p))
-        .count()
+        .count();
+    // sidecars whose .qsdoc went away first (external cleanup, a clear()
+    // from an older build) are useless — the directory only holds ours
+    for p in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = p.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("json")
+            && !p.with_extension("qsdoc").exists()
+        {
+            let _ = fs::remove_file(p);
+        }
+    }
+    removed
 }
 
 /// Deletes recovery copies older than `max_age`; returns how many went away.
@@ -323,5 +376,60 @@ mod tests {
         clear(&slot);
         clear(&slot);
         assert!(!slot.exists());
+    }
+
+    fn sample() -> (qs_doc::Document, image::RgbaImage) {
+        let base = image::RgbaImage::from_fn(32, 24, |x, y| {
+            image::Rgba([x as u8, y as u8, 7, 255])
+        });
+        (qs_doc::Document::new(32, 24, 1.0), base)
+    }
+
+    /// Autosaves after the first only rewrite the small doc.json sidecar —
+    /// base.png inside the .qsdoc is written once per base image.
+    #[test]
+    fn later_autosaves_only_rewrite_the_doc_sidecar() {
+        let dir = scratch("sidecar");
+        let slot = dir.join("s.qsdoc");
+        let (mut doc, base) = sample();
+        qs_doc::qsdoc::write(&slot, &doc, &base, None).unwrap();
+        let slot_mtime = modified(&slot).unwrap();
+
+        doc.meta.title = "edited".into();
+        write_doc(&slot, &doc).unwrap();
+
+        let l = read(&slot).unwrap();
+        assert_eq!(l.doc.meta.title, "edited");
+        assert_eq!(l.base.as_raw(), base.as_raw());
+        // the .qsdoc itself was not rewritten — only the KB-sized sidecar
+        assert_eq!(modified(&slot).unwrap(), slot_mtime);
+        assert!(doc_sidecar(&slot).metadata().unwrap().len() < 100_000);
+
+        clear(&slot);
+        assert!(!slot.exists() && !doc_sidecar(&slot).exists());
+    }
+
+    /// The copy's effective age counts the sidecar too, so a copy that
+    /// only gets doc.json updates still counts as fresh.
+    #[test]
+    fn sidecar_drives_freshness() {
+        let dir = scratch("sidecar-age");
+        let slot = dir.join("s.qsdoc");
+        let (doc, base) = sample();
+        qs_doc::qsdoc::write(&slot, &doc, &base, None).unwrap();
+
+        write_doc(&slot, &doc).unwrap();
+        assert!(copy_modified(&slot).unwrap() >= modified(&slot).unwrap());
+        assert!(is_newer(&slot, None));
+    }
+
+    /// An orphan sidecar (its .qsdoc already gone) is swept by prune.
+    #[test]
+    fn orphan_sidecars_are_pruned() {
+        let dir = scratch("orphan");
+        let sidecar = dir.join("dead.json");
+        fs::write(&sidecar, b"{}").unwrap();
+        assert_eq!(prune_in(&dir, MAX_AGE, SystemTime::now()), 0);
+        assert!(!sidecar.exists());
     }
 }
