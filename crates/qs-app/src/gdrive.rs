@@ -67,17 +67,10 @@ fn load() -> Option<Store> {
 
 fn save(s: &Store) -> Result<()> {
     let p = store_path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(&p)
-        .with_context(|| format!("write {}", p.display()))?
-        .write_all(serde_json::to_string(s)?.as_bytes())?;
-    Ok(())
+    // refresh token: owner-only, atomic — and a pre-existing file
+    // written before the 0600 rule gets tightened too (rename replaces)
+    qs_core::fs::write_private(&p, serde_json::to_string(s)?.as_bytes())
+        .with_context(|| format!("write {}", p.display()))
 }
 
 pub fn connected() -> bool {

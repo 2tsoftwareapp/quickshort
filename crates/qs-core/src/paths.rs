@@ -26,6 +26,13 @@ pub fn state_base() -> Option<PathBuf> {
     )
 }
 
+/// `$XDG_RUNTIME_DIR` when set (private, tmpfs), otherwise the per-user
+/// state dir. For lock files and sockets — never the shared `/tmp`, where
+/// another user could squat on our names and break single-instance locks.
+pub fn runtime_base() -> Option<PathBuf> {
+    dirs::runtime_dir().or_else(state_base)
+}
+
 /// Folders that may hold the user's pictures: the platform's pictures folder
 /// (redirected by OneDrive on many Windows machines) and `~/Pictures`.
 pub fn picture_roots() -> Vec<PathBuf> {
