@@ -4,7 +4,6 @@
 //! paints state it already owns, so no frame ever waits on the filesystem.
 
 use crate::components;
-use crate::filmstrip::fit_within;
 use crate::theme;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, TextureHandle,
@@ -71,14 +70,8 @@ fn scan_library(dir: &Path) -> ScanOutcome {
 }
 
 fn thumb_image(path: &Path) -> Option<ColorImage> {
-    let rgba = if scan::kind_of(path) == Some(EntryKind::Document) {
-        qs_doc::qsdoc::read_thumb(path).ok()?
-    } else {
-        image::open(path).ok()?.to_rgba8()
-    };
-    // `imageops::thumbnail` resizes to exactly the size it is given.
-    let (w, h) = fit_within(rgba.dimensions(), (THUMB_W, THUMB_H));
-    let small = image::imageops::thumbnail(&rgba, w, h);
+    let is_doc = scan::kind_of(path) == Some(EntryKind::Document);
+    let small = qs_library::thumbs::thumbnail(path, is_doc, (THUMB_W, THUMB_H))?;
     Some(ColorImage::from_rgba_unmultiplied(
         [small.width() as usize, small.height() as usize],
         small.as_raw(),
