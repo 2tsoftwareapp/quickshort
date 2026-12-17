@@ -27,6 +27,19 @@ pub struct Release {
     pub version: String,
     /// asset name → download url
     assets: Vec<(String, String)>,
+    /// Signed release.json, when the release ships one. Binds every
+    /// asset's sha256 to the advertised version — without it a
+    /// compromised release channel could re-attach a legitimately
+    /// signed *old* build under a newer tag and clients would happily
+    /// roll back to a vulnerable version.
+    manifest: Option<Manifest>,
+}
+
+/// Signed `release.json`: `{ "version": "x.y.z", "assets": {name: sha256} }`.
+#[derive(serde::Deserialize)]
+struct Manifest {
+    version: String,
+    assets: std::collections::HashMap<String, String>,
 }
 
 impl Release {
@@ -94,10 +107,57 @@ pub fn check() -> Result<Option<Release>> {
         bail!("release {ver} has no asset for this platform");
     }
 
+    let manifest = fetch_manifest(&assets, ver)?;
+
     Ok(Some(Release {
         version: ver.to_string(),
         assets,
+        manifest,
     }))
+}
+
+/// Fetch and verify the signed `release.json` manifest when the release
+/// ships one. Fail-closed: a manifest that exists but does not verify,
+/// or whose version disagrees with the release tag, rejects the whole
+/// update — that's exactly the downgrade signal it exists for.
+fn fetch_manifest(assets: &[(String, String)], tag_ver: &str) -> Result<Option<Manifest>> {
+    let Some((_, url)) = assets.iter().find(|(n, _)| n == "release.json") else {
+        return Ok(None);
+    };
+    let body = crate::http::agent().get(url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .context("release.json fetch failed")?;
+    let sig_url = assets
+        .iter()
+        .find(|(n, _)| n == "release.json.sig")
+        .map(|(_, u)| u.as_str())
+        .context("release ships release.json without release.json.sig")?;
+    let sig = crate::http::agent().get(sig_url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .context("release.json.sig fetch failed")?;
+    verify_bytes_with(SIGNING_PUB_B64, body.as_bytes(), &sig)
+        .context("release.json signature invalid")?;
+
+    Ok(Some(parse_manifest(&body, tag_ver)?))
+}
+
+/// Parse `release.json` and bind it to the release tag — the manifest's
+/// own version field is what stops a signed old payload being re-served
+/// under a newer tag.
+fn parse_manifest(body: &str, tag_ver: &str) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_str(body).context("release.json is not valid JSON")?;
+    if m.version != tag_ver {
+        bail!("release.json version {} does not match tag {tag_ver}", m.version);
+    }
+    Ok(m)
+}
+
+const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn download(url: &str, dest: &Path) -> Result<()> {
@@ -105,12 +165,24 @@ fn download(url: &str, dest: &Path) -> Result<()> {
         .header("User-Agent", "quickshort")
         .call()
         .context("download failed")?;
+    if let Some(len) = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        if len > MAX_ASSET_BYTES {
+            bail!("asset is too large ({len} bytes > {MAX_ASSET_BYTES})");
+        }
+    }
     let mut f = std::fs::File::create(dest)?;
-    std::io::copy(
-        &mut std::io::Read::take(resp.body_mut().as_reader(), 64 * 1024 * 1024),
-        &mut f,
-    )
-    .context("download write failed")?;
+    // MAX+1 so an oversized body is detected instead of silently
+    // truncated into a "bad signature" failure.
+    let mut limited = std::io::Read::take(resp.body_mut().as_reader(), MAX_ASSET_BYTES + 1);
+    let n = std::io::copy(&mut limited, &mut f).context("download write failed")?;
+    if n > MAX_ASSET_BYTES {
+        bail!("asset is too large ({n} bytes > {MAX_ASSET_BYTES})");
+    }
     Ok(())
 }
 
@@ -135,7 +207,7 @@ fn expected_sig(rel: &Release, asset_name: &str) -> Result<Option<String>> {
     Ok(Some(body.trim().to_string()))
 }
 
-fn verify_sig_with(pub_b64: &str, file: &Path, sig_b64: &str) -> Result<()> {
+fn verify_bytes_with(pub_b64: &str, data: &[u8], sig_b64: &str) -> Result<()> {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD;
     let pub_raw = b64.decode(pub_b64).context("bad embedded public key")?;
@@ -149,10 +221,13 @@ fn verify_sig_with(pub_b64: &str, file: &Path, sig_b64: &str) -> Result<()> {
         .try_into()
         .context("bad signature length")?;
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    let data = std::fs::read(file)?;
     use ed25519_dalek::Verifier;
-    key.verify(&data, &sig)
+    key.verify(data, &sig)
         .context("signature verification failed")
+}
+
+fn verify_sig_with(pub_b64: &str, file: &Path, sig_b64: &str) -> Result<()> {
+    verify_bytes_with(pub_b64, &std::fs::read(file)?, sig_b64)
 }
 
 /// Check `file` against the release's ed25519 `.sig` asset. A release
@@ -161,7 +236,25 @@ fn verify_sig_with(pub_b64: &str, file: &Path, sig_b64: &str) -> Result<()> {
 fn verify(rel: &Release, file: &Path, asset_name: &str) -> Result<()> {
     let sig = expected_sig(rel, asset_name)?
         .with_context(|| format!("release has no signature for {asset_name}"))?;
-    verify_sig_with(SIGNING_PUB_B64, file, &sig)
+    verify_sig_with(SIGNING_PUB_B64, file, &sig)?;
+    verify_manifest(rel, file, asset_name)
+}
+
+/// Signed manifest (when the release ships one): the file's sha256 must
+/// match the entry bound to this version — a legitimately signed *old*
+/// asset re-served under a new tag fails here.
+fn verify_manifest(rel: &Release, file: &Path, asset_name: &str) -> Result<()> {
+    let Some(m) = &rel.manifest else { return Ok(()) };
+    use sha2::Digest;
+    let sum = sha2::Sha256::digest(&std::fs::read(file)?);
+    let got = hex(&sum);
+    let Some(want) = m.assets.get(asset_name) else {
+        bail!("{asset_name} is not listed in release.json");
+    };
+    if !want.eq_ignore_ascii_case(&got) {
+        bail!("{asset_name} sha256 does not match release.json");
+    }
+    Ok(())
 }
 
 /// Download the release, swap it over the running `.app`, relaunch.
@@ -268,7 +361,15 @@ pub fn install(rel: &Release) -> Result<PathBuf> {
     let (name, url) = rel
         .asset(|n| n.ends_with("Setup.exe") || n.ends_with("setup.exe"))
         .context("release has no windows installer asset")?;
-    let setup = std::env::temp_dir().join(name);
+    // Random temp dir like macOS/Linux: a fixed name in the shared temp
+    // dir can be squatted/symlinked by another local user, and a stale
+    // locked installer from a previous run fails the download. keep()
+    // because the installer may still read the file after we exit.
+    let setup = tempfile::Builder::new()
+        .prefix("quickshort-update-")
+        .tempdir()?
+        .keep()
+        .join(name);
     download(url, &setup)?;
     verify(rel, &setup, name)?;
     std::process::Command::new(&setup)
@@ -325,17 +426,14 @@ fn unix_ts() -> Result<u64> {
         .as_secs())
 }
 
-/// Loose semver compare: "1.10.0" > "1.9.9"; non-numeric suffixes ignored.
+/// Semver compare with real pre-release ordering: 1.0.0 > 1.0.0-beta,
+/// so a user on a beta is offered the stable release with the same
+/// number. Unparseable versions compare equal (don't offer).
 fn is_newer(a: &str, b: &str) -> bool {
-    let parse = |v: &str| -> [u64; 3] {
-        let mut out = [0u64; 3];
-        for (i, seg) in v.split('.').take(3).enumerate() {
-            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
-            out[i] = digits.parse().unwrap_or(0);
-        }
-        out
-    };
-    parse(a) > parse(b)
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(va), Ok(vb)) => va > vb,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +447,10 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
         assert!(is_newer("1.0.0-beta", "0.9.9"));
+        // pre-release ordering: stable outranks the beta at the same number
+        assert!(is_newer("1.0.0", "1.0.0-beta"));
+        assert!(!is_newer("1.0.0-beta", "1.0.0"));
+        assert!(is_newer("1.0.0-beta.2", "1.0.0-beta.1"));
     }
 
     #[test]
@@ -378,9 +480,48 @@ mod tests {
                 ("quickshort_amd64.deb".into(), "https://invalid/deb".into()),
                 ("linux.sha256".into(), "https://invalid/sha".into()),
             ],
+            manifest: None,
         };
         let err = verify(&rel, &f, "quickshort_amd64.deb").unwrap_err();
         assert!(err.to_string().contains("no signature"), "{err:#}");
+    }
+
+    #[test]
+    fn manifest_version_must_match_the_tag() {
+        let body = r#"{"version":"1.0.0","assets":{}}"#;
+        assert!(parse_manifest(body, "1.0.0").is_ok());
+        assert!(parse_manifest(body, "2.0.0").is_err());
+        assert!(parse_manifest("not json", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn a_signed_asset_missing_or_mismatched_in_the_manifest_is_refused() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("asset.zip");
+        std::fs::write(&f, b"payload").unwrap();
+        let sha = hex(&sha2::Sha256::digest(b"payload"));
+
+        let rel = |assets: &[(&str, &str)]| Release {
+            version: "1.0.0".into(),
+            assets: vec![],
+            manifest: Some(Manifest {
+                version: "1.0.0".into(),
+                assets: assets
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            }),
+        };
+        // matching hash passes
+        let good = rel(&[("asset.zip", &sha)]);
+        verify_manifest(&good, &f, "asset.zip").unwrap();
+        // unlisted asset refused
+        let empty = rel(&[]);
+        assert!(verify_manifest(&empty, &f, "asset.zip").is_err());
+        // hash of a different file refused
+        let wrong = rel(&[("asset.zip", &"0".repeat(64))]);
+        assert!(verify_manifest(&wrong, &f, "asset.zip").is_err());
     }
 
     /// Live check — `cargo test -p qs-app -- --ignored`

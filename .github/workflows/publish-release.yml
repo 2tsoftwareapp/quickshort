@@ -104,6 +104,22 @@ jobs:
             openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/relkey.pem" -in "$asset" \
               | base64 -w0 > "$asset.sig"
           done
+          # Signed manifest binding each asset's sha256 to this version —
+          # clients compare it against the tag so a legitimately signed
+          # old build can't be re-served under a newer tag (rollback).
+          VER="${TAG#v}"
+          {
+            printf '{"version":"%s","assets":{' "$VER"
+            sep=""
+            for asset in "Quickshort-$TAG-macos.zip" "Quickshort-$TAG-macos.dmg" \
+                Quickshort-Windows-Setup.exe Quickshort-Linux.AppImage quickshort_amd64.deb; do
+              printf '%s"%s":"%s"' "$sep" "$asset" "$(sha256sum "$asset" | cut -d' ' -f1)"
+              sep=","
+            done
+            printf '}}'
+          } > release.json
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/relkey.pem" -in release.json \
+            | base64 -w0 > release.json.sig
           rm -f "$RUNNER_TEMP/relkey.pem"
           gh release create "$TAG" ./* --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --title "Quickshort $TAG" --generate-notes
