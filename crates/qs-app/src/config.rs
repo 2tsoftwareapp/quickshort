@@ -98,6 +98,17 @@ pub struct Config {
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
+    /// Encrypt share uploads end-to-end (AES-256-GCM): the worker only
+    /// ever stores ciphertext and the key travels in the URL fragment.
+    #[serde(default)]
+    pub share_e2ee: bool,
+    /// Hard lifetime for share links in seconds; 0 = worker default
+    /// retention. Capped server-side at the 90-day meta TTL.
+    #[serde(default)]
+    pub share_ttl_s: u64,
+    /// Delete the share server-side after its first successful read.
+    #[serde(default)]
+    pub share_burn: bool,
     /// Auto-delete captures older than this many days; 0 = keep forever.
     pub keep_days: u32,
     /// Overlay ⌘+key triggers — single chars (see `overlay_prefs`).
@@ -155,6 +166,9 @@ impl Default for Config {
             copy_after_save: true,
             record_gif: false,
             share_to_drive: false,
+            share_e2ee: false,
+            share_ttl_s: 0,
+            share_burn: false,
             keep_days: 0,
             key_save: "s".into(),
             key_copy: "c".into(),

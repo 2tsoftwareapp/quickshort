@@ -29,6 +29,7 @@ mod recstop;
 mod scroll;
 mod settings;
 mod share;
+mod share_crypto;
 mod to_doc;
 mod toast;
 mod tray;

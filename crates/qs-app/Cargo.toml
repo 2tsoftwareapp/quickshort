@@ -37,6 +37,8 @@ sha2 = "0.11"
 ed25519-dalek = "3"
 base64 = "0.23"
 semver = "1.0.28"
+aes-gcm = "0.10"
+pbkdf2 = "0.13"
 
 [dev-dependencies]
 tempfile = "3"

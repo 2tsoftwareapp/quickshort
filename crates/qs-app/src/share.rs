@@ -33,6 +33,8 @@ pub struct SharedLink {
     pub hard_expires_at: Option<u64>,
     /// extension of the stored image — revoke addresses the raw image
     pub ext: String,
+    /// link self-destructs after the first successful read
+    pub burn_once: bool,
 }
 
 impl std::fmt::Debug for SharedLink {
@@ -43,6 +45,7 @@ impl std::fmt::Debug for SharedLink {
             .field("expires_s", &self.expires_s)
             .field("hard_expires_at", &self.hard_expires_at)
             .field("ext", &self.ext)
+            .field("burn_once", &self.burn_once)
             .finish()
     }
 }
@@ -66,6 +69,8 @@ impl SharedLink {
     pub fn note(&self) -> String {
         if self.delete_key.starts_with(crate::gdrive::KEY_PREFIX) {
             "saved to your Google Drive".into()
+        } else if self.burn_once {
+            "view-once link".into()
         } else {
             format!("expires in {}d", self.expires_s / 86400)
         }
@@ -80,9 +85,20 @@ impl ShareManager {
     /// Upload `img` and return its public URL. Blocks for the encode +
     /// upload — the caller runs this on a worker thread.
     pub fn share(&self, img: &RgbaImage) -> Result<SharedLink> {
-        if crate::gdrive::available() && crate::config::Config::load().share_to_drive {
+        let cfg = crate::config::Config::load();
+        if crate::gdrive::available() && cfg.share_to_drive {
             return crate::gdrive::share(img);
         }
+        self.share_with(img, &crate::share_crypto::ShareOptions::from_config(&cfg))
+    }
+
+    /// `share` plus the E2EE options the caller asked for. The URL's
+    /// `#k=`/`#w=` fragment is the key — it never reaches the worker.
+    pub fn share_with(
+        &self,
+        img: &RgbaImage,
+        opts: &crate::share_crypto::ShareOptions,
+    ) -> Result<SharedLink> {
         let endpoint = std::env::var("QS_SHARE_URL").unwrap_or_else(|_| ENDPOINT.into());
         let webp = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
             .encode(WEBP_QUALITY)
@@ -93,7 +109,31 @@ impl ShareManager {
             webp.len() / (1024 * 1024),
             MAX_UPLOAD_BYTES / (1024 * 1024)
         );
-        match upload(&endpoint, &webp, "webp") {
+        if opts.e2ee {
+            let (body, fragment) =
+                crate::share_crypto::encrypt(&webp, opts.password.as_deref())?;
+            anyhow::ensure!(
+                body.len() <= MAX_UPLOAD_BYTES,
+                "capture is too large to share"
+            );
+            let mut qs = String::from("enc=1");
+            if opts.ttl_s > 0 {
+                qs.push_str(&format!("&ttl={}", opts.ttl_s));
+            }
+            if opts.burn_once {
+                qs.push_str("&burn=1");
+            }
+            if opts.password.is_some() {
+                qs.push_str("&pw=1");
+            }
+            let mut link = upload(&endpoint, &body, "bin", &qs)?;
+            link.url.push('#');
+            link.url.push_str(&fragment);
+            link.ext = "bin".into();
+            link.burn_once = opts.burn_once;
+            return Ok(link);
+        }
+        match upload(&endpoint, &webp, "webp", "") {
             Ok(link) => Ok(link),
             // a worker running the old png-only build rejects webp with
             // 415 — fall back to PNG so share keeps working until the
@@ -103,7 +143,7 @@ impl ShareManager {
                 image::DynamicImage::ImageRgba8(img.clone())
                     .write_to(&mut png, image::ImageFormat::Png)
                     .context("png encode failed")?;
-                upload(&endpoint, &png.into_inner(), "png")
+                upload(&endpoint, &png.into_inner(), "png", "")
             }
             Err(e) => Err(e),
         }
@@ -133,18 +173,26 @@ impl ShareManager {
 /// landing page the user was given. A DELETE on the page answers 404, which
 /// reads as "already gone", so the path must be exact.
 fn delete_url(endpoint: &str, page_url: &str, ext: &str) -> Result<String> {
-    // keep only the id: links minted on an older origin still revoke
+    // keep only the id: links minted on an older origin still revoke;
+    // E2EE links carry the key in the URL fragment — drop it
     let (_, id) = page_url
         .rsplit_once("/s/")
         .context("not a share link, cannot revoke")?;
+    let id = id.split('#').next().unwrap_or(id);
     // entries written before `ext` was recorded were uploaded as WebP
     let ext = if ext.is_empty() { "webp" } else { ext };
     Ok(format!("{endpoint}/s/{id}.{ext}"))
 }
 
-fn upload(endpoint: &str, body: &[u8], ext: &str) -> Result<SharedLink> {
-    let mut resp = crate::http::agent().post(format!("{endpoint}/u"))
-        .content_type(format!("image/{ext}"))
+fn upload(endpoint: &str, body: &[u8], ext: &str, qs: &str) -> Result<SharedLink> {
+    let sep = if qs.is_empty() { "" } else { "?" };
+    let ct = if ext == "bin" {
+        "application/octet-stream".to_string()
+    } else {
+        format!("image/{ext}")
+    };
+    let mut resp = crate::http::agent().post(format!("{endpoint}/u{sep}{qs}"))
+        .content_type(ct)
         .send(body)
         .context("share upload failed")?;
     let v: serde_json::Value = resp.body_mut().read_json().context("bad share response")?;
@@ -160,6 +208,7 @@ fn upload(endpoint: &str, body: &[u8], ext: &str) -> Result<SharedLink> {
         // absent on workers deployed before the field existed
         hard_expires_at: v["hard_expires_at"].as_u64(),
         ext: ext.to_owned(),
+        burn_once: false,
     })
 }
 
@@ -377,6 +426,7 @@ mod tests {
             expires_s: 3600,
             hard_expires_at: None,
             ext: "webp".into(),
+            burn_once: false,
         };
         let out = format!("{link:?}");
         assert!(!out.contains("super-secret-delete-key"), "{out}");
@@ -413,6 +463,7 @@ mod tests {
             expires_s: 30 * 86400,
             hard_expires_at: Some(unix_now() + 45 * 86400),
             ext: "webp".into(),
+            burn_once: false,
         };
         let e = entry("/tmp/shot.png".into(), &link);
         let mut store = ShareStore {
