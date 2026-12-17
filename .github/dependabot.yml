@@ -1,0 +1,17 @@
+# Weekly dependency updates. Cargo PRs touch Cargo.toml/Cargo.lock,
+# which already trigger the verify workflow, so they are gated by
+# check + clippy + test + release build before merge.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
