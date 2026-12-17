@@ -60,6 +60,14 @@ pub fn installed_langs() -> Vec<String> {
     }
 }
 
+/// Forget the cached installed-pack list — only Linux caches
+/// (`tesseract --list-langs`); Settings calls this after a pack
+/// install so the badge refresh and next OCR see the new packs.
+pub fn invalidate_installed_langs() {
+    #[cfg(target_os = "linux")]
+    linux::invalidate_installed();
+}
+
 /// OS language tags (BCP-47) → canonical tessdata codes from LANGS.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn canonicalize(tags: Vec<String>) -> Vec<String> {

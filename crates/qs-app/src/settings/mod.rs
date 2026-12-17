@@ -345,6 +345,7 @@ impl Settings {
                 InstallState::Ok(m) | InstallState::Failed(m) => {
                     self.install = None;
                     self.install_msg = Some(m);
+                    qs_ocr::invalidate_installed_langs();
                     self.ocr_langs = qs_ocr::installed_langs();
                     self.dirty = true;
                 }

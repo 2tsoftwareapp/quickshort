@@ -104,9 +104,34 @@ fn run_tesseract(png: &[u8], extra: &[&str], configs: &[&str]) -> Result<String>
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Cached `--list-langs`: the spawn costs 50–150ms and the answer only
+/// changes when the user installs a pack, which Settings signals through
+/// [`invalidate_installed`].
+static INSTALLED: std::sync::OnceLock<std::sync::Mutex<Option<Vec<String>>>> =
+    std::sync::OnceLock::new();
+
+/// Drop the cached language list — called after Settings installs packs
+/// so the next OCR (and the badge refresh) sees the new packs.
+pub fn invalidate_installed() {
+    if let Some(m) = INSTALLED.get() {
+        *m.lock().unwrap() = None;
+    }
+}
+
 /// `tesseract --list-langs` → e.g. ["eng", "jpn"] ("osd" filtered out).
 /// Also feeds the Settings badges via qs_ocr::installed_langs.
 pub fn installed() -> Vec<String> {
+    let m = INSTALLED.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = m.lock().unwrap();
+    if let Some(v) = &*guard {
+        return v.clone();
+    }
+    let v = list_langs();
+    *guard = Some(v.clone());
+    v
+}
+
+fn list_langs() -> Vec<String> {
     Command::new("tesseract")
         .arg("--list-langs")
         .stderr(Stdio::null())
@@ -157,14 +182,33 @@ fn system_locale() -> Option<String> {
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
+/// Last auto-detect result keyed by the detect-PNG hash — the editor
+/// OCRs the same base image repeatedly (Smart Move hints, Find bar),
+/// and the OSD pass is the expensive half of detection.
+static DETECTED: std::sync::OnceLock<std::sync::Mutex<Option<(u64, String)>>> =
+    std::sync::OnceLock::new();
+
 /// Pick a `-l` value from the detected script and the installed packs.
 /// Script names come from tesseract's osd traineddata.
 fn detect_lang(png: &[u8]) -> Result<String> {
-    choose_lang(
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash_slice(png, &mut h);
+        std::hash::Hasher::finish(&h)
+    };
+    let m = DETECTED.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some((k, lang)) = &*m.lock().unwrap() {
+        if *k == key {
+            return Ok(lang.clone());
+        }
+    }
+    let lang = choose_lang(
         detect_script(png).as_deref(),
         &installed(),
         system_locale().as_deref(),
-    )
+    )?;
+    *m.lock().unwrap() = Some((key, lang.clone()));
+    Ok(lang)
 }
 
 /// Pure language selection from the OSD script, installed packs and the
