@@ -1,14 +1,18 @@
 # Push-time compile + test verification — release.yml builds artifacts on
 # tags only, so Linux/Windows breakage on regular commits needs its own
 # gate. Runs the same system deps as the release linux job.
+# This workflow is the CI pipeline (publish-release.yml looks up its
+# successful runs by this exact path, so do not rename it). `cargo fmt
+# --check` is deliberately not a gate: the repo is intentionally not
+# rustfmt-clean (see AGENTS.md).
 name: verify
 
 on:
   push:
     branches: [main]
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/verify.yml']
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/verify.yml', '.github/dependabot.yml']
   pull_request:
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/verify.yml']
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/verify.yml', '.github/dependabot.yml']
   workflow_dispatch:
 
 # Actions minutes cost money: a newer push to the same ref cancels the
@@ -32,11 +36,16 @@ jobs:
             tesseract-ocr tesseract-ocr-eng
       - name: check + lint + test
         run: |
-          cargo check --workspace
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo check --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
       - name: OCR real-engine test (no silent skips)
-        run: QS_OCR_TEST_REQUIRED=1 cargo test -p qs-ocr
+        run: QS_OCR_TEST_REQUIRED=1 cargo test --locked -p qs-ocr
+      # Release-profile build of the shipped binaries (same packages as
+      # packaging/linux/package.sh and the release workflow), so a
+      # release-only breakage fails here instead of at release time.
+      - name: release build
+        run: cargo build --locked --release -p qs-app -p qs-editor
 
   # Headless on-device verify for the actions card: a real X server
   # (Xvfb, depth-32 ARGB + XShape) hosts the `--card` demo and the
@@ -56,7 +65,7 @@ jobs:
             libgtk-layer-shell-dev libpipewire-0.3-dev libclang-dev pkg-config \
             xvfb x11-apps x11-utils xdotool imagemagick fonts-dejavu-core libxkbcommon-x11-0
       - name: build
-        run: cargo build -p qs-app
+        run: cargo build --locked -p qs-app
       - name: run the card demo under Xvfb
         run: |
           xvfb-run -a -s "-screen 0 1024x768x24" bash -c '
@@ -92,7 +101,7 @@ jobs:
             libgtk-layer-shell-dev libpipewire-0.3-dev libclang-dev pkg-config \
             weston xvfb imagemagick fonts-dejavu-core wayland-utils
       - name: build
-        run: cargo build -p qs-app
+        run: cargo build --locked -p qs-app
       - name: run the album demo under Weston
         run: |
           export XDG_RUNTIME_DIR=/tmp/xdg
@@ -137,4 +146,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo check --workspace
+      - run: cargo check --locked --workspace
