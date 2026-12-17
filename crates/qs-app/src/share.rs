@@ -83,7 +83,7 @@ impl ShareManager {
         }
         let endpoint = std::env::var("QS_SHARE_URL").unwrap_or_else(|_| ENDPOINT.into());
         let target = delete_url(&endpoint, &e.url, &e.ext)?;
-        match ureq::delete(target)
+        match crate::http::agent().delete(target)
             .header("x-delete-key", &e.delete_key)
             .call()
         {
@@ -109,7 +109,7 @@ fn delete_url(endpoint: &str, page_url: &str, ext: &str) -> Result<String> {
 }
 
 fn upload(endpoint: &str, body: &[u8], ext: &str) -> Result<SharedLink> {
-    let mut resp = ureq::post(format!("{endpoint}/u"))
+    let mut resp = crate::http::agent().post(format!("{endpoint}/u"))
         .content_type(format!("image/{ext}"))
         .send(body)
         .context("share upload failed")?;

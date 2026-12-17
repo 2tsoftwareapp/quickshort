@@ -380,7 +380,7 @@ pub fn report_issue(cfg: &Config) {
             "os": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
             "diagnostics": diagnostics,
         });
-        let issue_url = ureq::post(&endpoint)
+        let issue_url = crate::http::agent().post(&endpoint)
             .send_json(&payload)
             .ok()
             .and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok())
