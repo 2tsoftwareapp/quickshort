@@ -177,39 +177,46 @@ impl Host {
                 }
                 return;
             }
-            let hk: HotKey = match chord.parse() {
-                Ok(h) => h,
+            match chord.parse::<HotKey>() {
                 Err(e) => {
                     log::warn!("bad {} {chord:?}: {e}", label.to_lowercase());
-                    return;
+                    // reachable via a hand-edited config — the recorder
+                    // pre-validates, so without this toast the reason the
+                    // old grab stays would only be in the log
+                    msg = Some((
+                        format!("{label} {chord:?} isn't a usable shortcut — ignored"),
+                        false,
+                    ));
                 }
-            };
-            if other.is_some_and(|o| o.key == hk.key && o.mods == hk.mods) {
-                let which = if full { "region" } else { "fullscreen" };
-                msg = Some((
-                    format!("{label} {chord} duplicates the {which} hotkey — ignored"),
-                    false,
-                ));
-            } else if !slot.is_some_and(|old| old.key == hk.key && old.mods == hk.mods) {
-                if let Some(old) = *slot {
-                    let _ = m.unregister(old);
-                }
-                match m.register(hk) {
-                    Ok(()) => {
-                        *slot = Some(hk);
-                        msg = Some((format!("{label} set to {chord}"), true));
-                    }
-                    Err(e) => {
-                        log::warn!("{label} register failed: {e:#}");
-                        // restore the old grab — a dead hotkey is worse
-                        // than a stale one, and the slot stays truthful
-                        if let Some(old) = *slot {
-                            let _ = m.register(old);
-                        }
+                Ok(hk) => {
+                    if other.is_some_and(|o| o.key == hk.key && o.mods == hk.mods) {
+                        let which = if full { "region" } else { "fullscreen" };
                         msg = Some((
-                            format!("{label} {chord} is already in use — kept the old one"),
+                            format!("{label} {chord} duplicates the {which} hotkey — ignored"),
                             false,
                         ));
+                    } else if !slot.is_some_and(|old| old.key == hk.key && old.mods == hk.mods) {
+                        if let Some(old) = *slot {
+                            let _ = m.unregister(old);
+                        }
+                        match m.register(hk) {
+                            Ok(()) => {
+                                *slot = Some(hk);
+                                msg = Some((format!("{label} set to {chord}"), true));
+                            }
+                            Err(e) => {
+                                log::warn!("{label} register failed: {e:#}");
+                                // restore the old grab — a dead hotkey is worse
+                                // than a stale one, and the slot stays truthful
+                                if let Some(old) = *slot {
+                                    let _ = m.register(old);
+                                }
+                                msg = Some((
+                                    format!("{label} {chord} is already in use — kept the old one"),
+                                    false,
+                                ));
+                            }
+                        }
                     }
                 }
             }

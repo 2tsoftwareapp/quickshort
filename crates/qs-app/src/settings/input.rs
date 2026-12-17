@@ -90,9 +90,34 @@ impl Settings {
                 match self.recording {
                     Some(Rec::Global) | Some(Rec::GlobalFull) => {
                         if let Some(hk) = self.chord_string(&event.logical_key) {
-                            if hk.parse::<global_hotkey::hotkey::HotKey>().is_err() {
-                                return None; // unparsable — keep recording
+                            use global_hotkey::hotkey::HotKey;
+                            match hk.parse::<HotKey>() {
+                                Err(_) => {
+                                    // keep recording, but say why nothing happened
+                                    self.rec_denied = Some("That combo isn't a usable shortcut");
+                                    self.dirty = true;
+                                    return None;
+                                }
+                                Ok(parsed) => {
+                                    let other = if self.recording == Some(Rec::GlobalFull) {
+                                        &cfg.hotkey
+                                    } else {
+                                        &cfg.hotkey_full
+                                    };
+                                    let dup = other
+                                        .trim()
+                                        .parse::<HotKey>()
+                                        .is_ok_and(|o| o.key == parsed.key && o.mods == parsed.mods);
+                                    if dup {
+                                        // host would refuse this registration anyway —
+                                        // refuse here so the config never holds it
+                                        self.rec_denied = Some("Already the other capture hotkey");
+                                        self.dirty = true;
+                                        return None;
+                                    }
+                                }
                             }
+                            self.rec_denied = None;
                             if self.recording == Some(Rec::GlobalFull) {
                                 cfg.hotkey_full = hk;
                             } else {
@@ -105,6 +130,7 @@ impl Settings {
                         // a real key but no modifier — say why nothing happened
                         if key_token(&event.logical_key).is_some() {
                             self.want_mod = true;
+                            self.rec_denied = None;
                             self.dirty = true;
                         }
                     }
@@ -181,6 +207,7 @@ impl Settings {
                 };
                 self.drop_open = None;
                 self.want_mod = false;
+                self.rec_denied = None;
                 self.dirty = true;
                 return Some(SettingsEvent::HotkeyRecord);
             }
