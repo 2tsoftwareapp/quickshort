@@ -4018,6 +4018,7 @@ dependencies = [
  "qs-theme",
  "raw-window-handle",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
