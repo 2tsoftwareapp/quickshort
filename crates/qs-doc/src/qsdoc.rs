@@ -182,6 +182,13 @@ pub fn read(path: &Path) -> Result<Loaded> {
     Ok(Loaded { doc, base })
 }
 
+/// Base image only — recovery reads pixels without trusting the doc.json
+/// inside the zip (autosaves may have moved on to the sidecar).
+pub fn read_base(path: &Path) -> Result<RgbaImage> {
+    let mut z = open(path)?;
+    decode_png(&read_entry(&mut z, "base.png", MAX_PNG)?).context("bad base.png")
+}
+
 /// Thumbnail only (cheap, for library grids).
 pub fn read_thumb(path: &Path) -> Result<RgbaImage> {
     let mut z = open(path)?;

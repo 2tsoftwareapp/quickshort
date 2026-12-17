@@ -173,7 +173,7 @@ impl EditorApp {
             let nh = self.tools.resize_h.clamp(1, 16384);
             if nw != self.doc.base.width() || nh != self.doc.base.height() {
                 let resized =
-                    image::imageops::resize(&self.doc.base, nw, nh, image::imageops::FilterType::Lanczos3);
+                    image::imageops::resize(&*self.doc.base, nw, nh, image::imageops::FilterType::Lanczos3);
                 let sx = nw as f32 / self.doc.base.width().max(1) as f32;
                 let sy = nh as f32 / self.doc.base.height().max(1) as f32;
                 let mut doc = self.doc.editor.doc().clone();
@@ -184,7 +184,7 @@ impl EditorApp {
                     doc.view.w * sx,
                     doc.view.h * sy,
                 );
-                self.apply_document(doc, resized);
+                self.apply_document(doc, std::sync::Arc::new(resized));
                 self.doc.editor.mark_modified();
                 self.touch();
                 self.show_toast(format!("Resized image to {nw}×{nh}"));

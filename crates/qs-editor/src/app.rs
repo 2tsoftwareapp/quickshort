@@ -26,10 +26,11 @@ use qs_doc::{Document, RectF, qsdoc};
 use qs_edit::Editor;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
 
 /// OCR-backed Quick Actions that can wait for a running scan.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +64,8 @@ pub struct EditorApp {
     pub(crate) show_inspector: bool,
     pub(crate) filmstrip: Filmstrip,
     pub(crate) prefs: crate::prefs::AppPrefs,
-    pub(crate) next_prefs_poll: Instant,
+    /// Set by the config watcher thread when config.toml changes on disk.
+    pub(crate) prefs_dirty: Arc<AtomicBool>,
     /// Quick Styles: built-in presets + the user's saved ones.
     pub(crate) styles: styles::Library,
     /// OCR line hints for the Smart Move tool, region copy and Find.
@@ -91,6 +93,8 @@ impl EditorApp {
         let prefs = crate::prefs::AppPrefs::load();
         prefs.apply_live();
         theme::apply_macos_visuals(&cc.egui_ctx);
+        let prefs_dirty = Arc::new(AtomicBool::new(false));
+        crate::prefs::watch(cc.egui_ctx.clone(), Arc::clone(&prefs_dirty));
 
         // A previous session may have died with edits that never reached the
         // file; hold them until the first frame can ask what to do.
@@ -112,7 +116,9 @@ impl EditorApp {
         let mut app = Self {
             doc: DocumentState {
                 editor: Editor::new(doc),
-                base,
+                base: Arc::new(base),
+                base_seq: 0,
+                autosaved_base: Arc::new(AtomicU64::new(u64::MAX)),
                 path: doc_path,
                 unsaved: false,
                 saved_rev: 0,
@@ -162,7 +168,7 @@ impl EditorApp {
             show_inspector: true,
             filmstrip,
             prefs,
-            next_prefs_poll: Instant::now(),
+            prefs_dirty,
             styles: styles::Library::load(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
             pending_ocr: None,
@@ -193,7 +199,7 @@ impl EditorApp {
             }
             None => recovery::pending_untitled()?,
         };
-        match qsdoc::read(&slot) {
+        match recovery::read(&slot) {
             Ok(loaded) => Some((loaded.doc, loaded.base, slot)),
             Err(_) => {
                 // an unreadable copy would only ask again every launch
@@ -204,7 +210,7 @@ impl EditorApp {
     }
 
     /// Puts an already-loaded document in place of the current one.
-    pub(crate) fn apply_document(&mut self, doc: Document, base: RgbaImage) {
+    pub(crate) fn apply_document(&mut self, doc: Document, base: Arc<RgbaImage>) {
         let canvas_background = doc.background;
         let base_rect = RectF::new(0.0, 0.0, doc.base_size.w, doc.base_size.h);
         self.viewport.view = CanvasView::default();
@@ -214,6 +220,7 @@ impl EditorApp {
             .min(500.0 / doc.base_size.h.max(1.0))
             .clamp(0.2, 1.0);
         self.doc.base = base;
+        self.doc.base_seq += 1;
         self.render_state.render_cache.invalidate_base();
         self.doc.editor = Editor::new(doc);
         self.doc.pre_flatten = None;
@@ -273,7 +280,7 @@ impl EditorApp {
 
         match choice {
             Some(true) => {
-                self.apply_document(doc, base);
+                self.apply_document(doc, Arc::new(base));
                 self.doc.editor.mark_modified();
                 self.sync_unsaved();
                 self.show_toast("Recovered unsaved changes");
@@ -307,7 +314,7 @@ impl EditorApp {
             self.doc.editor.doc().background,
         )?;
         self.doc.path = None;
-        self.apply_document(doc, base);
+        self.apply_document(doc, Arc::new(base));
         self.doc.editor.mark_modified();
         self.touch();
         // The sheet is a new unsaved document; state it here instead of waiting
@@ -345,7 +352,9 @@ impl EditorApp {
 Self {
             doc: DocumentState {
                 editor: Editor::new(doc),
-                base,
+                base: Arc::new(base),
+                base_seq: 0,
+                autosaved_base: Arc::new(AtomicU64::new(u64::MAX)),
                 path: None,
                 unsaved: false,
                 saved_rev: 0,
@@ -392,7 +401,7 @@ Self {
             show_inspector: true,
             filmstrip: Filmstrip::new(None),
             prefs: crate::prefs::AppPrefs::default(),
-            next_prefs_poll: Instant::now(),
+            prefs_dirty: Arc::new(AtomicBool::new(false)),
             styles: styles::Library::default(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
             pending_ocr: None,
@@ -404,7 +413,7 @@ Self {
 
     pub fn load_path(&mut self, path: &Path) -> anyhow::Result<()> {
         let (doc, base, doc_path) = load_document(path)?;
-        self.apply_document(doc, base);
+        self.apply_document(doc, Arc::new(base));
         self.doc.path = Some(doc_path);
         self.mark_saved();
         self.dialogs.pending_recovery = Self::pending_recovery(self.doc.path.as_deref());
@@ -424,7 +433,7 @@ Self {
             let old_editor = std::mem::replace(&mut self.doc.editor, Editor::new(blank_doc));
             let old_base = std::mem::replace(
                 &mut self.doc.base,
-                RgbaImage::new(1, 1),
+                Arc::new(RgbaImage::new(1, 1)),
             );
             let old_view = std::mem::take(&mut self.viewport.view);
             self.doc.session_cache.insert(
@@ -443,6 +452,7 @@ Self {
         if let Some(cached) = self.doc.session_cache.remove(path) {
             self.doc.editor = cached.editor;
             self.doc.base = cached.base;
+            self.doc.base_seq += 1;
             self.render_state.render_cache.invalidate_base();
             self.doc.path = cached.doc_path;
             self.viewport.view = cached.view;
@@ -631,10 +641,22 @@ Self {
             let _ = handle.join();
         }
         let doc = self.doc.editor.doc().clone();
-        let base = self.doc.base.clone();
+        let base = Arc::clone(&self.doc.base);
+        let base_seq = self.doc.base_seq;
+        let autosaved_base = Arc::clone(&self.doc.autosaved_base);
         let busy = Arc::clone(&self.doc.autosave_busy);
         self.doc.autosave_thread = Some(std::thread::spawn(move || {
-            let _ = qsdoc::write(&slot, &doc, &base, None);
+            // base.png only needs re-encoding when the base was replaced
+            // (load/flatten/filmstrip swap); between those the recovery
+            // copy refreshes just its doc.json sidecar.
+            if autosaved_base.load(Ordering::Acquire) != base_seq {
+                if qsdoc::write(&slot, &doc, &base, None).is_ok() {
+                    autosaved_base.store(base_seq, Ordering::Release);
+                    let _ = std::fs::remove_file(recovery::doc_sidecar(&slot));
+                }
+            } else {
+                let _ = recovery::write_doc(&slot, &doc);
+            }
             busy.store(false, Ordering::Release);
         }));
     }
@@ -810,18 +832,18 @@ Self {
 
 
     pub(crate) fn refresh_preferences(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        if now >= self.next_prefs_poll {
-            self.next_prefs_poll = now + Duration::from_millis(500);
-            if let Ok(prefs) = crate::prefs::AppPrefs::read() {
-                if prefs.theme != self.prefs.theme || prefs.accent != self.prefs.accent {
-                    prefs.apply_live();
-                    theme::sync_egui_visuals(ctx);
-                }
-                self.prefs = prefs;
-            }
+        // The watcher thread only flags us when config.toml's mtime moved,
+        // so an idle editor never wakes just to re-read the same file.
+        if !self.prefs_dirty.swap(false, Ordering::Acquire) {
+            return;
         }
-        ctx.request_repaint_after(self.next_prefs_poll.saturating_duration_since(now));
+        if let Ok(prefs) = crate::prefs::AppPrefs::read() {
+            if prefs.theme != self.prefs.theme || prefs.accent != self.prefs.accent {
+                prefs.apply_live();
+                theme::sync_egui_visuals(ctx);
+            }
+            self.prefs = prefs;
+        }
     }
 
 
@@ -990,7 +1012,7 @@ Self {
         doc.meta = old.meta.clone();
         doc.background = old.background;
         let before = (old, self.doc.base.clone());
-        self.apply_document(doc, flat);
+        self.apply_document(doc, Arc::new(flat));
         self.doc.pre_flatten = Some(before);
         self.doc.editor.mark_modified();
         self.touch();
@@ -1217,7 +1239,6 @@ mod tests {
             });
         }
         let mut app = EditorApp::for_tests(doc, RgbaImage::new(640, 400));
-        app.next_prefs_poll = Instant::now() + Duration::from_secs(60);
         let frame = |app: &mut EditorApp, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1281,7 +1302,6 @@ mod tests {
         let ctx = egui::Context::default();
         let doc = Document::new(640, 400, 1.0);
         let mut app = EditorApp::for_tests(doc, RgbaImage::new(640, 400));
-        app.next_prefs_poll = Instant::now() + Duration::from_secs(60);
         let frame = |app: &mut EditorApp, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
