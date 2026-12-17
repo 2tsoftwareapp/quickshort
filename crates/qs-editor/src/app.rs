@@ -792,21 +792,17 @@ Self {
         let (_file, tmp) = tmp.keep()?;
         #[cfg(target_os = "macos")]
         {
-            std::process::Command::new("open")
-                .args(["-a", "Preview"])
-                .arg(&tmp)
-                .spawn()?;
+            qs_core::process::spawn_detached(
+                qs_core::process::background_command("open")
+                    .args(["-a", "Preview"])
+                    .arg(&tmp),
+            )?;
         }
-        #[cfg(target_os = "linux")]
+        // explorer/xdg-open hand the PNG to the default viewer; on Windows
+        // that avoids `cmd /c start`, which mangles paths containing & or ^
+        #[cfg(not(target_os = "macos"))]
         {
-            std::process::Command::new("xdg-open").arg(&tmp).spawn()?;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            qs_core::process::background_command("cmd")
-                .args(["/c", "start", ""])
-                .arg(&tmp)
-                .spawn()?;
+            qs_core::process::open_path(&tmp)?;
         }
         self.show_toast("Opened in system print viewer");
         Ok(())

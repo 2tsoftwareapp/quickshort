@@ -48,9 +48,9 @@ impl Host {
                 // LSUIElement apps get no TCC prompt — open the pane so the
                 // user can grant Screen Recording manually
                 if cfg!(target_os = "macos") {
-                    let _ = std::process::Command::new("open")
-                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-                        .spawn();
+                    let _ = qs_core::process::open_url(
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                    );
                 }
                 None
             }
