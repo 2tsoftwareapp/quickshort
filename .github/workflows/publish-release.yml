@@ -28,7 +28,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       BUILD_RUN_ID: ${{ inputs.build_run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: verify successful release build
         id: build
         run: |
@@ -116,7 +116,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: update Homebrew cask after publication
         run: |
           [ -n "$TAP_TOKEN" ] || { echo "No TAP_TOKEN. Skipping cask update."; exit 0; }
