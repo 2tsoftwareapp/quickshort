@@ -343,6 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn stitch_mixed_fractional_scales() {
+        // A @1.25 (125%) | B @1.0: output takes the denser 1.25 scale and
+        // the boundary lands on the edge-scaled pixel (62.5 -> 63).
+        let frames = vec![
+            frame(0, 0, 100, 80, 1.25, RED),
+            frame(100, 0, 100, 80, 1.0, BLUE),
+        ];
+        let (out, s) = stitch(&frames, Rect::new(50, 10, 100, 60)).unwrap();
+        assert_eq!(s, 1.25);
+        assert_eq!((out.width(), out.height()), (125, 75));
+        assert_eq!(out.get_pixel(0, 0).0, RED);
+        assert_eq!(out.get_pixel(62, 37).0, RED);
+        assert_eq!(out.get_pixel(63, 37).0, BLUE);
+        assert_eq!(out.get_pixel(124, 37).0, BLUE);
+    }
+
+    #[test]
+    fn stitch_full_frame_at_fractional_scale_has_no_border() {
+        // 101x33 logical @1.25 -> 126x41 physical buffer (rounded): a
+        // full-monitor selection must cover every output pixel, with no
+        // transparent column/row from scale drift.
+        let frames = vec![frame(0, 0, 101, 33, 1.25, RED)];
+        let (out, s) = stitch(&frames, Rect::new(0, 0, 101, 33)).unwrap();
+        assert_eq!(s, 1.25);
+        assert_eq!((out.width(), out.height()), (126, 41));
+        assert_eq!(out.get_pixel(0, 0).0, RED);
+        assert_eq!(out.get_pixel(125, 40).0, RED);
+    }
+
+    #[test]
     fn stitch_stacked_vertical() {
         // A on top, B below
         let frames = vec![
