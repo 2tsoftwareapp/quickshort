@@ -196,4 +196,30 @@ mod tests {
         assert_eq!(p, PhysicalRect::new(0, 0, 152, 50));
         assert_eq!(PhysicalPoint::new(7.4, 2.6).to_logical(&m), LogicalPoint::new(5, 2));
     }
+
+    #[test]
+    fn negative_logical_origin_round_trips() {
+        // A monitor left of (and below) the primary: origin (-1920, 100) @2x.
+        let m = MonitorScale::at(2.0, LogicalPoint::new(-1920, 100));
+        let r = LogicalRect::new(-1900, 120, 100, 50);
+        let p = r.to_physical(&m);
+        assert_eq!(p, PhysicalRect::new(40, 40, 200, 100));
+        assert_eq!(p.to_logical(&m), r);
+        // the monitor's own top-left maps to buffer (0,0)
+        assert_eq!(
+            LogicalPoint::new(-1920, 100).to_physical(&m),
+            PhysicalPoint::new(0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn windows_125_percent_round_trips_odd_sizes() {
+        // 125% scaling: 101 logical px has no exact physical size, but the
+        // edge-scaled round trip must land back on the same logical rect.
+        let m = MonitorScale::new(1.25);
+        let r = LogicalRect::new(7, 3, 101, 33);
+        let p = r.to_physical(&m);
+        assert_eq!(p, PhysicalRect::new(9, 4, 126, 41));
+        assert_eq!(p.to_logical(&m), r);
+    }
 }
