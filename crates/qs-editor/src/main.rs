@@ -12,7 +12,6 @@
 use image::RgbaImage;
 use qs_doc::Document;
 use std::env;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 enum DocLock {
@@ -23,9 +22,7 @@ enum DocLock {
 
 fn document_lock(path: &Path) -> DocLock {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut hasher = DefaultHasher::new();
-    canonical.hash(&mut hasher);
-    let hash = hasher.finish();
+    let hash = qs_editor::recovery::path_hash(&canonical);
     let dir = std::env::temp_dir().join("quickshort");
     if std::fs::create_dir_all(&dir).is_err() {
         return DocLock::Failed;

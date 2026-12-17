@@ -30,6 +30,9 @@ pub(crate) struct DocumentState {
     pub session_cache: HashMap<PathBuf, SavedDocSession>,
     /// Prevents overlapping background autosave threads.
     pub autosave_busy: Arc<AtomicBool>,
+    /// Handle of the last background autosave thread, joined before the
+    /// recovery copy is removed so a late write cannot revive it.
+    pub autosave_thread: Option<std::thread::JoinHandle<()>>,
     /// When the recovery copy was last written.
     pub autosave_at: Option<Instant>,
     /// Document and base image before "Flatten all", so undo can bring
@@ -106,8 +109,8 @@ pub(crate) struct Dialogs {
     /// The unsaved-changes dialog is on screen.
     pub confirm_close: bool,
     /// Edits left behind by a crashed session, waiting for the user to accept
-    /// or reject them.
-    pub pending_recovery: Option<(Document, RgbaImage)>,
+    /// or reject them, plus the recovery slot they came from.
+    pub pending_recovery: Option<(Document, RgbaImage, PathBuf)>,
     pub canvas_dialog_open: bool,
     pub export_menu_open: bool,
     pub export_anchor: Option<Rect>,

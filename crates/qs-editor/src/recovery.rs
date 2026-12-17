@@ -6,9 +6,7 @@
 //! saved or the edits are discarded, so a leftover copy after a restart means
 //! the previous session died before it could reach the real file.
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -25,6 +23,21 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(qs_core::paths::state_base()?.join("quickshort").join("editor"))
 }
 
+/// Stable 64-bit FNV-1a hash of a document's absolute path.
+///
+/// `DefaultHasher` is not guaranteed to stay the same across Rust releases,
+/// so an app update built with a new toolchain would orphan every recovery
+/// copy. FNV-1a has a fixed definition on every build.
+pub fn path_hash(p: &Path) -> u64 {
+    let s = stable_path(p);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in s.to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
 /// Recovery-copy path for `doc_path` inside `dir`.
 ///
 /// A document with a path is keyed by the hash of its absolute path, so the
@@ -32,13 +45,66 @@ pub fn state_dir() -> Option<PathBuf> {
 /// has no stable name and gets a process-scoped slot instead.
 pub fn slot_in(dir: &Path, doc_path: Option<&Path>) -> PathBuf {
     match doc_path {
-        Some(p) => {
-            let mut h = DefaultHasher::new();
-            stable_path(p).to_string_lossy().hash(&mut h);
-            dir.join(format!("{:016x}.qsdoc", h.finish()))
-        }
+        Some(p) => dir.join(format!("{:016x}.qsdoc", path_hash(p))),
         None => dir.join(format!("{UNTITLED_PREFIX}{}.qsdoc", std::process::id())),
     }
+}
+
+/// PID encoded in an untitled slot name (`untitled-<pid>.qsdoc`).
+fn untitled_pid(p: &Path) -> Option<u32> {
+    let name = p.file_name()?.to_str()?;
+    name.strip_prefix(UNTITLED_PREFIX)?
+        .strip_suffix(".qsdoc")?
+        .parse()
+        .ok()
+}
+
+/// True when `pid` names a live process (the current process always is).
+fn pid_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/proc").join(pid.to_string()).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+/// Newest untitled recovery copy in `dir` whose owning process is dead.
+fn pending_untitled_in(dir: &Path, alive: impl Fn(u32) -> bool) -> Option<PathBuf> {
+    copies_in(dir)
+        .into_iter()
+        .filter(|p| untitled_pid(p).is_some_and(|pid| !alive(pid)))
+        .max_by_key(|p| modified(p))
+}
+
+/// Untitled recovery copy left behind by a crashed session. A new process has
+/// a new PID, so it can never find its own name — it looks for the copies of
+/// dead processes instead.
+pub fn pending_untitled() -> Option<PathBuf> {
+    pending_untitled_in(&state_dir()?, pid_alive)
 }
 
 /// The absolute spelling of `p`, the same before and after the file exists: a
@@ -173,6 +239,36 @@ mod tests {
         let name = slot.file_name().unwrap().to_str().unwrap().to_string();
         assert!(name.starts_with(UNTITLED_PREFIX));
         assert!(name.contains(&std::process::id().to_string()));
+    }
+
+    #[test]
+    fn untitled_copy_of_a_dead_process_is_offered_for_recovery() {
+        let dir = scratch("untitled-dead");
+        let dead = dir.join(format!("{UNTITLED_PREFIX}99999.qsdoc"));
+        fs::write(&dead, b"x").unwrap();
+        // PID 99999 is dead, the current process is alive.
+        let found = pending_untitled_in(&dir, |pid| pid == std::process::id());
+        assert_eq!(found, Some(dead));
+        // a live process's copy is not offered
+        let live = dir.join(format!("{UNTITLED_PREFIX}{}.qsdoc", std::process::id()));
+        fs::write(&live, b"y").unwrap();
+        assert!(pending_untitled_in(&dir, |pid| pid == std::process::id()).is_some());
+        assert!(pending_untitled_in(&dir, |_| true).is_none());
+    }
+
+    #[test]
+    fn path_hash_is_a_fixed_fnv1a_value() {
+        // Pinning the constant detects a hash change that would orphan
+        // recovery copies made by an older build.
+        let dir = scratch("hash");
+        let p = dir.join("capture.qsdoc");
+        assert_eq!(path_hash(&p), path_hash(&p));
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in stable_path(&p).to_string_lossy().as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        assert_eq!(path_hash(&p), h);
     }
 
     #[test]
