@@ -37,7 +37,7 @@ impl Release {
 
 /// `Some` when the latest GitHub release is newer than this binary.
 pub fn check() -> Result<Option<Release>> {
-    let resp = ureq::get(&format!(
+    let resp = crate::http::agent().get(&format!(
         "https://api.github.com/repos/{REPO}/releases/latest"
     ))
     .header("User-Agent", "quickshort")
@@ -101,7 +101,7 @@ pub fn check() -> Result<Option<Release>> {
 }
 
 fn download(url: &str, dest: &Path) -> Result<()> {
-    let mut resp = ureq::get(url)
+    let mut resp = crate::http::download_agent().get(url)
         .header("User-Agent", "quickshort")
         .call()
         .context("download failed")?;
@@ -128,7 +128,7 @@ fn expected_sig(rel: &Release, asset_name: &str) -> Result<Option<String>> {
     let Some((_, url)) = rel.asset(|n| n == sig_name) else {
         return Ok(None);
     };
-    let body: String = ureq::get(url)
+    let body: String = crate::http::agent().get(url)
         .call()
         .and_then(|mut r| r.body_mut().read_to_string())
         .context("signature asset fetch failed")?;

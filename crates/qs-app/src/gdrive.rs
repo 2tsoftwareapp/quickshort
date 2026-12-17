@@ -90,7 +90,9 @@ pub fn disconnect() {
     let _ = std::fs::remove_file(store_path());
     if let Some(s) = s {
         std::thread::spawn(move || {
-            let _ = ureq::post(REVOKE_URL).send_form([("token", s.refresh_token.as_str())]);
+            let _ = crate::http::agent()
+                .post(REVOKE_URL)
+                .send_form([("token", s.refresh_token.as_str())]);
         });
     }
 }
@@ -118,7 +120,8 @@ pub fn share(img: &RgbaImage) -> Result<SharedLink> {
     let meta = serde_json::json!({ "name": name, "parents": [folder] });
     let file = upload(&token, &meta, &png.into_inner())?;
     let id = file["id"].as_str().context("drive: no file id")?.to_owned();
-    ureq::post(format!("{API}/files/{id}/permissions"))
+    crate::http::agent()
+        .post(format!("{API}/files/{id}/permissions"))
         .header("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "type": "anyone", "role": "reader" }))
         .context("drive: link sharing refused (blocked by a Workspace admin?)")?;
@@ -139,7 +142,7 @@ pub fn share(img: &RgbaImage) -> Result<SharedLink> {
 pub fn delete(file_id: &str) -> Result<()> {
     let store = load().context("Google Drive is not connected")?;
     let token = access_token(&store)?;
-    match ureq::delete(format!("{API}/files/{file_id}"))
+    match crate::http::agent().delete(format!("{API}/files/{file_id}"))
         .header("Authorization", &format!("Bearer {token}"))
         .call()
     {
@@ -165,7 +168,7 @@ fn connect() -> Result<Store> {
     );
     crate::actions::open_path(std::path::Path::new(&url));
     let code = wait_for_code(&listener, &state)?;
-    let mut resp = ureq::post(TOKEN_URL)
+    let mut resp = crate::http::agent().post(TOKEN_URL)
         .send_form([
             ("code", code.as_str()),
             ("client_id", id.as_str()),
@@ -233,7 +236,7 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
 
 fn access_token(store: &Store) -> Result<String> {
     let (id, secret) = client().context("Google Drive is not set up in this build")?;
-    let resp = ureq::post(TOKEN_URL).send_form([
+    let resp = crate::http::agent().post(TOKEN_URL).send_form([
         ("client_id", id.as_str()),
         ("client_secret", secret.as_str()),
         ("refresh_token", store.refresh_token.as_str()),
@@ -261,7 +264,8 @@ fn access_token(store: &Store) -> Result<String> {
 fn ensure_folder(token: &str, store: &mut Store) -> Result<String> {
     let auth = format!("Bearer {token}");
     if !store.folder_id.is_empty() {
-        let alive = ureq::get(format!("{API}/files/{}?fields=trashed", store.folder_id))
+        let alive = crate::http::agent()
+            .get(format!("{API}/files/{}?fields=trashed", store.folder_id))
             .header("Authorization", &auth)
             .call()
             .ok()
@@ -271,7 +275,8 @@ fn ensure_folder(token: &str, store: &mut Store) -> Result<String> {
             return Ok(store.folder_id.clone());
         }
     }
-    let mut r = ureq::post(format!("{API}/files?fields=id"))
+    let mut r = crate::http::agent()
+        .post(format!("{API}/files?fields=id"))
         .header("Authorization", &auth)
         .send_json(serde_json::json!({ "name": FOLDER, "mimeType": FOLDER_MIME }))
         .context("drive: create folder failed")?;
@@ -290,9 +295,10 @@ fn upload(token: &str, meta: &serde_json::Value, png: &[u8]) -> Result<serde_jso
     .into_bytes();
     body.extend_from_slice(png);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut r = ureq::post(format!(
-        "{UPLOAD_URL}?uploadType=multipart&fields=id,webViewLink"
-    ))
+    let mut r = crate::http::agent()
+        .post(format!(
+            "{UPLOAD_URL}?uploadType=multipart&fields=id,webViewLink"
+        ))
     .header("Authorization", &format!("Bearer {token}"))
     .content_type(&format!("multipart/related; boundary={boundary}"))
     .send(&body[..])

@@ -13,6 +13,7 @@ mod config;
 mod evidence;
 mod gdrive;
 mod host;
+mod http;
 #[cfg(target_os = "linux")]
 mod hotkey_linux;
 #[cfg(target_os = "linux")]
