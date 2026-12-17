@@ -558,6 +558,12 @@ pub fn save_to_dir(img: &RgbaImage, dir: &Path) -> Result<PathBuf> {
 
 /// Reveal `p` in the OS file manager / image viewer.
 pub fn open_path(p: &Path) {
+    // URLs belong in `open_url` — on Windows explorer.exe would open
+    // File Explorer for a `?`/`&` URL instead of the default browser.
+    debug_assert!(
+        !(p.to_str().is_some_and(|s| s.starts_with("http://") || s.starts_with("https://"))),
+        "open_path called with a URL; use open_url"
+    );
     let r = {
         #[cfg(target_os = "macos")]
         {
