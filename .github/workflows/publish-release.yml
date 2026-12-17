@@ -42,7 +42,7 @@ jobs:
             ')"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-context
           path: release-context
@@ -69,7 +69,7 @@ jobs:
           [[ "$COUNT" -gt 0 ]] || { echo "No successful verify run for $BUILD_SHA."; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: artifacts
