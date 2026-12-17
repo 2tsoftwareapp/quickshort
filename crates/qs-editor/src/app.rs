@@ -13,10 +13,7 @@ use crate::{
     theme::{self},
     toolbar::ZoomCmd,
 };
-use eframe::egui::{
-    self, ColorImage,
-    TextureOptions, Vec2,
-};
+use eframe::egui::{self, ColorImage, TextureOptions};
 #[cfg(test)]
 use eframe::egui::Modifiers;
 use image::RgbaImage;
@@ -491,11 +488,10 @@ Self {
         }
         let c1 = theme::bg_toolbar_bot();
         let c2 = theme::bg_btn_secondary_top();
-        let img = ColorImage {
-            size: [2, 2],
-            source_size: Vec2::new(2.0, 2.0),
-            pixels: vec![c1, c2, c2, c1],
-        };
+        let img = ColorImage::from_rgba_unmultiplied(
+            [2, 2],
+            &[c1.to_array(), c2.to_array(), c2.to_array(), c1.to_array()].concat(),
+        );
         let tex = ctx.load_texture("editor_checkerboard", img, TextureOptions::NEAREST_REPEAT);
         let id = tex.id();
         self.render_state.checker_tex = Some((dark, tex));
@@ -1157,7 +1153,7 @@ pub(crate) fn spawn_app(arg: &str) {
 mod tests {
     use super::*;
     use crate::view::anchored_insets;
-    use eframe::egui::{Key, Pos2, Rect};
+    use eframe::egui::{Key, Pos2, Rect, Vec2};
     use qs_doc::PointF;
     use qs_edit::Tool;
 
