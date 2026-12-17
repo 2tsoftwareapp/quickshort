@@ -7,17 +7,28 @@ import worker from "./worker.js";
 
 function kv() {
   const m = new Map();
+  const meta = new Map();
+  const PAGE = 512;
   return {
-    get: async (k) => m.get(k) ?? null,
-    put: async (k, v) => m.set(k, v),
-    delete: async (k) => m.delete(k),
-    list: async ({ prefix }) => ({
-      keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })),
-      list_complete: true,
-    }),
+    gets: 0,
+    get: async (k) => (kv.gets++, m.get(k) ?? null),
+    put: async (k, v, o = {}) => (m.set(k, v), meta.set(k, o.metadata ?? null)),
+    delete: async (k) => (m.delete(k), meta.delete(k)),
+    list: async ({ prefix, cursor, limit = 1000 }) => {
+      const names = [...m.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const start = cursor ? names.indexOf(cursor) + 1 : 0;
+      const slice = names.slice(start, start + Math.min(limit, PAGE));
+      const last = slice.at(-1);
+      return {
+        keys: slice.map((name) => ({ name, metadata: meta.get(name) })),
+        list_complete: start + slice.length >= names.length,
+        cursor: last,
+      };
+    },
     _map: m,
   };
 }
+kv.gets = 0;
 
 function blob() {
   const m = new Map();
@@ -31,6 +42,14 @@ function blob() {
 }
 
 const ctx = { waitUntil: (p) => p?.catch(() => {}) };
+// Tracks waitUntil work so tests can await background promises.
+const trackedCtx = () => {
+  const pending = [];
+  return {
+    waitUntil: (p) => pending.push(p?.catch(() => {})),
+    drain: () => Promise.all(pending),
+  };
+};
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const WEBP = new Uint8Array([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80, 1]);
@@ -113,4 +132,32 @@ test("raw serves private+ETag, honours 304, and is not publicly cacheable", asyn
     ctx,
   );
   assert.equal(again.status, 304);
+});
+
+test("sweep drains a 5k-share backlog in bounded runs and uses no per-key gets", async () => {
+  const env = envOf();
+  const now = Math.floor(Date.now() / 1000);
+  const old = now - 31 * 86400;
+  for (let i = 0; i < 5000; i++) {
+    const id = i.toString(16).padStart(32, "0");
+    const stale = i % 2 === 0;
+    const m = { ext: "png", created: old, last_access: stale ? old : now, dk: "x" };
+    // mirror the metadata write path used by upload/touch
+    await env.SHARE.put(`meta:${id}`, JSON.stringify(m), {
+      metadata: { ext: "png", created: m.created, last_access: m.last_access },
+    });
+    if (stale) env.BLOB._map.set(`shares/${id}.png`, { body: null });
+  }
+  kv.gets = 0;
+  // Hourly runs with a 400-key batch: 5000 keys need ~13 invocations,
+  // each bounded — where the old all-in-one cron truncated silently.
+  for (let runs = 0; runs < 20 && [...env.SHARE._map.keys()].some((k) => k.startsWith("meta:")); runs++) {
+    const c = trackedCtx();
+    await worker.scheduled({}, env, c);
+    await c.drain();
+  }
+  assert.equal([...env.SHARE._map.keys()].filter((k) => k.startsWith("meta:")).length, 2500);
+  assert.equal(env.BLOB._map.size, 0);
+  // metadata carried the decision — no get() per listed key
+  assert.equal(kv.gets <= 20, true, `kv gets ${kv.gets}`);
 });
