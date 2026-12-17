@@ -746,7 +746,7 @@ impl Library {
         );
         match thumb {
             Some(texture) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let scale = (thumb_rect.width() / size.x).min(thumb_rect.height() / size.y);
                 let fitted = Rect::from_center_size(thumb_rect.center(), size * scale);
                 // Keep the decoded pixels inside the row box.
@@ -1043,7 +1043,7 @@ mod tests {
             .save(&wide)
             .expect("write sample");
         let thumb = thumb_image(&wide).expect("thumbnail");
-        assert_eq!(thumb.size, [132, 37]);
+        assert_eq!(thumb.resolution(), [132, 37]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

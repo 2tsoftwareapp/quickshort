@@ -197,7 +197,7 @@ impl EditorApp {
                                                     Pos2::new(avail.left(), rect.top() + 5.0),
                                                     Pos2::new(avail.right(), rect.bottom() - 18.0),
                                                 );
-                                                let tsz = tex.size_vec2();
+                                                let tsz = tex.resolution_vec2();
                                                 let s = (img_rect.width() / tsz.x.max(1.0))
                                                     .min(img_rect.height() / tsz.y.max(1.0));
                                                 let fit = Rect::from_center_size(

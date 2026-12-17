@@ -245,7 +245,7 @@ impl eframe::App for TrimApp {
             ui.add_space(8.0);
             if let Some(tex) = &self.preview {
                 let avail = ui.available_size();
-                let size = tex.size_vec2();
+                let size = tex.resolution_vec2();
                 let k = (avail.x / size.x).min(avail.y / size.y).min(1.0);
                 ui.centered_and_justified(|ui| {
                     ui.add(egui::Image::new((tex.id(), size * k)));

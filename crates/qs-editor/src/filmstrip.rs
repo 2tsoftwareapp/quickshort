@@ -47,7 +47,7 @@ struct LoadedThumb {
 fn image_hash(image: &Option<ColorImage>) -> u64 {
     let Some(img) = image else { return 0 };
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for px in &img.pixels {
+    for px in img.pixels() {
         h.write(&px.to_array());
     }
     h.finish()
