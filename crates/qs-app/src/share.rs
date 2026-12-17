@@ -16,6 +16,9 @@ const ENDPOINT: &str = "https://share.2tsoftware.app";
 /// Lossy WebP at this quality is visually indistinguishable from the PNG
 /// source on screenshots while roughly halving upload + storage cost.
 const WEBP_QUALITY: f32 = 95.0;
+/// Mirrors the worker's MAX_BYTES — checked before upload so an
+/// oversized capture fails with a readable error instead of a bare 413.
+const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
 
 pub struct SharedLink {
     pub url: String,
@@ -24,6 +27,10 @@ pub struct SharedLink {
     pub delete_key: String,
     /// seconds until the worker drops the image (KV TTL)
     pub expires_s: u64,
+    /// absolute unix time the link can never outlive (meta TTL /
+    /// lifecycle backstop). `expires_s` slides forward with every view,
+    /// so the ledger keeps the delete key until this stamp.
+    pub hard_expires_at: Option<u64>,
     /// extension of the stored image — revoke addresses the raw image
     pub ext: String,
 }
@@ -34,6 +41,7 @@ impl std::fmt::Debug for SharedLink {
             .field("url", &redacted_url(&self.url))
             .field("delete_key", &"***")
             .field("expires_s", &self.expires_s)
+            .field("hard_expires_at", &self.hard_expires_at)
             .field("ext", &self.ext)
             .finish()
     }
@@ -79,6 +87,12 @@ impl ShareManager {
         let webp = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
             .encode(WEBP_QUALITY)
             .to_vec();
+        anyhow::ensure!(
+            webp.len() <= MAX_UPLOAD_BYTES,
+            "capture is too large to share ({} MB > {} MB limit)",
+            webp.len() / (1024 * 1024),
+            MAX_UPLOAD_BYTES / (1024 * 1024)
+        );
         match upload(&endpoint, &webp, "webp") {
             Ok(link) => Ok(link),
             // a worker running the old png-only build rejects webp with
@@ -143,6 +157,8 @@ fn upload(endpoint: &str, body: &[u8], ext: &str) -> Result<SharedLink> {
         // are not offered for revoke and can only expire
         delete_key: v["delete_key"].as_str().unwrap_or_default().to_owned(),
         expires_s: v["expires_in"].as_u64().unwrap_or(0),
+        // absent on workers deployed before the field existed
+        hard_expires_at: v["hard_expires_at"].as_u64(),
         ext: ext.to_owned(),
     })
 }
@@ -264,13 +280,19 @@ impl ShareStore {
         self.dirty |= self.entries.len() != before;
     }
 
-    /// Flush if dirty; expired entries are pruned on the way out so the
-    /// file self-cleans.
-    pub fn save(&mut self) {
-        let now = unix_now();
+    /// Drop entries past their hard expiry; returns whether anything
+    /// was removed. Split from `save` so tests don't touch the ledger
+    /// file.
+    fn prune_expired(&mut self, now: u64) {
         let before = self.entries.len();
         self.entries.retain(|e| e.expires_at > now);
         self.dirty |= self.entries.len() != before;
+    }
+
+    /// Flush if dirty; expired entries are pruned on the way out so the
+    /// file self-cleans.
+    pub fn save(&mut self) {
+        self.prune_expired(unix_now());
         if !self.dirty {
             return;
         }
@@ -298,11 +320,15 @@ pub fn entry(path: PathBuf, link: &SharedLink) -> ShareEntry {
         path,
         url: link.url.clone(),
         delete_key: link.delete_key.clone(),
-        // Drive links never expire on their own — keep them revocable
+        // Drive links never expire on their own — keep them revocable.
+        // Worker links outlive `expires_s` whenever they keep getting
+        // views, so the delete key is kept until the hard expiry the
+        // worker reported; older workers fall back to upload+expires_s.
         expires_at: if link.expires_s == 0 && !link.delete_key.is_empty() {
             u64::MAX
         } else {
-            unix_now() + link.expires_s
+            link.hard_expires_at
+                .unwrap_or_else(|| unix_now() + link.expires_s)
         },
         ext: link.ext.clone(),
     }
@@ -350,6 +376,7 @@ mod tests {
             url: PAGE.into(),
             delete_key: "super-secret-delete-key".into(),
             expires_s: 3600,
+            hard_expires_at: None,
             ext: "webp".into(),
         };
         let out = format!("{link:?}");
@@ -374,5 +401,29 @@ mod tests {
         store.put(live("u/s/three", ""));
         let urls: Vec<&str> = store.revocable().map(|e| e.url.as_str()).collect();
         assert_eq!(urls, ["u/s/three", "u/s/two", "u/s/one"]);
+    }
+
+    /// A link shared 45 days ago but still viewed lives until the hard
+    /// expiry — the delete key must survive past 30d or Revoke breaks
+    /// while the image is still public.
+    #[test]
+    fn viewed_link_stays_revocable_past_30d() {
+        let link = SharedLink {
+            url: "u/s/old".into(),
+            delete_key: "k".into(),
+            expires_s: 30 * 86400,
+            hard_expires_at: Some(unix_now() + 45 * 86400),
+            ext: "webp".into(),
+        };
+        let e = entry("/tmp/shot.png".into(), &link);
+        let mut store = ShareStore {
+            entries: vec![e],
+            dirty: false,
+        };
+        store.prune_expired(unix_now());
+        assert_eq!(store.revocable().count(), 1);
+        // gone for good once the hard expiry passes too
+        store.prune_expired(unix_now() + 46 * 86400);
+        assert_eq!(store.revocable().count(), 0);
     }
 }
