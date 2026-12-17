@@ -42,7 +42,9 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
             a,
             1.0,
         );
-        let (msg, col) = if v.want_mod {
+        let (msg, col) = if let Some(d) = v.rec_denied {
+            (d, pal().fg_dim)
+        } else if v.want_mod {
             ("Needs a modifier, e.g. ⌘ ⌥ ⌃", pal().fg_dim)
         } else {
             ("Press shortcut", p.accent_deep)
@@ -87,7 +89,9 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
             a,
             1.0,
         );
-        let (msg, col) = if v.want_mod {
+        let (msg, col) = if let Some(d) = v.rec_denied {
+            (d, pal().fg_dim)
+        } else if v.want_mod {
             ("Needs a modifier, e.g. ⌘ ⌥ ⌃", pal().fg_dim)
         } else {
             ("Press shortcut", p.accent_deep)

@@ -195,6 +195,10 @@ pub struct Settings {
     pulse: f64,
     /// a bare key was pressed while recording — hint a modifier is required
     want_mod: bool,
+    /// why the last recorded global chord was refused (unparsable or a
+    /// duplicate of the other capture hotkey) — shown in the row instead
+    /// of silently staying in "Press shortcut"
+    rec_denied: Option<&'static str>,
     /// folder picker is open — guard against re-entry
     dialog_open: bool,
     /// app logo at sidebar size (physical px)
@@ -288,6 +292,7 @@ impl Settings {
             ],
             pulse: 0.0,
             want_mod: false,
+            rec_denied: None,
             dialog_open: false,
             logo,
             ocr_langs: qs_ocr::installed_langs(),
@@ -399,6 +404,7 @@ impl Settings {
             recording: self.recording,
             pulse: self.pulse,
             want_mod: self.want_mod,
+            rec_denied: self.rec_denied,
             drop_open: self.drop_open,
             confirm: self.confirm,
             sw_t: self.sw_t,
@@ -638,6 +644,7 @@ struct View<'a> {
     recording: Option<Rec>,
     pulse: f64,
     want_mod: bool,
+    rec_denied: Option<&'static str>,
     drop_open: Option<Drop>,
     confirm: Option<Hit>,
     sw_t: [f64; 4],
