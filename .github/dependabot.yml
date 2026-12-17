@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Cargo dependency updates — security PRs open immediately,
+  # version bumps batch weekly to limit churn.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+  # Keeps SHA-pinned actions current — dependabot bumps the pin and
+  # the version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

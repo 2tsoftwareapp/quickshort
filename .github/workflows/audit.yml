@@ -1,0 +1,23 @@
+# Dependency vulnerability scan. Advisory data changes daily, so this
+# runs weekly on a schedule in addition to Cargo.lock changes — a new
+# RUSTSEC advisory should fail CI even when nothing in the repo moved.
+name: audit
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  push:
+    branches: [main]
+    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: rustsec/audit-check@v2.0.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
