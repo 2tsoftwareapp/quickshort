@@ -48,12 +48,17 @@ pub fn verify(product_id: &str, key: &str, count_use: bool) -> Result<Verdict> {
         .body_mut()
         .read_json()
         .context("Gumroad reply is not JSON")?;
-    Ok(parse(&body, super::MAX_ACTIVATIONS))
+    Ok(parse(&body, super::MAX_ACTIVATIONS, count_use))
 }
 
 /// Turn a verify reply into a [`Verdict`]. Split out so it can be tested
 /// without the network.
-pub fn parse(body: &Value, max_activations: u64) -> Verdict {
+///
+/// `enforce_limit` applies the machine cap — only when this call counted
+/// a new activation. A `uses` counter that later grows past the cap on
+/// *other* machines must not lapse the ones already activated (the
+/// weekly `refresh` re-check counts nothing and never refuses on uses).
+pub fn parse(body: &Value, max_activations: u64, enforce_limit: bool) -> Verdict {
     if body.get("success").and_then(Value::as_bool) != Some(true) {
         let reason = body
             .get("message")
@@ -77,7 +82,7 @@ pub fn parse(body: &Value, max_activations: u64) -> Verdict {
     }
 
     let uses = body.get("uses").and_then(Value::as_u64).unwrap_or(0);
-    if uses > max_activations {
+    if enforce_limit && uses > max_activations {
         return refused(&format!(
             "This key is already active on {max_activations} computers. Deactivate one first."
         ));
@@ -108,7 +113,7 @@ mod tests {
                           "disputed": false, "chargebacked": false }
         });
         assert_eq!(
-            parse(&body, 3),
+            parse(&body, 3, true),
             Verdict::Valid { email: Some("buyer@example.com".into()), uses: 1 }
         );
     }
@@ -117,26 +122,37 @@ mod tests {
     fn unknown_key() {
         let body = json!({ "success": false,
                            "message": "That license does not exist for the provided product." });
-        assert!(matches!(parse(&body, 3), Verdict::Refused { .. }));
+        assert!(matches!(parse(&body, 3, true), Verdict::Refused { .. }));
     }
 
     #[test]
     fn refunded_key_is_refused_even_with_success() {
         let body = json!({ "success": true, "uses": 1, "purchase": { "refunded": true } });
-        assert_eq!(parse(&body, 3), Verdict::Refused { reason: "This purchase was refunded.".into() });
+        assert_eq!(parse(&body, 3, true), Verdict::Refused { reason: "This purchase was refunded.".into() });
     }
 
     #[test]
     fn disputed_key_is_refused() {
         let body = json!({ "success": true, "uses": 1, "purchase": { "disputed": true } });
-        assert!(matches!(parse(&body, 3), Verdict::Refused { .. }));
+        assert!(matches!(parse(&body, 3, true), Verdict::Refused { .. }));
     }
 
     #[test]
     fn too_many_machines() {
         let body = json!({ "success": true, "uses": 4, "purchase": {} });
-        assert!(matches!(parse(&body, 3), Verdict::Refused { .. }));
+        assert!(matches!(parse(&body, 3, true), Verdict::Refused { .. }));
         let body = json!({ "success": true, "uses": 3, "purchase": {} });
-        assert!(matches!(parse(&body, 3), Verdict::Valid { .. }));
+        assert!(matches!(parse(&body, 3, true), Verdict::Valid { .. }));
+    }
+
+    #[test]
+    fn a_recheck_never_refuses_on_uses() {
+        // a 4th machine activating elsewhere pushed uses past the cap —
+        // the weekly refresh on an already-activated machine stays Valid
+        let body = json!({ "success": true, "uses": 4, "purchase": {} });
+        assert!(matches!(parse(&body, 3, false), Verdict::Valid { .. }));
+        // hard refusals still apply on a re-check
+        let body = json!({ "success": true, "uses": 4, "purchase": { "refunded": true } });
+        assert!(matches!(parse(&body, 3, false), Verdict::Refused { .. }));
     }
 }

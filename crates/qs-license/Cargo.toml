@@ -8,6 +8,7 @@ description = "Gumroad license verification and the Pro feature gate for Quicksh
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
+machine-uid = "0.6.0"
 qs-core.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -77,9 +77,7 @@ pub fn status_from(saved: Option<&store::Saved>, now: SystemTime) -> Status {
     if let Some(reason) = &saved.refused {
         return Status::Lapsed { reason: reason.clone() };
     }
-    let age = now
-        .duration_since(UNIX_EPOCH + Duration::from_secs(saved.verified_at))
-        .unwrap_or_default();
+    let age = age_of(saved, now);
     if age <= RECHECK_EVERY {
         Status::Pro { email: saved.email.clone() }
     } else if age <= OFFLINE_GRACE {
@@ -96,10 +94,36 @@ pub fn status_from(saved: Option<&store::Saved>, now: SystemTime) -> Status {
 /// and save the result. Blocks; call from a worker thread.
 pub fn activate(key: &str) -> anyhow::Result<Status> {
     let key = key.trim();
-    let verdict = gumroad::verify(PRODUCT_ID, key, true)?;
-    let saved = store::Saved::from_verdict(key, &verdict, now_secs());
+    let mid = machine_id();
+    // re-activating the same key on the same machine (reinstall, Activate
+    // clicked twice) must not spend another of the limited uses — the
+    // machine was already counted
+    let count_use = !is_this_machine(store::load().as_ref(), key, &mid);
+    let verdict = gumroad::verify(PRODUCT_ID, key, count_use)?;
+    let mut saved = store::Saved::from_verdict(key, &verdict, now_secs());
+    saved.machine_id = mid;
     store::save(&saved)?;
     Ok(status_from(Some(&saved), SystemTime::now()))
+}
+
+/// True when `saved` is the same key activated on this machine before.
+fn is_this_machine(saved: Option<&store::Saved>, key: &str, machine_id: &str) -> bool {
+    saved.is_some_and(|s| {
+        s.key == key && !s.machine_id.is_empty() && s.machine_id == machine_id
+    })
+}
+
+/// Hash of the OS machine UID — stable across config deletion and app
+/// updates, and not the raw UID itself.
+fn machine_id() -> String {
+    let uid = machine_uid::get().unwrap_or_default();
+    // FNV-1a — fixed definition on every toolchain, so the id survives an
+    // app update built with a new rustc
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in uid.as_bytes() {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }
 
 /// Re-check a saved key when it is due, without counting a new activation.
@@ -130,10 +154,16 @@ pub fn deactivate() -> anyhow::Result<()> {
     store::clear()
 }
 
-fn is_due(saved: &store::Saved, now: SystemTime) -> bool {
+/// How old the saved verification is. A `verified_at` in the future
+/// (clock rolled back after activation) can't be trusted as "just
+/// verified": treat it as stale enough to re-check but not to lapse.
+fn age_of(saved: &store::Saved, now: SystemTime) -> Duration {
     now.duration_since(UNIX_EPOCH + Duration::from_secs(saved.verified_at))
-        .map(|age| age > RECHECK_EVERY)
-        .unwrap_or(false)
+        .unwrap_or(RECHECK_EVERY + Duration::from_secs(1))
+}
+
+fn is_due(saved: &store::Saved, now: SystemTime) -> bool {
+    age_of(saved, now) > RECHECK_EVERY
 }
 
 fn now_secs() -> u64 {
@@ -153,6 +183,7 @@ mod tests {
             email: Some("buyer@example.com".into()),
             verified_at: 1_000_000_000 - days_ago * 86_400,
             refused: refused.map(str::to_string),
+            machine_id: "m1".into(),
         }
     }
 
@@ -190,5 +221,30 @@ mod tests {
     fn refused_key_lapses_at_once() {
         let s = status_from(Some(&saved(0, Some("refunded"))), at());
         assert_eq!(s, Status::Lapsed { reason: "refunded".into() });
+    }
+
+    #[test]
+    fn a_future_verified_at_is_not_fresh_but_due_for_recheck() {
+        // clock rolled back after activation — must not sit forever on
+        // "just verified", but must not lapse either
+        let s = store::Saved {
+            verified_at: 1_000_000_000 + 86_400,
+            ..saved(0, None)
+        };
+        assert!(matches!(status_from(Some(&s), at()), Status::ProOffline { .. }));
+        assert!(is_due(&s, at()));
+    }
+
+    #[test]
+    fn reactivating_the_same_machine_does_not_count_again() {
+        let mut s = saved(1, None);
+        assert!(is_this_machine(Some(&s), "K", "m1"));
+        // different machine id → counts as a new machine
+        assert!(!is_this_machine(Some(&s), "K", "m2"));
+        // different key → new activation
+        assert!(!is_this_machine(Some(&s), "OTHER", "m1"));
+        // an old file without a machine id counts again (last time)
+        s.machine_id.clear();
+        assert!(!is_this_machine(Some(&s), "K", "m1"));
     }
 }

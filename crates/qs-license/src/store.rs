@@ -15,6 +15,11 @@ pub struct Saved {
     /// Set when Gumroad refused the key; the reason is shown to the user.
     #[serde(default)]
     pub refused: Option<String>,
+    /// Hash of this machine's OS UID — a re-activation with the same key
+    /// on the same machine must not spend another of the limited uses.
+    /// Empty in files written before the field existed.
+    #[serde(default)]
+    pub machine_id: String,
 }
 
 impl Saved {
@@ -25,12 +30,14 @@ impl Saved {
                 email: email.clone(),
                 verified_at: now,
                 refused: None,
+                machine_id: String::new(),
             },
             Verdict::Refused { reason } => Saved {
                 key: key.into(),
                 email: None,
                 verified_at: now,
                 refused: Some(reason.clone()),
+                machine_id: String::new(),
             },
         }
     }
@@ -87,6 +94,7 @@ mod tests {
             email: Some("buyer@example.com".into()),
             verified_at: 42,
             refused: None,
+            machine_id: "m".into(),
         };
         save_to(&p, &s).unwrap();
         assert_eq!(load_from(&p), Some(s));
