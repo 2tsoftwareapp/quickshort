@@ -514,28 +514,7 @@ fn url_encode(s: &str) -> String {
 /// explorer.exe treats URLs containing ? or & as file paths and opens
 /// File Explorer instead of the browser.
 pub fn open_url(url: &str) {
-    let r = {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open").arg(url).spawn()
-        }
-        #[cfg(target_os = "windows")]
-        {
-            std::process::Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", url])
-                .spawn()
-        }
-        #[cfg(target_os = "linux")]
-        {
-            std::process::Command::new("xdg-open").arg(url).spawn()
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            let _ = url;
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "open"))
-        }
-    };
-    if let Err(e) = r {
+    if let Err(e) = qs_core::process::open_url(url) {
         log::warn!("open {url}: {e}");
     }
 }
@@ -558,32 +537,7 @@ pub fn save_to_dir(img: &RgbaImage, dir: &Path) -> Result<PathBuf> {
 
 /// Reveal `p` in the OS file manager / image viewer.
 pub fn open_path(p: &Path) {
-    // URLs belong in `open_url` — on Windows explorer.exe would open
-    // File Explorer for a `?`/`&` URL instead of the default browser.
-    debug_assert!(
-        !(p.to_str().is_some_and(|s| s.starts_with("http://") || s.starts_with("https://"))),
-        "open_path called with a URL; use open_url"
-    );
-    let r = {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open").arg(p).spawn()
-        }
-        #[cfg(target_os = "windows")]
-        {
-            std::process::Command::new("explorer").arg(p).spawn()
-        }
-        #[cfg(target_os = "linux")]
-        {
-            std::process::Command::new("xdg-open").arg(p).spawn()
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            let _ = p;
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "open"))
-        }
-    };
-    if let Err(e) = r {
+    if let Err(e) = qs_core::process::open_path(p) {
         log::warn!("open {}: {e}", p.display());
     }
 }
@@ -771,11 +725,12 @@ pub fn open_editor(p: &Path) {
     let cfg = crate::config::Config::load();
     let accent_hex = format!("{:06x}", cfg.accent_rgb());
     let spawn = |bin: &Path| {
-        std::process::Command::new(bin)
-            .arg(p)
-            .env("QS_THEME", &cfg.theme)
-            .env("QS_ACCENT", &accent_hex)
-            .spawn()
+        qs_core::process::spawn_detached(
+            std::process::Command::new(bin)
+                .arg(p)
+                .env("QS_THEME", &cfg.theme)
+                .env("QS_ACCENT", &accent_hex),
+        )
     };
     if let Some(editor) = sibling_editor {
         if let Err(e) = spawn(&editor) {

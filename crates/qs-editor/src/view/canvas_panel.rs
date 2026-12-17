@@ -804,25 +804,7 @@ fn handle_cursor(h: HandleId) -> CursorIcon {
 /// Reveal a capture in the platform's file manager, selecting it where the
 /// platform supports it.
 fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn()?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let target = path.parent().unwrap_or(path);
-        std::process::Command::new("xdg-open").arg(target).spawn()?;
-    }
-    Ok(())
+    qs_core::process::reveal_in_folder(path)
 }
 
 #[cfg(test)]

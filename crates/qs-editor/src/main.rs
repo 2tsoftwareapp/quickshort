@@ -73,8 +73,27 @@ fn sweep_stale_locks(dir: &Path) {
     }
 }
 
+/// Print temp files outlive the editor (`keep()` so the viewer can open
+/// them after we return) — delete day-old leftovers on startup.
+fn sweep_print_temps() {
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let old = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .map(|t| t < cutoff)
+                .unwrap_or(false);
+            if old && name.starts_with("quickshort_print_") && name.ends_with(".png") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     qs_core::init_log();
+    sweep_print_temps();
     let args: Vec<String> = env::args().collect();
     if args.len() > 1 {
         let path = PathBuf::from(&args[1]);
