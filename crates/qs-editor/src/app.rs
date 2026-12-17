@@ -29,7 +29,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
 
 /// OCR-backed Quick Actions that can wait for a running scan.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +64,8 @@ pub struct EditorApp {
     pub(crate) show_inspector: bool,
     pub(crate) filmstrip: Filmstrip,
     pub(crate) prefs: crate::prefs::AppPrefs,
-    pub(crate) next_prefs_poll: Instant,
+    /// Set by the config watcher thread when config.toml changes on disk.
+    pub(crate) prefs_dirty: Arc<AtomicBool>,
     /// Quick Styles: built-in presets + the user's saved ones.
     pub(crate) styles: styles::Library,
     /// OCR line hints for the Smart Move tool, region copy and Find.
@@ -91,6 +93,8 @@ impl EditorApp {
         let prefs = crate::prefs::AppPrefs::load();
         prefs.apply_live();
         theme::apply_macos_visuals(&cc.egui_ctx);
+        let prefs_dirty = Arc::new(AtomicBool::new(false));
+        crate::prefs::watch(cc.egui_ctx.clone(), Arc::clone(&prefs_dirty));
 
         // A previous session may have died with edits that never reached the
         // file; hold them until the first frame can ask what to do.
@@ -164,7 +168,7 @@ impl EditorApp {
             show_inspector: true,
             filmstrip,
             prefs,
-            next_prefs_poll: Instant::now(),
+            prefs_dirty,
             styles: styles::Library::load(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
             pending_ocr: None,
@@ -397,7 +401,7 @@ Self {
             show_inspector: true,
             filmstrip: Filmstrip::new(None),
             prefs: crate::prefs::AppPrefs::default(),
-            next_prefs_poll: Instant::now(),
+            prefs_dirty: Arc::new(AtomicBool::new(false)),
             styles: styles::Library::default(),
             ocr_hints: crate::ocr_hint::OcrHints::default(),
             pending_ocr: None,
@@ -832,18 +836,18 @@ Self {
 
 
     pub(crate) fn refresh_preferences(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        if now >= self.next_prefs_poll {
-            self.next_prefs_poll = now + Duration::from_millis(500);
-            if let Ok(prefs) = crate::prefs::AppPrefs::read() {
-                if prefs.theme != self.prefs.theme || prefs.accent != self.prefs.accent {
-                    prefs.apply_live();
-                    theme::sync_egui_visuals(ctx);
-                }
-                self.prefs = prefs;
-            }
+        // The watcher thread only flags us when config.toml's mtime moved,
+        // so an idle editor never wakes just to re-read the same file.
+        if !self.prefs_dirty.swap(false, Ordering::Acquire) {
+            return;
         }
-        ctx.request_repaint_after(self.next_prefs_poll.saturating_duration_since(now));
+        if let Ok(prefs) = crate::prefs::AppPrefs::read() {
+            if prefs.theme != self.prefs.theme || prefs.accent != self.prefs.accent {
+                prefs.apply_live();
+                theme::sync_egui_visuals(ctx);
+            }
+            self.prefs = prefs;
+        }
     }
 
 
@@ -1239,7 +1243,6 @@ mod tests {
             });
         }
         let mut app = EditorApp::for_tests(doc, RgbaImage::new(640, 400));
-        app.next_prefs_poll = Instant::now() + Duration::from_secs(60);
         let frame = |app: &mut EditorApp, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1303,7 +1306,6 @@ mod tests {
         let ctx = egui::Context::default();
         let doc = Document::new(640, 400, 1.0);
         let mut app = EditorApp::for_tests(doc, RgbaImage::new(640, 400));
-        app.next_prefs_poll = Instant::now() + Duration::from_secs(60);
         let frame = |app: &mut EditorApp, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {

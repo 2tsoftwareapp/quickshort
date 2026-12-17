@@ -2,6 +2,9 @@
 
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 pub const AFTER_CAPTURE_OPTIONS: &[(&str, &str)] = &[
     #[cfg(target_os = "macos")]
@@ -90,4 +93,23 @@ impl AppPrefs {
         qs_theme::set_theme(&self.theme);
         qs_theme::set_accent(qs_theme::accent_by_name(&self.accent));
     }
+}
+
+/// Watch the shared config.toml on a background thread: when its mtime
+/// changes, flip `dirty` and nudge egui. Polling `metadata` off the UI
+/// thread (~500ms) keeps the editor at 0 fps while idle — the old design
+/// read + parsed the whole file twice a second and forced a repaint
+/// every 500ms just to notice a Settings change.
+pub fn watch(ctx: eframe::egui::Context, dirty: Arc<AtomicBool>) {
+    let path = qs_core::config::path();
+    let mut last = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if now != last {
+            last = now;
+            dirty.store(true, Ordering::Release);
+            ctx.request_repaint();
+        }
+    });
 }
