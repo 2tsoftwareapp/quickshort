@@ -758,8 +758,16 @@ Self {
 
     pub(crate) fn print_image(&mut self) -> anyhow::Result<()> {
         let flat = qs_render::render(self.doc.editor.doc(), &self.doc.base);
-        let tmp = std::env::temp_dir().join(format!("quickshort_print_{}.png", std::process::id()));
-        flat.save(&tmp)?;
+        // Random name + owner-only mode (tempfile): the old predictable
+        // `quickshort_print_<pid>.png` in the shared temp dir was readable
+        // by other local users and never cleaned up. `keep()` because the
+        // viewer opens the file asynchronously after we return.
+        let mut tmp = tempfile::Builder::new()
+            .prefix("quickshort_print_")
+            .suffix(".png")
+            .tempfile()?;
+        flat.write_to(&mut tmp, image::ImageFormat::Png)?;
+        let (_file, tmp) = tmp.keep()?;
         #[cfg(target_os = "macos")]
         {
             std::process::Command::new("open")

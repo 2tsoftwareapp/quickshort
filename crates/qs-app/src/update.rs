@@ -169,9 +169,13 @@ fn verify(rel: &Release, file: &Path, asset_name: &str) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub fn install(rel: &Release) -> Result<PathBuf> {
     let app = current_bundle().context("not running from a .app bundle")?;
-    let tmp = std::env::temp_dir().join("quickshort-update");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
+    // Random temp dir (tempfile Builder), like the Linux path: a fixed
+    // name in the shared temp dir could be squatted/symlinked by another
+    // local user before the verified payload lands there.
+    let tmpdir = tempfile::Builder::new()
+        .prefix("quickshort-update-")
+        .tempdir()?;
+    let tmp = tmpdir.path().to_path_buf();
 
     let (name, url) = rel
         .asset(|n| n.ends_with("-macos.zip"))
