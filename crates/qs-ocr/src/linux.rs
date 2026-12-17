@@ -6,17 +6,58 @@ use image::RgbaImage;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-pub fn extract(img: &RgbaImage, lang: &str) -> Result<String> {
+fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
     let mut png = std::io::Cursor::new(Vec::new());
     img.write_to(&mut png, image::ImageFormat::Png)
         .context("encode png for tesseract")?;
-    let png = png.into_inner();
+    Ok(png.into_inner())
+}
 
+/// Longest edge handed to the OSD script detector. Detection only picks a
+/// language pack, so it does not need capture resolution; measured on a
+/// 3840px-wide frame the OSD pass drops ~1.7s → ~0.6s at 1200px. The
+/// recognition pass still gets the full-resolution PNG.
+const DETECT_MAX_DIM: u32 = 1200;
+
+/// `detect_size(w, h)`: unchanged at or under the cap, aspect-preserved
+/// (never zero) above it.
+fn detect_size(w: u32, h: u32) -> (u32, u32) {
+    let longest = w.max(h);
+    if longest <= DETECT_MAX_DIM {
+        return (w, h);
+    }
+    let s = DETECT_MAX_DIM as f64 / longest as f64;
+    (
+        ((w as f64 * s).round() as u32).max(1),
+        ((h as f64 * s).round() as u32).max(1),
+    )
+}
+
+/// PNG for the OSD pass: the capture downscaled to `detect_size`, or the
+/// capture itself when already small.
+fn detect_png(img: &RgbaImage) -> Result<Vec<u8>> {
+    let (w, h) = detect_size(img.width(), img.height());
+    if (w, h) == (img.width(), img.height()) {
+        return encode_png(img);
+    }
+    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
+    encode_png(&small)
+}
+
+/// Full-resolution PNG for recognition plus the resolved `-l` value,
+/// shared by both entry points so encoding and language resolution
+/// cannot drift between them.
+fn prepare(img: &RgbaImage, lang: &str) -> Result<(Vec<u8>, String)> {
     let lang = if lang.is_empty() || lang == "auto" {
-        detect_lang(&png)?
+        detect_lang(&detect_png(img)?)?
     } else {
         lang.to_string()
     };
+    Ok((encode_png(img)?, lang))
+}
+
+pub fn extract(img: &RgbaImage, lang: &str) -> Result<String> {
+    let (png, lang) = prepare(img, lang)?;
     run_tesseract(&png, &["-l", &lang], &[])
 }
 
@@ -149,16 +190,7 @@ fn detect_lang(png: &[u8]) -> Result<String> {
 /// cannot be run on. The two therefore share an engine but not a formatter, and
 /// that difference is documented rather than hidden.
 pub fn extract_lines(img: &RgbaImage, lang: &str) -> Result<Vec<crate::OcrLine>> {
-    let mut png = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png)
-        .context("encode png for tesseract")?;
-    let png = png.into_inner();
-
-    let lang = if lang.is_empty() || lang == "auto" {
-        detect_lang(&png)?
-    } else {
-        lang.to_string()
-    };
+    let (png, lang) = prepare(img, lang)?;
     let tsv = run_tesseract(&png, &["-l", &lang], &["tsv"])?;
     let mut lines = crate::parse_tesseract_tsv(&tsv);
     // tesseract splits CJK per glyph; `tidy` drops the artificial spaces.
@@ -166,4 +198,25 @@ pub fn extract_lines(img: &RgbaImage, lang: &str) -> Result<Vec<crate::OcrLine>>
         line.text = crate::tidy(&line.text);
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_size;
+
+    #[test]
+    fn detect_size_leaves_small_images_alone() {
+        assert_eq!(detect_size(800, 600), (800, 600));
+        assert_eq!(detect_size(1200, 900), (1200, 900));
+        assert_eq!(detect_size(1, 1), (1, 1));
+    }
+
+    #[test]
+    fn detect_size_caps_the_longest_edge_preserving_aspect() {
+        assert_eq!(detect_size(3840, 2160), (1200, 675));
+        assert_eq!(detect_size(2160, 3840), (675, 1200));
+        // extreme aspect ratios never collapse a side to zero
+        assert_eq!(detect_size(1, 10_000), (1, 1200));
+        assert_eq!(detect_size(10_000, 1), (1200, 1));
+    }
 }
