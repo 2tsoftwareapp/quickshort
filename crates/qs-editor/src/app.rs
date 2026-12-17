@@ -118,6 +118,7 @@ impl EditorApp {
                 saved_rev: 0,
                 session_cache: std::collections::HashMap::new(),
                 autosave_busy: Arc::new(AtomicBool::new(false)),
+                autosave_thread: None,
                 autosave_at: None,
                 pre_flatten: None,
             },
@@ -174,16 +175,26 @@ impl EditorApp {
     }
 
     /// Loads the recovery copy of `doc_path` when it is newer than the file on
-    /// disk. The copy itself stays put until the user answers, so a crash
-    /// inside the prompt loses nothing.
-    pub(crate) fn pending_recovery(doc_path: Option<&Path>) -> Option<(Document, RgbaImage)> {
+    /// disk, or the copy of a dead session's untitled document. Returns the
+    /// slot too, because an untitled copy lives under the dead process's name,
+    /// not this process's. The copy itself stays put until the user answers,
+    /// so a crash inside the prompt loses nothing.
+    pub(crate) fn pending_recovery(
+        doc_path: Option<&Path>,
+    ) -> Option<(Document, RgbaImage, PathBuf)> {
         recovery::prune_old(recovery::MAX_AGE);
-        let slot = recovery::slot_path(doc_path)?;
-        if !recovery::is_newer(&slot, doc_path) {
-            return None;
-        }
+        let slot = match doc_path {
+            Some(p) => {
+                let slot = recovery::slot_path(Some(p))?;
+                if !recovery::is_newer(&slot, doc_path) {
+                    return None;
+                }
+                slot
+            }
+            None => recovery::pending_untitled()?,
+        };
         match qsdoc::read(&slot) {
-            Ok(loaded) => Some((loaded.doc, loaded.base)),
+            Ok(loaded) => Some((loaded.doc, loaded.base, slot)),
             Err(_) => {
                 // an unreadable copy would only ask again every launch
                 recovery::clear(&slot);
@@ -221,7 +232,7 @@ impl EditorApp {
 
     /// Asks what to do with edits recovered from a crashed session.
     pub(crate) fn recovery_guard(&mut self, ctx: &egui::Context) {
-        let Some((doc, base)) = self.dialogs.pending_recovery.take() else {
+        let Some((doc, base, slot)) = self.dialogs.pending_recovery.take() else {
             return;
         };
         let mut choice = None;
@@ -269,10 +280,11 @@ impl EditorApp {
             }
             Some(false) => {}
             // still open: keep the copy in hand for the next frame
-            None => self.dialogs.pending_recovery = Some((doc, base)),
+            None => self.dialogs.pending_recovery = Some((doc, base, slot.clone())),
         }
         if choice.is_some() {
             self.clear_autosave();
+            recovery::clear(&slot);
         }
     }
 
@@ -339,6 +351,7 @@ Self {
                 saved_rev: 0,
                 session_cache: std::collections::HashMap::new(),
                 autosave_busy: Arc::new(AtomicBool::new(false)),
+                autosave_thread: None,
                 autosave_at: None,
                 pre_flatten: None,
             },
@@ -577,6 +590,12 @@ Self {
     }
 
     pub(crate) fn clear_autosave(&mut self) {
+        // Join the in-flight autosave first: a thread that writes the slot
+        // after this removal would revive a recovery copy of older state and
+        // the next launch would offer to overwrite the newer saved file.
+        if let Some(handle) = self.doc.autosave_thread.take() {
+            let _ = handle.join();
+        }
         if let Some(slot) = recovery::slot_path(self.doc.path.as_deref()) {
             recovery::clear(&slot);
         }
@@ -608,13 +627,16 @@ Self {
             self.doc.autosave_busy.store(false, Ordering::Release);
             return;
         };
+        if let Some(handle) = self.doc.autosave_thread.take() {
+            let _ = handle.join();
+        }
         let doc = self.doc.editor.doc().clone();
         let base = self.doc.base.clone();
         let busy = Arc::clone(&self.doc.autosave_busy);
-        std::thread::spawn(move || {
+        self.doc.autosave_thread = Some(std::thread::spawn(move || {
             let _ = qsdoc::write(&slot, &doc, &base, None);
             busy.store(false, Ordering::Release);
-        });
+        }));
     }
 
     /// Keeps the window title in step with the file name and the unsaved mark.
@@ -1158,6 +1180,32 @@ mod tests {
         assert_eq!(app.doc.editor.doc().effects, qs_doc::Effects::default());
         assert!(!app.doc.editor.undo());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn clearing_autosave_waits_for_the_background_writer() {
+        let base = RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255]));
+        let mut app = EditorApp::for_tests(Document::new(10, 10, 1.0), base);
+        let dir = std::env::temp_dir().join(format!("qs_autosave_race_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("doc.qsdoc");
+        app.doc.path = Some(doc.clone());
+        let slot = recovery::slot_path(Some(&doc)).unwrap();
+        recovery::clear(&slot);
+        // Simulate a slow autosave thread that writes the copy after clear
+        // would have run in the old code.
+        let writer_slot = slot.clone();
+        app.doc.autosave_thread = Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = std::fs::write(&writer_slot, b"stale recovery copy");
+        }));
+        app.clear_autosave();
+        assert!(
+            !slot.exists(),
+            "a late autosave write must not leave a recovery copy behind"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
