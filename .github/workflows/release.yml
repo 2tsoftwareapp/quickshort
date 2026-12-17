@@ -38,7 +38,7 @@ jobs:
             '{version: $version, sha: $sha, installer_preview: $preview}' > release-context.json
       - name: audit release metadata
         run: scripts/check-release-metadata.sh --pre-release "${{ steps.version.outputs.version }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-context
           path: release-context.json
@@ -136,7 +136,7 @@ jobs:
         if: inputs.installer_preview
         run: packaging/macos/installer.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: dist/*
@@ -158,7 +158,7 @@ jobs:
       - name: upload unsigned binaries
         if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
         id: unsigned-binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-binaries
           path: |
@@ -201,7 +201,7 @@ jobs:
       - name: upload unsigned installer
         if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
         id: unsigned-setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-setup
           path: dist/Quickshort-Windows-Setup.exe
@@ -225,7 +225,7 @@ jobs:
           cd dist && sha256sum Quickshort-Windows-Setup.exe \
             > Quickshort-Windows-Setup.exe.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
           path: dist/*
@@ -275,7 +275,7 @@ jobs:
           sha256sum Quickshort-Linux.AppImage* quickshort_amd64.deb \
             > linux.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
           path: dist/*
