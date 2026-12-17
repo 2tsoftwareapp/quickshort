@@ -17,7 +17,6 @@ const ENDPOINT: &str = "https://share.2tsoftware.app";
 /// source on screenshots while roughly halving upload + storage cost.
 const WEBP_QUALITY: f32 = 95.0;
 
-#[derive(Debug)]
 pub struct SharedLink {
     pub url: String,
     /// one-time token to delete the image early — keep it, lose it and
@@ -27,6 +26,27 @@ pub struct SharedLink {
     pub expires_s: u64,
     /// extension of the stored image — revoke addresses the raw image
     pub ext: String,
+}
+
+impl std::fmt::Debug for SharedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedLink")
+            .field("url", &redacted_url(&self.url))
+            .field("delete_key", &"***")
+            .field("expires_s", &self.expires_s)
+            .field("ext", &self.ext)
+            .finish()
+    }
+}
+
+/// Share URLs carry the private access token in the last path segment, and
+/// the delete key revokes the link — neither may reach a log or bug report.
+fn redacted_url(url: &str) -> String {
+    let Some((head, tail)) = url.rsplit_once('/') else {
+        return "***".into();
+    };
+    let short: String = tail.chars().take(6).collect();
+    format!("{head}/{short}…")
 }
 
 /// Stateless — every call is a plain upload. `Arc`-shaped because the
@@ -139,7 +159,7 @@ fn is_unsupported_media(e: &anyhow::Error) -> bool {
 /* ==================== share ledger (revoke across restarts) ========== */
 
 /// One live share link — the delete key only exists while it is.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ShareEntry {
     /// local file this link was made from — rehydrates the badge
     pub path: PathBuf,
@@ -154,6 +174,18 @@ pub struct ShareEntry {
     /// stored image extension — empty in ledgers written by older builds
     #[serde(default)]
     pub ext: String,
+}
+
+impl std::fmt::Debug for ShareEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareEntry")
+            .field("path", &self.path)
+            .field("url", &redacted_url(&self.url))
+            .field("delete_key", &"***")
+            .field("expires_at", &self.expires_at)
+            .field("ext", &self.ext)
+            .finish()
+    }
 }
 
 impl ShareEntry {
@@ -310,6 +342,25 @@ mod tests {
             format!("{ENDPOINT}/s/abc.webp")
         );
         assert!(delete_url(ENDPOINT, "https://example.com/x", "webp").is_err());
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_delete_key() {
+        let link = SharedLink {
+            url: PAGE.into(),
+            delete_key: "super-secret-delete-key".into(),
+            expires_s: 3600,
+            ext: "webp".into(),
+        };
+        let out = format!("{link:?}");
+        assert!(!out.contains("super-secret-delete-key"), "{out}");
+        assert!(out.contains("***"), "{out}");
+        assert!(!out.contains("0123456789abcdef0123456789abcdef"), "{out}");
+
+        let e = entry("/tmp/shot.png".into(), &link);
+        let out = format!("{e:?}");
+        assert!(!out.contains("super-secret-delete-key"), "{out}");
+        assert!(!out.contains("0123456789abcdef0123456789abcdef"), "{out}");
     }
 
     #[test]
