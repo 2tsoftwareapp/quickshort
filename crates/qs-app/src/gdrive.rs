@@ -163,7 +163,9 @@ fn connect() -> Result<Store> {
         enc(&redirect),
         enc(SCOPE)
     );
-    crate::actions::open_path(std::path::Path::new(&url));
+    // open_url, not open_path: on Windows explorer.exe treats a URL with
+    // ?/& as a file path and opens File Explorer instead of the browser.
+    crate::actions::open_url(&url);
     let code = wait_for_code(&listener, &state)?;
     let mut resp = ureq::post(TOKEN_URL)
         .send_form([
