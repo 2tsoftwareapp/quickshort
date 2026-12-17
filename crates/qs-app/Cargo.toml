@@ -21,7 +21,7 @@ qs-theme.workspace = true
 qs-library.workspace = true
 arboard = "3"
 dirs = "7.0.0"
-global-hotkey = "0.8.0"
+global-hotkey = "0.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
 tray-icon = { version = "0.26.0", default-features = false }
 muda = { version = "0.21.0", default-features = false }
