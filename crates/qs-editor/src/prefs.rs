@@ -30,6 +30,11 @@ pub struct AppPrefs {
     pub ocr_lang: String,
     /// Saved default watermark text so toggling Watermark on pre-fills it.
     pub watermark_text: String,
+    /// "Search inside captures" — the Library OCRs each capture in the
+    /// background into a full-text index the search field also queries.
+    /// Off by default: indexing a large library takes a while the first time.
+    #[serde(default)]
+    pub index_text: bool,
 }
 
 impl Default for AppPrefs {
@@ -42,6 +47,7 @@ impl Default for AppPrefs {
             save_dir: None,
             ocr_lang: "auto".into(),
             watermark_text: String::new(),
+            index_text: false,
         }
     }
 }
@@ -85,6 +91,13 @@ impl AppPrefs {
         qs_core::config::update(
             &qs_core::config::path(),
             &std::collections::BTreeMap::from([("watermark_text", text)]),
+        )
+    }
+
+    pub fn save_index_text(on: bool) -> std::io::Result<()> {
+        qs_core::config::update(
+            &qs_core::config::path(),
+            &std::collections::BTreeMap::from([("index_text", if on { "true" } else { "false" })]),
         )
     }
 

@@ -64,6 +64,10 @@ pub struct FilterState {
     pub tag: Option<String>,
     pub favorites_only: bool,
     pub sort: Sort,
+    /// File names whose *contents* matched the search text (filled by the
+    /// OCR index — `search` still matches names/tags for everything else).
+    /// `None` = content search off; an empty set = on but nothing matched.
+    pub content_hits: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The calendar day `unix` falls on in `zone`, counted in days since
@@ -124,9 +128,12 @@ impl FilterState {
     ) -> Vec<&'a LibraryEntry> {
         let cutoff = self.date.cutoff_day(now_unix, zone);
         let needle = self.search.trim();
+        let hits = self.content_hits.as_ref();
         let mut out: Vec<&LibraryEntry> = entries
             .into_iter()
-            .filter(|e| e.matches(needle))
+            .filter(|e| {
+                e.matches(needle) || hits.is_some_and(|h| h.contains(&e.file_name))
+            })
             .filter(|e| self.kind.is_none_or(|k| e.kind == k))
             .filter(|e| !self.favorites_only || e.favorite)
             .filter(|e| match &self.tag {

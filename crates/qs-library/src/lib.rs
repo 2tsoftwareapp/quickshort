@@ -7,6 +7,7 @@
 
 pub mod entry;
 pub mod index;
+pub mod memory;
 pub mod query;
 pub mod scan;
 pub mod thumbs;

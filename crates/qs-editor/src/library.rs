@@ -13,7 +13,7 @@ use qs_library::{
     index, query, scan, DateFilter, EntryKind, FilterState, IndexState, LibraryEntry, LibraryIndex,
     Sort,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -40,6 +40,57 @@ struct ScanOutcome {
     notice: Option<String>,
     read_only: bool,
     error: Option<String>,
+}
+
+/// Background OCR indexer feeding the full-text `Memory` index, so a large
+/// library never OCRs on the UI thread. Jobs are whole file paths; results
+/// come back as `(path, text)` and are upserted into the index by `show`.
+struct Indexer {
+    jobs: Sender<PathBuf>,
+    done: Receiver<(PathBuf, String)>,
+    queued: HashSet<PathBuf>,
+}
+
+impl Indexer {
+    fn start() -> Self {
+        let lang = crate::prefs::AppPrefs::load().ocr_lang;
+        let (jobs_tx, jobs_rx) = mpsc::channel::<PathBuf>();
+        let (done_tx, done_rx) = mpsc::channel::<(PathBuf, String)>();
+        let worker_lang = lang.clone();
+        std::thread::spawn(move || {
+            for path in jobs_rx {
+                let text = index_text(&path, &worker_lang).unwrap_or_default();
+                if done_tx.send((path, text)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            jobs: jobs_tx,
+            done: done_rx,
+            queued: HashSet::new(),
+        }
+    }
+
+    fn queue(&mut self, path: PathBuf) {
+        if self.queued.contains(&path) {
+            return;
+        }
+        if self.jobs.send(path.clone()).is_ok() {
+            self.queued.insert(path);
+        }
+    }
+}
+
+/// Read a capture (qsdoc base or plain image) and run OCR on it. Done on the
+/// indexer thread — `qs_ocr` spawns the platform engine per image.
+fn index_text(path: &Path, lang: &str) -> Option<String> {
+    let img = if qs_library::kind_of(path) == Some(EntryKind::Document) {
+        qs_doc::qsdoc::read(path).ok().map(|l| l.base)
+    } else {
+        image::open(path).ok().map(|d| d.to_rgba8())
+    }?;
+    qs_ocr::extract_text(&img, lang).ok()
 }
 
 fn scan_library(dir: &Path) -> ScanOutcome {
@@ -135,6 +186,14 @@ pub struct Library {
     write_error: Option<String>,
     /// Footer height measured last frame; the list leaves this much free.
     footer_h: f32,
+    /// OCR full-text index (`None` until text search is first enabled or a
+    /// query with the index on actually needs it).
+    memory: Option<qs_library::memory::Memory>,
+    indexer: Indexer,
+    /// "Search inside captures" — persisted as `index_text` in config.
+    index_enabled: bool,
+    /// Query the `search_hits` set was built for; re-queried when it changes.
+    hits_query: String,
 }
 
 impl Default for Library {
@@ -156,6 +215,10 @@ impl Default for Library {
             tag_draft: String::new(),
             write_error: None,
             footer_h: FOOTER_H,
+            memory: None,
+            indexer: Indexer::start(),
+            index_enabled: crate::prefs::AppPrefs::load().index_text,
+            hits_query: String::new(),
         }
     }
 }
@@ -260,6 +323,89 @@ impl Library {
                 self.error = Some("Capture folder scan stopped unexpectedly.".to_string());
             }
         }
+        if !self.scanning {
+            self.queue_stale();
+        }
+    }
+
+    /// The OCR index, opened lazily so the disabled path never touches disk.
+    fn memory(&mut self) -> Option<&mut qs_library::memory::Memory> {
+        if self.memory.is_none() {
+            match qs_library::memory::Memory::open_default() {
+                Ok(mem) => self.memory = Some(mem),
+                Err(e) => {
+                    self.error = Some(format!("Could not open the text index: {e:#}"));
+                    return None;
+                }
+            }
+        }
+        self.memory.as_mut()
+    }
+
+    /// Queue every entry whose index record is missing or stale. Runs once
+    /// per scan (and when the toggle flips on) — `stale` is one indexed
+    /// lookup per file, off the OCR path entirely.
+    fn queue_stale(&mut self) {
+        if !self.index_enabled {
+            return;
+        }
+        let paths: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .map(|e| e.path(&self.dir))
+            .collect();
+        let mut stale = Vec::new();
+        if let Some(mem) = self.memory() {
+            for path in paths {
+                if mem.stale(&path).unwrap_or(false) {
+                    stale.push(path);
+                }
+            }
+        }
+        for path in stale {
+            self.indexer.queue(path);
+        }
+    }
+
+    fn poll_indexer(&mut self, ctx: &egui::Context) {
+        let mut indexed_any = false;
+        while let Ok((path, text)) = self.indexer.done.try_recv() {
+            self.indexer.queued.remove(&path);
+            if let Some(mem) = self.memory() {
+                let _ = mem.upsert(&path, &text);
+            }
+            indexed_any = true;
+        }
+        if indexed_any {
+            // New text can change which entries a query hits.
+            self.hits_query.clear();
+        }
+        if !self.indexer.queued.is_empty() {
+            // Keep draining without burning frames — OCR takes seconds per image.
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
+    /// Fill `filter.content_hits` from the index when text search is on and
+    /// the query is non-empty; re-queries only when the query or the index
+    /// changed (an FTS lookup stays under a few ms at library sizes).
+    fn refresh_hits(&mut self) {
+        let needle = self.filter.search.trim().to_string();
+        if !self.index_enabled || needle.is_empty() {
+            self.filter.content_hits = None;
+            self.hits_query.clear();
+            return;
+        }
+        if self.hits_query != needle {
+            self.hits_query = needle.clone();
+            let hits = self.memory().and_then(|mem| mem.search(&needle).ok());
+            self.filter.content_hits = hits.map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect()
+            });
+        }
     }
 
     fn poll_thumbs(&mut self, ctx: &egui::Context) {
@@ -346,6 +492,8 @@ impl Library {
         let ctx = ui.ctx().clone();
         self.poll_scan();
         self.poll_thumbs(&ctx);
+        self.poll_indexer(&ctx);
+        self.refresh_hits();
         egui::Frame::NONE
             .fill(theme::bg_inspector_bot())
             .inner_margin(egui::Margin::same(qs_theme::space::LG as i8))
@@ -597,6 +745,40 @@ impl Library {
                 kind = Some(EntryKind::Document);
             }
             self.filter.kind = kind;
+            if components::status_pill(
+                ui,
+                "Text",
+                self.index_enabled,
+                "Search text inside captures — background OCR index",
+            ) {
+                self.index_enabled = !self.index_enabled;
+                let _ = crate::prefs::AppPrefs::save_index_text(self.index_enabled);
+                if self.index_enabled {
+                    self.queue_stale();
+                } else {
+                    self.filter.content_hits = None;
+                    self.hits_query.clear();
+                }
+            }
+            if self.index_enabled {
+                if components::pill_button(
+                    ui,
+                    "Clear index",
+                    "Erase the OCR text index; the next scan rebuilds it",
+                ) {
+                    if let Some(mem) = self.memory() {
+                        let _ = mem.clear();
+                    }
+                    self.queue_stale();
+                }
+                if !self.indexer.queued.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("Indexing {}…", self.indexer.queued.len()))
+                            .size(qs_theme::font::SMALL as f32)
+                            .color(theme::text_tertiary()),
+                    );
+                }
+            }
 
             ui.add_space(qs_theme::space::LG as f32);
             let mut date = self.filter.date;
