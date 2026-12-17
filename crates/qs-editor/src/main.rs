@@ -23,8 +23,13 @@ enum DocLock {
 fn document_lock(path: &Path) -> DocLock {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let hash = qs_editor::recovery::path_hash(&canonical);
-    let dir = std::env::temp_dir().join("quickshort");
-    if std::fs::create_dir_all(&dir).is_err() {
+    // per-user runtime/state dir, not shared /tmp: another user squatting
+    // on /tmp/quickshort would break the duplicate-open lock for everyone
+    let Some(base) = qs_core::paths::runtime_base() else {
+        return DocLock::Failed;
+    };
+    let dir = base.join("quickshort");
+    if qs_core::fs::ensure_private_dir(&dir).is_err() {
         return DocLock::Failed;
     }
     sweep_stale_locks(&dir);

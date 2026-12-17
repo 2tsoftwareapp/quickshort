@@ -18,6 +18,7 @@ pub use coords::{LogicalPoint, LogicalRect, MonitorScale, PhysicalPoint, Physica
 pub use beautify::{beautify, beautify_opts, Beautify};
 
 pub mod config;
+pub mod fs;
 pub mod paths;
 pub mod process;
 pub mod video;

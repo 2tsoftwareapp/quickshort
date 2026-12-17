@@ -67,11 +67,10 @@ fn load_from(p: &std::path::Path) -> Option<Saved> {
 }
 
 fn save_to(p: &std::path::Path, saved: &Saved) -> Result<()> {
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    }
     let text = serde_json::to_string_pretty(saved)?;
-    std::fs::write(p, text).with_context(|| format!("write {}", p.display()))
+    // license key + buyer email: owner-only, atomic
+    qs_core::fs::write_private(p, text.as_bytes())
+        .with_context(|| format!("write {}", p.display()))
 }
 
 #[cfg(test)]

@@ -646,11 +646,17 @@ Self {
         let autosaved_base = Arc::clone(&self.doc.autosaved_base);
         let busy = Arc::clone(&self.doc.autosave_busy);
         self.doc.autosave_thread = Some(std::thread::spawn(move || {
+            // the copy holds the base image before any redaction — keep
+            // it owner-only like the other sensitive files
+            if let Some(d) = slot.parent() {
+                let _ = qs_core::fs::ensure_private_dir(d);
+            }
             // base.png only needs re-encoding when the base was replaced
             // (load/flatten/filmstrip swap); between those the recovery
             // copy refreshes just its doc.json sidecar.
             if autosaved_base.load(Ordering::Acquire) != base_seq {
                 if qsdoc::write(&slot, &doc, &base, None).is_ok() {
+                    let _ = qs_core::fs::restrict_file(&slot);
                     autosaved_base.store(base_seq, Ordering::Release);
                     let _ = std::fs::remove_file(recovery::doc_sidecar(&slot));
                 }

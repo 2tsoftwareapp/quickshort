@@ -142,10 +142,9 @@ pub fn doc_sidecar(slot: &Path) -> PathBuf {
 /// Only valid while the base.png inside `slot` still matches the session —
 /// `EditorApp::autosave_tick` decides that via `base_seq`.
 pub fn write_doc(slot: &Path, doc: &qs_doc::Document) -> anyhow::Result<()> {
-    let sidecar = doc_sidecar(slot);
-    let tmp = sidecar.with_extension("json.tmp");
-    fs::write(&tmp, doc.to_json()?)?;
-    fs::rename(&tmp, &sidecar)?;
+    // doc.json can hold source text and paths — same 0600 treatment as
+    // the .qsdoc it stands in for.
+    qs_core::fs::write_private(&doc_sidecar(slot), doc.to_json()?.as_bytes())?;
     Ok(())
 }
 

@@ -297,11 +297,10 @@ impl ShareStore {
             return;
         }
         let p = Self::path();
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
         if let Ok(s) = serde_json::to_string_pretty(&self.entries) {
-            let _ = std::fs::write(&p, s);
+            // delete keys for live links: owner-only, atomic (a crash
+            // mid-write must not leave an empty ledger)
+            let _ = qs_core::fs::write_private(&p, s.as_bytes());
         }
         self.dirty = false;
     }
