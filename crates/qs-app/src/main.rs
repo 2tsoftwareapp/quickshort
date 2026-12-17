@@ -24,6 +24,7 @@ mod oneshot;
 mod pin;
 mod quick_access;
 mod record;
+mod safe_share;
 mod recstop;
 mod scroll;
 mod settings;

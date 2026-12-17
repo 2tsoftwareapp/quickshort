@@ -39,6 +39,9 @@ pub(crate) enum HostEvent {
     Done(Result<Dispatch, String>),
     /// A share upload kicked off from the quick-access card finished.
     QuickShare(Result<crate::share::SharedLink, String>),
+    /// Card-share pre-scan found sensitive data — the dialog runs on the
+    /// loop; the image comes back so a confirmed share can use it.
+    ShareGate(image::RgbaImage, Vec<crate::safe_share::Hit>),
     /// A revoke finished — Ok carries the share URL so the ledger +
     /// the shot's ↗ chip can both drop it.
     RevokeDone(Result<(), String>, crate::share::ShareEntry),
@@ -444,6 +447,7 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::ScrollDone(res, sel) => self.on_scroll_done(el, res, sel),
             HostEvent::RecDone(res, gif, sel) => self.on_rec_done(el, res, gif, sel),
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
+            HostEvent::ShareGate(img, hits) => self.on_share_gate(img, hits),
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
         }
     }

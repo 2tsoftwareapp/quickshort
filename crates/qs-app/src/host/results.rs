@@ -111,6 +111,9 @@ impl Host {
                 Outcome::Copied(None) => {
                     self.toast_done(el, "Copied to clipboard".to_string(), true);
                 }
+                Outcome::SensitiveShare(p, hits) => {
+                    self.confirm_dispatch_share(el, d.img, p, hits);
+                }
                 Outcome::Shared(link, path) => {
                     let e = crate::share::entry(path.clone(), &link);
                     self.shares.put(e);
@@ -291,6 +294,82 @@ match res {
                 }
                 Err(e) => log::warn!("toast: {e:#}"),
             },
+        }
+    }
+
+    /// Safe Share for a `Done`/`Action::Share` dispatch: warn, then share
+    /// the redacted or original image on a worker — the result re-enters
+    /// as `Done(Shared)` so the ledger and toast stay in one place.
+    pub(super) fn confirm_dispatch_share(
+        &mut self,
+        el: &ActiveEventLoop,
+        img: image::RgbaImage,
+        path: PathBuf,
+        hits: Vec<crate::safe_share::Hit>,
+    ) {
+        use crate::safe_share::Choice;
+        match crate::safe_share::confirm(&hits) {
+            Choice::Cancel => {
+                self.toast_done(el, "Share cancelled".to_string(), false);
+            }
+            choice => {
+                let sm = self
+                    .share
+                    .get_or_insert_with(crate::share::ShareManager::new)
+                    .clone();
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let mut img = img;
+                    if choice == Choice::Redact {
+                        crate::safe_share::pixelate(&mut img, &hits);
+                    }
+                    let res = sm
+                        .share(&img)
+                        .map(|link| {
+                            actions::copy_text(&link.url, false);
+                            Dispatch {
+                                outcome: Outcome::Shared(link, path),
+                                img,
+                            }
+                        })
+                        .map_err(|e| e.to_string());
+                    let _ = px.send_event(HostEvent::Done(res));
+                });
+            }
+        }
+    }
+
+    /// Safe Share for a card share: the scan already ran on the worker;
+    /// the dialog decides which image goes up. `QuickShare` keeps the
+    /// card notify + ledger entry.
+    pub(super) fn on_share_gate(
+        &mut self,
+        img: image::RgbaImage,
+        hits: Vec<crate::safe_share::Hit>,
+    ) {
+        use crate::safe_share::Choice;
+        match crate::safe_share::confirm(&hits) {
+            Choice::Cancel => {
+                if let Some(c) = &mut self.card {
+                    c.set_sharing(false);
+                    c.notify("Share cancelled");
+                }
+            }
+            choice => {
+                let sm = self
+                    .share
+                    .get_or_insert_with(crate::share::ShareManager::new)
+                    .clone();
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let mut img = img;
+                    if choice == Choice::Redact {
+                        crate::safe_share::pixelate(&mut img, &hits);
+                    }
+                    let res = sm.share(&img).map_err(|e| e.to_string());
+                    let _ = px.send_event(HostEvent::QuickShare(res));
+                });
+            }
         }
     }
 
