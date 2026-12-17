@@ -4102,6 +4102,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "qs-license"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "qs-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "qs-ocr"
 version = "0.1.0"
 dependencies = [
@@ -4133,6 +4146,14 @@ dependencies = [
  "raw-window-handle",
  "softbuffer",
  "winit",
+]
+
+[[package]]
+name = "qs-pro"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "qs-license",
 ]
 
 [[package]]

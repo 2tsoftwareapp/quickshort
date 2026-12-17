@@ -1,0 +1,10 @@
+[package]
+name = "qs-pro"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Public stub of the Quickshort Pro features. Release builds swap in the closed implementation."
+
+[dependencies]
+anyhow.workspace = true
+qs-license.workspace = true
