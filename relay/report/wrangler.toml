@@ -12,7 +12,18 @@ routes = [
   { pattern = "report.2tsoftware.app", custom_domain = true, zone_name = "2tsoftware.app" },
 ]
 
-# Per-IP daily report quota (RL keys only; no user data).
+# Private relay storage. Rate-limit state lives in the Durable Object below;
+# this namespace only stores optional contact details keyed by issue number.
 [[kv_namespaces]]
-binding = "REPORT_RL"
+binding = "REPORT_STORE"
 id = "2d4591f93c5a49989525cd80c33edd7c"
+
+# Atomic per-IP daily report quota. KV check-then-write is raceable, so the
+# counter lives in one strongly consistent Durable Object per client IP.
+[[durable_objects.bindings]]
+name = "REPORT_LIMITER"
+class_name = "ReportRateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["ReportRateLimiter"]
