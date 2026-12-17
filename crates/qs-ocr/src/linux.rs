@@ -133,13 +133,50 @@ fn detect_script(png: &[u8]) -> Option<String> {
     })
 }
 
+/// Language packs from Settings that use the Latin script.
+const LATIN_PACKS: &[&str] = &["eng", "vie", "fra", "deu", "spa", "por"];
+
+/// Locale string (`vi_VN.UTF-8`, `fr_FR`) -> tessdata code from the
+/// Settings language list, if it maps to one.
+fn locale_code(locale: Option<&str>) -> Option<&'static str> {
+    let raw = locale?.split('.').next()?;
+    let lang = raw.split(['_', '-']).next()?.to_lowercase();
+    if lang.is_empty() || lang == "c" || lang == "posix" {
+        return None;
+    }
+    crate::LANGS
+        .iter()
+        .find(|e| e.2 == lang)
+        .map(|e| e.0)
+}
+
+/// System locale from the environment (`LC_ALL` > `LC_MESSAGES` > `LANG`).
+fn system_locale() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
 /// Pick a `-l` value from the detected script and the installed packs.
 /// Script names come from tesseract's osd traineddata.
 fn detect_lang(png: &[u8]) -> Result<String> {
-    let installed = installed();
+    choose_lang(
+        detect_script(png).as_deref(),
+        &installed(),
+        system_locale().as_deref(),
+    )
+}
+
+/// Pure language selection from the OSD script, installed packs and the
+/// system locale — kept separate from the tesseract calls so it is testable.
+fn choose_lang(
+    script: Option<&str>,
+    installed: &[String],
+    locale: Option<&str>,
+) -> Result<String> {
     let has = |l: &str| installed.iter().any(|i| i == l);
 
-    let wanted = match detect_script(png).as_deref() {
+    let wanted = match script {
         // osd reports "Japanese" only when kana is present; pure kanji is
         // "Han" — prefer jpn (its traineddata covers kanji) over chi_sim.
         Some("Han") => ["jpn", "chi_sim", "chi_tra"]
@@ -154,7 +191,26 @@ fn detect_lang(png: &[u8]) -> Result<String> {
         Some("Thai") => "tha",
         Some("Greek") => "ell",
         Some("Hebrew") => "heb",
-        Some("Latin") => "eng",
+        Some("Latin") => {
+            // Latin covers Vietnamese, French, German, ... — running only
+            // "eng" dropped their diacritics. Run every installed Latin
+            // pack, with the system locale's pack first to win ties.
+            let mut packs: Vec<String> = LATIN_PACKS
+                .iter()
+                .filter(|l| has(l))
+                .map(|l| l.to_string())
+                .collect();
+            if let Some(pref) = locale_code(locale) {
+                if let Some(pos) = packs.iter().position(|p| p == pref) {
+                    let p = packs.remove(pos);
+                    packs.insert(0, p);
+                }
+            }
+            if packs.is_empty() {
+                return Ok("eng".to_string());
+            }
+            return Ok(packs.join("+"));
+        }
         // OSD failed (tiny crop) or unknown script: use everything
         // installed so a user who added jpn gets it automatically.
         _ => {
@@ -202,7 +258,40 @@ pub fn extract_lines(img: &RgbaImage, lang: &str) -> Result<Vec<crate::OcrLine>>
 
 #[cfg(test)]
 mod tests {
-    use super::detect_size;
+    use super::{choose_lang, detect_size};
+
+    fn packs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn latin_auto_uses_installed_locale_pack_and_eng() {
+        assert_eq!(
+            choose_lang(Some("Latin"), &packs(&["eng", "vie"]), Some("vi_VN.UTF-8")).unwrap(),
+            "vie+eng"
+        );
+        assert_eq!(
+            choose_lang(Some("Latin"), &packs(&["eng", "vie", "fra"]), Some("fr_FR.UTF-8"))
+                .unwrap(),
+            "fra+eng+vie"
+        );
+    }
+
+    #[test]
+    fn latin_auto_falls_back_to_eng_when_no_latin_pack_is_installed() {
+        assert_eq!(
+            choose_lang(Some("Latin"), &packs(&["jpn"]), Some("vi_VN.UTF-8")).unwrap(),
+            "eng"
+        );
+    }
+
+    #[test]
+    fn latin_auto_ignores_non_latin_locale() {
+        assert_eq!(
+            choose_lang(Some("Latin"), &packs(&["eng", "deu"]), Some("ja_JP.UTF-8")).unwrap(),
+            "eng+deu"
+        );
+    }
 
     #[test]
     fn detect_size_leaves_small_images_alone() {
