@@ -30,6 +30,7 @@ fn document_lock(path: &Path) -> DocLock {
     if std::fs::create_dir_all(&dir).is_err() {
         return DocLock::Failed;
     }
+    sweep_stale_locks(&dir);
     let lock_path = dir.join(format!("editor_{:016x}.lock", hash));
     let Ok(f) = std::fs::File::create(lock_path) else {
         return DocLock::Failed;
@@ -38,6 +39,40 @@ fn document_lock(path: &Path) -> DocLock {
         Ok(()) => DocLock::Acquired(f),
         Err(std::fs::TryLockError::WouldBlock) => DocLock::AlreadyOpen,
         Err(_) => DocLock::Failed,
+    }
+}
+
+/// Deletes editor lock files that are both older than the recovery-copy
+/// retention (`qs_editor::recovery::MAX_AGE`) and no longer locked by any
+/// process. Lock files are empty, but one hash-named file per document
+/// ever opened would otherwise accumulate in the shared temp dir forever
+/// — including after the owning editor was killed, when no cleanup code
+/// can run. The age gate makes the check-then-remove race harmless: a
+/// live editor locks its file at creation, so anything unlocked and this
+/// old belongs to a dead process.
+fn sweep_stale_locks(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("editor_") || path.extension().and_then(|e| e.to_str()) != Some("lock") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if now.duration_since(modified).unwrap_or_default() <= qs_editor::recovery::MAX_AGE {
+            continue;
+        }
+        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) if f.try_lock().is_ok() => {
+                drop(f);
+                let _ = std::fs::remove_file(path);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -89,5 +124,39 @@ mod tests {
         drop(guard1);
         assert!(matches!(document_lock(&temp_file), DocLock::Acquired(_)));
         let _ = std::fs::remove_file(&temp_file);
+    }
+
+    #[test]
+    fn stale_unlocked_locks_are_swept_but_live_or_fresh_ones_survive() {
+        let dir = std::env::temp_dir().join(format!("qs_lock_sweep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - qs_editor::recovery::MAX_AGE
+            - std::time::Duration::from_secs(60);
+        let make = |name: &str, mtime: std::time::SystemTime| -> PathBuf {
+            let p = dir.join(name);
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+            p
+        };
+        let stale = make("editor_dead.lock", old);
+        let held_path = make("editor_live.lock", old);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&held_path)
+            .unwrap();
+        held.try_lock().unwrap();
+        let fresh = make("editor_fresh.lock", std::time::SystemTime::now());
+        let other = make("notes.txt", old);
+
+        sweep_stale_locks(&dir);
+
+        assert!(!stale.exists(), "old unlocked lock swept");
+        assert!(held_path.exists(), "old but locked file kept");
+        assert!(fresh.exists(), "fresh lock kept");
+        assert!(other.exists(), "non-lock files untouched");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
