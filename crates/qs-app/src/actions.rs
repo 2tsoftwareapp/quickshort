@@ -399,16 +399,49 @@ pub fn report_issue(cfg: &Config) {
     });
 }
 
+/// OS name + version for the report header, e.g. "linux 24.04" or
+/// "macos 14.2". Never asks `sw_vers` outside macOS.
+fn os_label() -> String {
+    let version = match std::env::consts::OS {
+        "macos" => std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        "linux" => std::fs::read_to_string("/etc/os-release").ok().and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("PRETTY_NAME="))
+                .map(|v| v.trim().trim_matches('"').to_string())
+        }),
+        "windows" => std::process::Command::new("cmd")
+            .args(["/C", "ver"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "?".into());
+    format!("{} {version}", std::env::consts::OS)
+}
+
+/// Replace the user's home directory with `~` so reports do not publish
+/// account names and local paths.
+fn redact_home(text: &str) -> String {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+        .filter(|h| !h.is_empty());
+    match home {
+        Some(h) => text.replace(&h, "~"),
+        None => text.to_string(),
+    }
+}
+
 /// Version + environment + config snapshot + tail of the app log —
 /// enough context that a bug report doesn't start at zero.
 fn diagnostics(cfg: &Config) -> String {
-    let macos = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "?".into());
+    let os = os_label();
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
@@ -428,12 +461,12 @@ fn diagnostics(cfg: &Config) -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "(no log)".into());
-    format!(
+    redact_home(&format!(
         "## What happened\n\n\
          <!-- describe the bug, what you expected, and steps to reproduce -->\n\n\
          ## Diagnostics\n\n\
          - Version: v{ver}\n\
-         - macOS: {macos} ({arch})\n\
+         - OS: {os} ({arch})\n\
          - Binary: `{exe}`{bundled}\n\
          - Hotkey: `{hotkey}`\n\
          - Save dir: `{save_dir}`\n\
@@ -461,7 +494,7 @@ fn diagnostics(cfg: &Config) -> String {
         ko = cfg.key_ocr,
         kh = cfg.key_share,
         ku = cfg.key_undo,
-    )
+    ))
 }
 
 fn url_encode(s: &str) -> String {
