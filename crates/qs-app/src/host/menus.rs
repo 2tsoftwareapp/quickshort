@@ -177,11 +177,17 @@ impl Host {
                         .get_or_insert_with(crate::share::ShareManager::new)
                         .clone();
                     let img = c.image().clone();
+                    let lang = self.cfg.ocr_lang.clone();
                     let px = self.proxy.clone();
                     c.set_sharing(true);
                     std::thread::spawn(move || {
-                        let res = sm.share(&img).map_err(|e| e.to_string());
-                        let _ = px.send_event(HostEvent::QuickShare(res));
+                        let hits = crate::safe_share::scan(&img, &lang);
+                        if hits.is_empty() {
+                            let res = sm.share(&img).map_err(|e| e.to_string());
+                            let _ = px.send_event(HostEvent::QuickShare(res));
+                        } else {
+                            let _ = px.send_event(HostEvent::ShareGate(img, hits));
+                        }
                     });
                 }
                 QaAction::Revoke => {

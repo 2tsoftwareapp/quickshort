@@ -27,6 +27,9 @@ pub enum Outcome {
     Copied(Option<PathBuf>),
     /// public URL of the shared file + where it was saved locally
     Shared(crate::share::SharedLink, PathBuf),
+    /// Safe Share found sensitive data: the saved file plus the hits —
+    /// the UI asks the user before the image leaves the machine
+    SensitiveShare(PathBuf, Vec<crate::safe_share::Hit>),
     /// chars of extracted text put on the clipboard
     TextCopied(usize),
     /// OCR ran but found no text
@@ -115,6 +118,13 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             let name = format!("quickshort-{}-{}.png", unix_ts()?, rand_hex()?);
             let p = dir.join(name);
             save(&img, &SaveTarget::File(p.clone()))?;
+            let hits = crate::safe_share::scan(&img, ocr_lang);
+            if !hits.is_empty() {
+                return Ok(Dispatch {
+                    outcome: Outcome::SensitiveShare(p, hits),
+                    img,
+                });
+            }
             let link = sm.share(&img)?;
             copy_text_to_clipboard(&link.url, wait_clipboard);
             Outcome::Shared(link, p)

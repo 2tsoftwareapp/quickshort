@@ -27,6 +27,9 @@ enum Ev {
     ScrollDone(Result<RgbaImage, String>),
     RecDone(Result<(RgbaImage, PathBuf, u64), String>, crate::record::GifResult),
     ShareDone(Result<crate::share::SharedLink, String>),
+    /// Card-share pre-scan found sensitive data — the warning dialog runs
+    /// on the loop; the image comes back so a confirmed share can use it.
+    ShareGate(RgbaImage, Vec<crate::safe_share::Hit>),
 }
 
 struct Run {
@@ -193,6 +196,28 @@ impl ApplicationHandler<Ev> for Run {
                         ));
                     }
                     Err(e) => c.notify(&format!("Share failed: {e}")),
+                }
+            }
+            Ev::ShareGate(img, hits) => {
+                use crate::safe_share::Choice;
+                match crate::safe_share::confirm(&hits) {
+                    Choice::Cancel => {
+                        if let Some(c) = &mut self.card {
+                            c.set_sharing(false);
+                            c.notify("Share cancelled");
+                        }
+                    }
+                    choice => {
+                        let (sm, px) = (self.sm.clone(), self.proxy.clone());
+                        std::thread::spawn(move || {
+                            let mut img = img;
+                            if choice == Choice::Redact {
+                                crate::safe_share::pixelate(&mut img, &hits);
+                            }
+                            let res = sm.share(&img).map_err(|e| e.to_string());
+                            let _ = px.send_event(Ev::ShareDone(res));
+                        });
+                    }
                 }
             }
         }
@@ -383,6 +408,38 @@ impl Run {
                 Some(p.clone()),
             ),
             Outcome::Copied(None) => ("Copied to clipboard".to_string(), None),
+            Outcome::SensitiveShare(p, hits) => {
+                use crate::safe_share::Choice;
+                match crate::safe_share::confirm(hits) {
+                    Choice::Cancel => {
+                        self.notify(el, "Share cancelled", false);
+                        return;
+                    }
+                    choice => {
+                        let (sm, px) = (self.sm.clone(), self.proxy.clone());
+                        let (p, hits) = (p.clone(), hits.clone());
+                        let mut img = d.img;
+                        self.workers += 1;
+                        std::thread::spawn(move || {
+                            if choice == Choice::Redact {
+                                crate::safe_share::pixelate(&mut img, &hits);
+                            }
+                            let res = sm
+                                .share(&img)
+                                .map(|link| {
+                                    actions::copy_text(&link.url, true);
+                                    Dispatch {
+                                        outcome: Outcome::Shared(link, p),
+                                        img,
+                                    }
+                                })
+                                .map_err(|e| e.to_string());
+                            let _ = px.send_event(Ev::Done(res));
+                        });
+                        return;
+                    }
+                }
+            }
             Outcome::Shared(l, _) => {
                 self.notify(
                     el,
@@ -476,10 +533,16 @@ impl Run {
                 // one-shot keeps no revoke ledger — Share is all it
                 // offers; Revoke can't be produced (shared stays false)
                 let (sm, img, px) = (self.sm.clone(), c.image().clone(), self.proxy.clone());
+                let lang = self.ocr_lang.clone();
                 c.set_sharing(true);
                 std::thread::spawn(move || {
-                    let res = sm.share(&img).map_err(|e| e.to_string());
-                    let _ = px.send_event(Ev::ShareDone(res));
+                    let hits = crate::safe_share::scan(&img, &lang);
+                    if hits.is_empty() {
+                        let res = sm.share(&img).map_err(|e| e.to_string());
+                        let _ = px.send_event(Ev::ShareDone(res));
+                    } else {
+                        let _ = px.send_event(Ev::ShareGate(img, hits));
+                    }
                 });
             }
             QaAction::Close => unreachable!(),
