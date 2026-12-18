@@ -275,11 +275,30 @@ pub fn defaults_for(tool: Tool) -> Vec<QuickStyle> {
     out
 }
 
+/// A saved Beautify look (#129): the backdrop plus the frame chrome it is
+/// meant to be applied with. Applying one replaces background, border and
+/// shadow in the document — other effects are left alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BeautifyPreset {
+    pub name: String,
+    #[serde(default)]
+    pub background: Option<qs_doc::BackgroundEffect>,
+    #[serde(default)]
+    pub border: Option<qs_doc::BorderEffect>,
+    #[serde(default)]
+    pub shadow: Option<qs_doc::ShadowEffect>,
+    #[serde(default)]
+    pub favorite: bool,
+}
+
 /// Custom presets, one list per tool key.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     #[serde(default)]
     pub custom: Vec<(String, QuickStyle)>,
+    /// Saved Beautify looks. `default` keeps older `styles.json` loadable.
+    #[serde(default)]
+    pub beautify: Vec<BeautifyPreset>,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -365,6 +384,57 @@ impl Library {
         self.custom
             .retain(|(k, q)| !(k == key && q.name == name));
     }
+
+    /// Saved Beautify looks, starred first with stable order inside groups.
+    pub fn beautify_list(&self) -> Vec<BeautifyPreset> {
+        let mut out = self.beautify.clone();
+        out.sort_by_key(|p| !p.favorite);
+        out
+    }
+
+    pub fn beautify_named(&self, name: &str) -> Option<BeautifyPreset> {
+        self.beautify.iter().find(|p| p.name == name).cloned()
+    }
+
+    /// Add or replace the Beautify look of the same name.
+    pub fn upsert_beautify(&mut self, preset: BeautifyPreset) {
+        if let Some(slot) = self.beautify.iter_mut().find(|p| p.name == preset.name) {
+            *slot = preset;
+        } else {
+            self.beautify.push(preset);
+        }
+    }
+
+    pub fn remove_beautify(&mut self, name: &str) {
+        self.beautify.retain(|p| p.name != name);
+    }
+}
+
+/// Capture the document's current background/border/shadow as a look.
+pub fn beautify_capture(editor: &Editor, name: String) -> BeautifyPreset {
+    let fx = &editor.doc().effects;
+    BeautifyPreset {
+        name,
+        background: fx.background.clone(),
+        border: fx.border.clone(),
+        shadow: fx.shadow.clone(),
+        favorite: false,
+    }
+}
+
+/// Apply a saved look — swaps background/border/shadow in a single undo
+/// step (`set_effects` records the whole effects draft as one entry).
+pub fn beautify_apply(editor: &mut Editor, preset: &BeautifyPreset) -> bool {
+    let mut fx = editor.doc().effects.clone();
+    fx.background = preset.background.clone();
+    fx.border = preset.border.clone();
+    fx.shadow = preset.shadow.clone();
+    editor.set_effects(fx)
+}
+
+/// A readable default name for "save current look as…".
+pub fn beautify_suggested_name(library: &Library) -> String {
+    format!("Look {}", library.beautify.len() + 1)
 }
 
 /// Cheap zero-allocation check for whether the quick-style bar has any presets
@@ -872,5 +942,55 @@ mod tests {
         assert_eq!(hit[0].name, "Crimson");
 
         assert!(filter_presets(presets, "no-such-preset").is_empty());
+    }
+
+    #[test]
+    fn beautify_looks_round_trip_and_apply_in_one_undo_step() {
+        use qs_doc::{BackgroundEffect, BgVariant, BorderEffect, Document, ShadowEffect};
+        use qs_edit::Editor;
+
+        let dir = std::env::temp_dir().join(format!("qs_beautify_lib_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("styles.json");
+
+        // capture a look from a doc, persist, reload
+        let mut ed = Editor::new(Document::new(100, 60, 1.0));
+        let mut fx = ed.doc().effects.clone();
+        fx.background = Some(BackgroundEffect {
+            variant: BgVariant::Color,
+            color_a: 0x0F172A,
+            aspect: 1.0,
+            ..Default::default()
+        });
+        fx.border = Some(BorderEffect::default());
+        fx.shadow = Some(ShadowEffect::default());
+        assert!(ed.set_effects(fx));
+
+        let mut lib = Library::default();
+        let preset = beautify_capture(&ed, beautify_suggested_name(&lib));
+        lib.upsert_beautify(preset);
+        lib.save_to(&path).unwrap();
+        let lib = Library::load_from(&path);
+        let look = lib.beautify_named("Look 1").expect("saved look");
+
+        // apply onto a bare doc: bg+border+shadow land in a single undo step
+        let mut ed2 = Editor::new(Document::new(50, 50, 1.0));
+        assert!(beautify_apply(&mut ed2, &look));
+        let got = &ed2.doc().effects;
+        assert_eq!(got.background.as_ref().unwrap().variant, BgVariant::Color);
+        assert_eq!(got.background.as_ref().unwrap().aspect, 1.0);
+        assert!(got.border.is_some() && got.shadow.is_some());
+        assert!(ed2.undo(), "apply must be undoable");
+        assert!(ed2.doc().effects.background.is_none(), "one undo reverts the whole look");
+        assert!(!ed2.undo());
+
+        // delete + a styles.json without the beautify key still loads
+        let mut lib = lib;
+        lib.remove_beautify("Look 1");
+        assert!(lib.beautify_named("Look 1").is_none());
+        std::fs::write(&path, "{\"custom\":[]}").unwrap();
+        assert!(Library::load_from(&path).beautify.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

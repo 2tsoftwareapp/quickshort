@@ -9,6 +9,7 @@ use qs_doc::{
 };
 use qs_edit::{Editor, Tool};
 use qs_editor::{
+    styles,
     image_panel,
     prefs::AppPrefs,
     templates::{self, CombineLayout},
@@ -64,7 +65,7 @@ fn uat_responsive_toolbar_and_inspector_across_viewports_and_themes() {
                 egui::Panel::right("uat_right")
                     .exact_size(244.0)
                     .show(ui, |ui| {
-                        let _ = image_panel::render(ui, &mut editor, &mut prefs);
+                        let _ = image_panel::render(ui, &mut editor, &mut prefs, &mut styles::Library::default());
                     });
             });
             out.textures_delta.clear();
@@ -242,7 +243,7 @@ fn uat_beautify_variants_and_frame_presets() {
                 egui::Panel::right("uat_beautify")
                     .exact_size(244.0)
                     .show(ui, |ui| {
-                        let _ = image_panel::render(ui, &mut ed, &mut prefs);
+                        let _ = image_panel::render(ui, &mut ed, &mut prefs, &mut styles::Library::default());
                     });
             },
         );

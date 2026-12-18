@@ -8,7 +8,7 @@ use qs_doc::{BgVariant, Document};
 use qs_edit::Editor;
 use qs_editor::{image_panel, prefs::AppPrefs, theme};
 
-type Panel = (Editor, AppPrefs);
+type Panel = (Editor, AppPrefs, qs_editor::styles::Library);
 
 fn panel_of<'a>(h: &'a Harness<'a, Panel>) -> &'a Editor {
     &h.state().0
@@ -31,10 +31,10 @@ fn clicking_variant_and_frame_chips_updates_the_document() {
     let mut h = Harness::builder()
         .with_accessibility_check(false)
         .build_ui_state(
-            |ui, (ed, prefs)| {
-                let _ = image_panel::render(ui, ed, prefs);
+            |ui, (ed, prefs, lib)| {
+                let _ = image_panel::render(ui, ed, prefs, lib);
             },
-            (ed, AppPrefs::default()),
+            (ed, AppPrefs::default(), qs_editor::styles::Library::default()),
         );
     h.set_size(egui::Vec2::new(300.0, 700.0));
     h.run();
@@ -64,6 +64,33 @@ fn clicking_variant_and_frame_chips_updates_the_document() {
     assert_eq!(panel_of(&h).doc().effects.background.as_ref().unwrap().aspect, 0.0);
     h.get_by_label("9:16").click();
     h.run();
+
+    // save the current look, change it, apply the look back — all by click
+    h.get_by_label("Save").click();
+    h.run();
+    h.get_by_label("Color").click();
+    h.run();
+    assert_eq!(
+        panel_of(&h).doc().effects.background.as_ref().unwrap().variant,
+        BgVariant::Color
+    );
+    h.get_by_label("Apply").click();
+    h.run();
+    {
+        let bg = panel_of(&h).doc().effects.background.as_ref().unwrap();
+        assert_eq!(bg.variant, BgVariant::Gradient);
+        assert!((bg.aspect - 9.0 / 16.0).abs() < 0.001);
+    }
+    // and the apply is a single undo step
+    {
+        let (ed, _, _) = h.state_mut();
+        assert!(ed.undo());
+        assert_eq!(
+            ed.doc().effects.background.as_ref().unwrap().variant,
+            BgVariant::Color
+        );
+        ed.undo(); // restore for the export check
+    }
 
     // export matches preview: portrait output, content uncropped
     let base = RgbaImage::from_pixel(400, 200, Rgba([9, 9, 9, 255]));

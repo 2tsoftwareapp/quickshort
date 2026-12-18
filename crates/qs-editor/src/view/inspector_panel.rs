@@ -333,7 +333,7 @@ impl EditorApp {
                                 });
                                 ui.add_space(qs_theme::space::SM as f32);
                             }
-                            let changed = image_panel::render(ui, &mut self.doc.editor, &mut self.prefs);
+                            let changed = image_panel::render(ui, &mut self.doc.editor, &mut self.prefs, &mut self.styles);
                             ui.add_space(qs_theme::space::SM as f32);
                             crate::components::card(ui, |ui| {
                                 crate::components::section_header(ui, "Quick Actions");
