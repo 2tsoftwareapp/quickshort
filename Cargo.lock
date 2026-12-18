@@ -4193,6 +4193,7 @@ dependencies = [
  "qs-capture",
  "qs-core",
  "qs-doc",
+ "qs-edit",
  "qs-library",
  "qs-ocr",
  "qs-overlay",
@@ -4270,7 +4271,9 @@ dependencies = [
 name = "qs-edit"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "image",
+ "qs-core",
  "qs-doc",
  "qs-render",
 ]

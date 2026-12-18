@@ -9,3 +9,5 @@ description = "Headless editing engine: tools, selection, handles, undo/redo, te
 qs-doc.workspace = true
 qs-render.workspace = true
 image.workspace = true
+anyhow.workspace = true
+qs-core.workspace = true

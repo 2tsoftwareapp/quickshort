@@ -12,6 +12,7 @@ mod history;
 mod ops;
 mod transform;
 
+pub mod diff;
 pub mod hit;
 pub mod simplify;
 pub mod trim;
