@@ -22,6 +22,7 @@ mod ipc_linux;
 #[cfg(target_os = "linux")]
 mod linux_notify;
 mod oneshot;
+mod meter;
 mod pin;
 mod quick_access;
 mod record;

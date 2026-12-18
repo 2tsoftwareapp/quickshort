@@ -16,11 +16,12 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId, WindowLevel};
 
+use crate::meter::Meter;
 use crate::settings::system_font;
 use crate::ui::{card_chrome, disc, pill};
 use crate::widgets::Txt;
 
-const W: f64 = 338.0;
+const W: f64 = 376.0;
 const H: f64 = 46.0;
 /// 3-2-1 before the capture starts — the "get ready" beat from #124.
 const COUNTDOWN_S: u64 = 3;
@@ -29,7 +30,9 @@ const RESTART: (f64, f64, f64, f64) = (64.0, 10.0, 58.0, 26.0);
 const PAUSE: (f64, f64, f64, f64) = (126.0, 10.0, 54.0, 26.0);
 const DOT_X: f64 = 194.0;
 const LABEL_X: f64 = 206.0;
-const STOP: (f64, f64, f64, f64) = (278.0, 10.0, 52.0, 26.0);
+const STOP: (f64, f64, f64, f64) = (316.0, 10.0, 52.0, 26.0);
+/// Audio level bar between the clock and Stop — 10×22 px track.
+const METER: (f64, f64, f64, f64) = (294.0, 12.0, 10.0, 22.0);
 
 /// What a click on the bar asked for — the host maps it onto the
 /// recording control flags.
@@ -64,13 +67,15 @@ pub struct RecStop {
     phase: Phase,
     /// 1=Cancel 2=Restart 3=Pause 4=Stop
     hover: u8,
+    /// live audio level taps (#123); dropped (ffmpeg killed) with the bar
+    meter: Meter,
 }
 
 impl RecStop {
     /// Docked at `pos` (a `config::POPUP_POS` key) on the primary monitor,
     /// starting in the countdown phase — `pump()` reports `start` when it
     /// reaches zero.
-    pub fn open(el: &ActiveEventLoop, pos: &str) -> Result<Self> {
+    pub fn open(el: &ActiveEventLoop, pos: &str, meter: Meter) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
             .with_transparent(crate::widgets::popup_transparent())
@@ -92,6 +97,7 @@ impl RecStop {
                 until: Instant::now() + Duration::from_secs(COUNTDOWN_S),
             },
             hover: 0,
+            meter,
         })
     }
 
@@ -258,6 +264,18 @@ impl RecStop {
             format!("REC {}:{:02}", secs / 60, secs % 60)
         };
         t.draw(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
+
+        // level meter (#123): quiet bar that fills bottom-up; a frozen
+        // empty bar while audio is on tells the user the source is dead
+        let lv = self.meter.value();
+        let track = qs_theme::pal().control;
+        pill(&mut cv, METER, METER.3 / 2.0, track, track, 1.0);
+        if lv > 0.01 {
+            let fh = (METER.3 * lv as f64).max(3.0);
+            let fr = (METER.0, METER.1 + METER.3 - fh, METER.2, fh);
+            let fg = qs_theme::accent();
+            pill(&mut cv, fr, (METER.2 / 2.0).min(fh / 2.0), fg, fg, 1.0);
+        }
 
         let hover = self.hover;
         Self::button(&mut cv, &t, CANCEL, "Cancel", 1, hover, false);

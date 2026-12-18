@@ -591,7 +591,8 @@ impl ApplicationHandler<HostEvent> for Host {
             if action == qs_overlay::Action::Record {
                 // without the control bar there'd be no way to end the
                 // recording — refuse to start instead of capturing forever
-                let r = match crate::recstop::RecStop::open(el, &self.cfg.popup_pos) {
+                let meter = crate::meter::Meter::start_for(&self.cfg.record_opts());
+                let r = match crate::recstop::RecStop::open(el, &self.cfg.popup_pos, meter) {
                     Ok(r) => r,
                     Err(e) => {
                         self.toast_done(el, format!("Recording failed: {e:#}"), false);

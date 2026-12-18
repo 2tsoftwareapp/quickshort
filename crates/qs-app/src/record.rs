@@ -229,7 +229,7 @@ enum Hw {
 /// through avfoundation's audio device 0, Linux through PulseAudio/
 /// pipewire-pulse. Windows dshow needs a device *name*, which we can't
 /// enumerate here — unsupported for now, the flag just doesn't apply.
-fn mic_input_args() -> Option<Vec<&'static str>> {
+pub(crate) fn mic_input_args() -> Option<Vec<&'static str>> {
     #[cfg(target_os = "macos")]
     {
         Some(vec!["-f", "avfoundation", "-i", ":0"])
@@ -250,7 +250,7 @@ fn mic_input_args() -> Option<Vec<&'static str>> {
 /// macOS has no ffmpeg-visible system source (ScreenCaptureKit audio or
 /// a virtual device like BlackHole would be needed); Windows needs a
 /// WASAPI-loopback-capable ffmpeg — both unsupported for now.
-fn sysaudio_input_args() -> Option<Vec<&'static str>> {
+pub(crate) fn sysaudio_input_args() -> Option<Vec<&'static str>> {
     #[cfg(target_os = "linux")]
     {
         Some(vec!["-f", "pulse", "-i", "default.monitor"])
