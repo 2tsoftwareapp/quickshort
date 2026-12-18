@@ -140,84 +140,88 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         p,
         cv,
         400.0,
-        "Options",
-        "Additional settings for capture and workflow.",
+        "Recording",
+        "Frame rate, quality and size of screen recordings.",
     );
-    let c = card(CX, 434.0, 1);
-    p.card(cv, c);
-    switch_row(
+    let c = card(CX, 434.0, 3);
+    p.card_rows(cv, c, 3);
+
+    // row 1: frame rate
+    let r = (c.0, c.1, c.2, ROW);
+    row_label(
         p,
         cv,
-        v,
-        hits,
-        c,
-        (Glyph::Bolt, "Launch at login", "Start Quickshort when you log in"),
-        Sw::Login,
+        r,
+        Glyph::Bolt,
+        "Frame rate",
+        "Higher is smoother motion, larger files",
     );
-
-    // recent captures
-    p.text(cv, CX, 520.0, 14.0, "Recent captures", pal().fg);
-    let va = (CX + CW - 84.0, 508.0, 84.0, 24.0);
-    p.text(
+    let fb = slot(r.1, 130.0);
+    let label = match v.cfg.record_fps {
+        24 => "24 fps",
+        30 => "30 fps",
+        60 => "60 fps",
+        _ => "15 fps",
+    };
+    dropdown_btn(
+        p,
         cv,
-        va.0 + (va.2 - p.text_w("Open folder ›", 11.5)) / 2.0,
-        521.0,
-        11.5,
-        "Open folder ›",
-        if v.hover == Some(Hit::ViewAll) {
-            pal().fg
-        } else {
-            p.accent_deep
-        },
+        fb,
+        label,
+        v.drop_open == Some(Drop::RecFps),
+        v.hover == Some(Hit::Drop(Drop::RecFps)),
     );
-    hits.push((va, Hit::ViewAll));
-    if v.recents.is_empty() {
-        p.text(
-            cv,
-            CX,
-            566.0,
-            12.0,
-            "No captures yet — your latest shots will show up here.",
-            pal().fg_dim,
-        );
-    }
-    for (i, path) in v.recents.iter().enumerate() {
-        let x = CX + i as f64 * (THUMB_W + 14.0);
-        let tr = (x, 542.0, THUMB_W, THUMB_H);
-        if v.hover == Some(Hit::Recent(i)) {
-            p.fill(
-                cv,
-                (tr.0 - 3.0, tr.1 - 3.0, tr.2 + 6.0, tr.3 + 6.0),
-                8.0,
-                pal().surface_hover,
-                1.0,
-            );
-        }
-        p.thumb(cv, tr, v.thumbs.get(i).and_then(|t| t.as_ref()));
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let display_name = name.strip_prefix("quickshort-").unwrap_or(&name);
-        p.text(
-            cv,
-            x,
-            tr.1 + tr.3 + 14.0,
-            10.5,
-            &truncate_head(display_name, 18),
-            pal().fg_dim,
-        );
-        p.text(
-            cv,
-            x,
-            tr.1 + tr.3 + 28.0,
-            10.0,
-            &age_label(path),
-            pal().fg_faint,
-        );
-        hits.push((
-            (tr.0 - 3.0, tr.1 - 3.0, tr.2 + 6.0, tr.3 + 34.0),
-            Hit::Recent(i),
-        ));
-    }
+    hits.push((fb, Hit::Drop(Drop::RecFps)));
+
+    // row 2: quality ladder
+    let r = (c.0, c.1 + ROW, c.2, ROW);
+    row_label(
+        p,
+        cv,
+        r,
+        Glyph::Drop,
+        "Quality",
+        "Higher quality means larger files",
+    );
+    let qb = slot(r.1, 130.0);
+    let label = match v.cfg.record_quality.as_str() {
+        "small" => "Small file",
+        "high" => "High quality",
+        _ => "Balanced",
+    };
+    dropdown_btn(
+        p,
+        cv,
+        qb,
+        label,
+        v.drop_open == Some(Drop::RecQuality),
+        v.hover == Some(Hit::Drop(Drop::RecQuality)),
+    );
+    hits.push((qb, Hit::Drop(Drop::RecQuality)));
+
+    // row 3: output size cap
+    let r = (c.0, c.1 + 2.0 * ROW, c.2, ROW);
+    row_label(
+        p,
+        cv,
+        r,
+        Glyph::Display,
+        "Max resolution",
+        "Scale the video down, keeping its aspect",
+    );
+    let sb = slot(r.1, 130.0);
+    let label = match v.cfg.record_size.as_str() {
+        "1080p" => "1080p",
+        "720p" => "720p",
+        _ => "Native",
+    };
+    dropdown_btn(
+        p,
+        cv,
+        sb,
+        label,
+        v.drop_open == Some(Drop::RecSize),
+        v.hover == Some(Hit::Drop(Drop::RecSize)),
+    );
+    hits.push((sb, Hit::Drop(Drop::RecSize)));
 }

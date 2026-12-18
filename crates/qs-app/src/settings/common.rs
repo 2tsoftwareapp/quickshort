@@ -35,6 +35,31 @@ pub(super) fn drop_state(cfg: &Config, d: Drop) -> (Vec<&'static str>, usize) {
                 .position(|(k, _)| *k == cfg.theme)
                 .unwrap_or(0),
         ),
+        Drop::RecFps => (
+            vec!["15 fps", "24 fps", "30 fps", "60 fps"],
+            match cfg.record_fps {
+                24 => 1,
+                30 => 2,
+                60 => 3,
+                _ => 0,
+            },
+        ),
+        Drop::RecQuality => (
+            vec!["Small file", "Balanced", "High quality"],
+            match cfg.record_quality.as_str() {
+                "small" => 0,
+                "high" => 2,
+                _ => 1,
+            },
+        ),
+        Drop::RecSize => (
+            vec!["Native", "1080p", "720p"],
+            match cfg.record_size.as_str() {
+                "1080p" => 1,
+                "720p" => 2,
+                _ => 0,
+            },
+        ),
         Drop::AfterCapture => (
             AFTER_CAPTURE.iter().map(|(_, l)| *l).collect(),
             AFTER_CAPTURE
@@ -145,6 +170,13 @@ pub(super) fn drop_apply(cfg: &mut Config, d: Drop, i: usize) {
                 .map(|(k, _)| *k)
                 .unwrap_or(AFTER_CAPTURE[0].0)
                 .into();
+        }
+        Drop::RecFps => cfg.record_fps = [15u32, 24, 30, 60][i.min(3)],
+        Drop::RecQuality => {
+            cfg.record_quality = ["small", "balanced", "high"][i.min(2)].into();
+        }
+        Drop::RecSize => {
+            cfg.record_size = ["native", "1080p", "720p"][i.min(2)].into();
         }
     }
 }

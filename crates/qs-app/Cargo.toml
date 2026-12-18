@@ -43,6 +43,7 @@ pbkdf2 = "0.13"
 qs-edit.workspace = true
 
 [dev-dependencies]
+toml_edit = { version = "0.25", features = ["serde"] }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

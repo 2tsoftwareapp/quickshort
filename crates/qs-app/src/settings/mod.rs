@@ -92,6 +92,9 @@ enum Drop {
     PopupPos,
     AfterCapture,
     Theme,
+    RecFps,
+    RecQuality,
+    RecSize,
 }
 
 #[derive(Clone, Copy, PartialEq)]

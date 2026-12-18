@@ -46,8 +46,21 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     );
     hits.push((mb, Hit::Drop(Drop::RecentN)));
 
-    section_title(p, cv, 344.0, "Reset", "Restore every setting to defaults.");
+    section_title(p, cv, 344.0, "System", "How Quickshort integrates with the OS.");
     let c = card(CX, 378.0, 1);
+    p.card(cv, c);
+    switch_row(
+        p,
+        cv,
+        v,
+        hits,
+        c,
+        (Glyph::Bolt, "Launch at login", "Start Quickshort when you log in"),
+        Sw::Login,
+    );
+
+    section_title(p, cv, 478.0, "Reset", "Restore every setting to defaults.");
+    let c = card(CX, 512.0, 1);
     p.card(cv, c);
     row_label(
         p,

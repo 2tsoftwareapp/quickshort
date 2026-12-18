@@ -114,6 +114,73 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     if let Some(m) = v.clean_msg {
         p.text(cv, CX + 8.0, c.1 + c.3 + 26.0, 11.5, m, pal().fg_dim);
     }
+
+    // recent captures — moved from the Capture page, which made room for
+    // the Recording section; they are files on disk, so they live here
+    p.text(cv, CX, 486.0, 14.0, "Recent captures", pal().fg);
+    let va = (CX + CW - 84.0, 474.0, 84.0, 24.0);
+    p.text(
+        cv,
+        va.0 + (va.2 - p.text_w("Open folder ›", 11.5)) / 2.0,
+        487.0,
+        11.5,
+        "Open folder ›",
+        if v.hover == Some(Hit::ViewAll) {
+            pal().fg
+        } else {
+            p.accent_deep
+        },
+    );
+    hits.push((va, Hit::ViewAll));
+    if v.recents.is_empty() {
+        p.text(
+            cv,
+            CX,
+            532.0,
+            12.0,
+            "No captures yet — your latest shots will show up here.",
+            pal().fg_dim,
+        );
+    }
+    for (i, path) in v.recents.iter().enumerate() {
+        let x = CX + i as f64 * (THUMB_W + 14.0);
+        let tr = (x, 508.0, THUMB_W, THUMB_H);
+        if v.hover == Some(Hit::Recent(i)) {
+            p.fill(
+                cv,
+                (tr.0 - 3.0, tr.1 - 3.0, tr.2 + 6.0, tr.3 + 6.0),
+                8.0,
+                pal().surface_hover,
+                1.0,
+            );
+        }
+        p.thumb(cv, tr, v.thumbs.get(i).and_then(|t| t.as_ref()));
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let display_name = name.strip_prefix("quickshort-").unwrap_or(&name);
+        p.text(
+            cv,
+            x,
+            tr.1 + tr.3 + 14.0,
+            10.5,
+            &truncate_head(display_name, 18),
+            pal().fg_dim,
+        );
+        p.text(
+            cv,
+            x,
+            tr.1 + tr.3 + 28.0,
+            10.0,
+            &age_label(path),
+            pal().fg_faint,
+        );
+        hits.push((
+            (tr.0 - 3.0, tr.1 - 3.0, tr.2 + 6.0, tr.3 + 34.0),
+            Hit::Recent(i),
+        ));
+    }
 }
 
 fn human_bytes(b: u64) -> String {
