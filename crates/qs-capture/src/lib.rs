@@ -51,6 +51,8 @@ pub fn set_show_clicks(on: bool) {
     SHOW_CLICKS.store(on, Ordering::Release);
 }
 
+pub mod bubble;
+pub mod cam;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

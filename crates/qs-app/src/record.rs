@@ -18,7 +18,7 @@ use std::time::Duration;
 /// Recording tunables from Settings → Capture. `Default` reproduces the
 /// original fixed behaviour exactly (15 fps, libx264 crf 23, native size),
 /// so an upgrade with no config change records bit-for-bit the same way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecOpts {
     pub fps: u64,
     /// libx264 quality — also the input of the hw-encoder bitrate heuristic.
@@ -30,6 +30,10 @@ pub struct RecOpts {
     pub mic: bool,
     /// Draw a ring at each click (macOS 15+; other platforms ignore it).
     pub clicks: bool,
+    /// Composite a webcam bubble onto every frame (macOS/Linux). When
+    /// the camera can't be opened the recording silently goes ahead
+    /// without it.
+    pub cam: Option<qs_capture::bubble::Bubble>,
 }
 
 impl Default for RecOpts {
@@ -40,6 +44,7 @@ impl Default for RecOpts {
             max_h: None,
             mic: false,
             clicks: true,
+            cam: None,
         }
     }
 }
@@ -80,6 +85,10 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
     let live = qs_capture::record_start(sel)?;
     let crop = crop_px(sel, live.logical, live.scale);
     let enc = Encoder::spawn(dir, crop.2, crop.3, opts, ctl.cancel.clone())?;
+    // Screen+Cam (#128): a `None` cam just means "no webcam reached" —
+    // the recording continues bubble-free instead of failing.
+    let cam = opts.cam.and_then(|_| qs_capture::cam::Cam::start(None));
+    let bubble = opts.cam.filter(|_| cam.is_some());
     let rx = live.frames();
 
     let mut first = None;
@@ -97,7 +106,7 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
         }
         let frame = match newest {
             Some(img) => {
-                let f = crop_frame(&img, crop);
+                let mut f = crop_frame(&img, crop);
                 // a short frame would desync the rawvideo stream — ffmpeg
                 // was told exactly crop.2×crop.3, so bail instead of
                 // writing a corrupt packet
@@ -109,6 +118,9 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
                         crop.2,
                         crop.3
                     );
+                }
+                if let (Some(b), Some(c)) = (bubble, cam.as_ref().and_then(|c| c.latest())) {
+                    qs_capture::bubble::draw(&mut f, &c, &b);
                 }
                 if first.is_none() {
                     first = Some(f.clone());
