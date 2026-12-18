@@ -53,6 +53,7 @@ pub fn set_show_clicks(on: bool) {
 
 pub mod bubble;
 pub mod cam;
+pub mod os_snap;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

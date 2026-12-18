@@ -534,9 +534,24 @@ impl Session {
         }
     }
 
-    /// Smart Snap: the rect bordered by the nearest strong edges around
-    /// the cursor, in virtual (logical) coords.
+    /// Smart Snap (#84): the window under the cursor from the OS when
+    /// the platform can answer (SCK on macOS, hyprctl/swaymsg on
+    /// Wayland), else the rect bordered by the nearest strong edges in
+    /// the frozen pixels. Virtual (logical) coords either way.
     fn smart_snap(&self) -> Option<Rect> {
+        if let Some(r) =
+            qs_capture::os_snap::window_at(self.cursor.x as f64, self.cursor.y as f64)
+        {
+            // OS answers in screen-global logical coords; keep only the
+            // part overlapping the captured canvas — anything else means
+            // the coordinate spaces disagree and the edge fallback is
+            // the honest answer.
+            if let Some(hit) = self.bounds.intersection(&r) {
+                if hit.w >= 16 && hit.h >= 16 {
+                    return Some(hit);
+                }
+            }
+        }
         if self.bright.is_empty() {
             return None;
         }

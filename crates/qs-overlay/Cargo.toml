@@ -8,6 +8,7 @@ license.workspace = true
 log.workspace = true
 anyhow.workspace = true
 image.workspace = true
+qs-capture.workspace = true
 qs-core.workspace = true
 qs-doc.workspace = true
 qs-icons.workspace = true
