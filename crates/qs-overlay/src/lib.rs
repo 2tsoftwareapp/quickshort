@@ -1584,6 +1584,237 @@ impl Session {
         Ok(())
     }
 
+    /// All pressed-key handling, extracted verbatim from the event loop so
+    /// integration tests can drive the same path without a compositor.
+    /// `i` is the focused window's index — only used for cursor shape.
+    fn key_pressed(&mut self, key: &winit::keyboard::Key, i: usize) {
+            if matches!(key, Key::Named(NamedKey::Space)) {
+                self.space_down = true;
+            }
+            // text tool owns the keyboard while a Text annotation is
+            // live: a real editing box — caret, selection, arrows,
+            // ⌘A; Enter commits, Esc drops the draft
+            if matches!(self.active, Some(Annotation::Text { .. })) {
+                match &key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.active = None;
+                        self.draft = None;
+                        self.preedit.clear();
+                        self.ime_seen = false;
+                    }
+                    Key::Named(NamedKey::Enter) => self.commit_annot(),
+                    Key::Named(NamedKey::Backspace) => self.edit_backspace(),
+                    Key::Named(NamedKey::Delete) => self.edit_delete(),
+                    Key::Named(NamedKey::ArrowLeft) => self.edit_move(true),
+                    Key::Named(NamedKey::ArrowRight) => self.edit_move(false),
+                    Key::Named(NamedKey::Space) => self.edit_insert(" "),
+                    Key::Character(c)
+                        if (self.mods.super_key() || self.mods.control_key())
+                            && c.as_str() == "a" =>
+                    {
+                        self.edit_select_all()
+                    }
+                    Key::Character(s) if !self.mods.super_key() && !self.mods.control_key() => {
+                        self.edit_insert(s.as_str());
+                    }
+                    _ => {}
+                }
+                self.dirty = true;
+                return;
+            }
+            // exact-size type-in owns the keyboard while live: digits
+            // fill W then H, X/Tab hops fields, Enter applies, Esc drops
+            if self.size_input.is_some() {
+                match &key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.size_input = None;
+                    }
+                    Key::Named(NamedKey::Enter) => {
+                        // incomplete input stays open rather than
+                        // vanishing — losing typed digits is worse
+                        let parsed = self
+                            .size_input
+                            .as_ref()
+                            .and_then(|(w, h, _)| toolbar::parse_size(w, h));
+                        if let Some((w, h)) = parsed {
+                            self.size_input = None;
+                            self.apply_size(w, h);
+                        }
+                    }
+                    Key::Named(NamedKey::Backspace) => {
+                        if let Some((w, h, on_h)) = &mut self.size_input {
+                            if *on_h {
+                                if h.pop().is_none() {
+                                    *on_h = false;
+                                }
+                            } else {
+                                w.pop();
+                            }
+                        }
+                    }
+                    Key::Named(NamedKey::Tab) => {
+                        if let Some((w, _, on_h)) = &mut self.size_input {
+                            if !w.is_empty() {
+                                *on_h = true;
+                            }
+                        }
+                    }
+                    Key::Character(c) if !self.mods.super_key() && !self.mods.control_key() => {
+                        if let Some((w, h, on_h)) = &mut self.size_input {
+                            for ch in c.chars() {
+                                if ch.is_ascii_digit() {
+                                    let f = if *on_h { &mut *h } else { &mut *w };
+                                    // 5 digits is past any real screen
+                                    if f.len() < 5 {
+                                        f.push(ch);
+                                    }
+                                } else if matches!(ch, 'x' | 'X' | '\u{d7}' | '*' | ' ')
+                                    && !w.is_empty()
+                                {
+                                    *on_h = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.relayout_sizebar();
+                self.dirty = true;
+                return;
+            }
+            // arrows nudge the selection 1px (Shift = 10px); Alt+arrows
+            // resize it at the bottom-right edge instead of moving it
+            if self.sel.is_some() && !self.mods.super_key() && !self.mods.control_key() {
+                let step = if self.mods.shift_key() { 10 } else { 1 };
+                let resize = self.mods.alt_key();
+                let delta = match &key {
+                    Key::Named(NamedKey::ArrowLeft) => Some((-step, 0)),
+                    Key::Named(NamedKey::ArrowRight) => Some((step, 0)),
+                    Key::Named(NamedKey::ArrowUp) => Some((0, -step)),
+                    Key::Named(NamedKey::ArrowDown) => Some((0, step)),
+                    _ => None,
+                };
+                if let Some((dx, dy)) = delta {
+                    self.nudge_sel(dx, dy, resize);
+                    return;
+                }
+            }
+            // a digit starts the exact-size type-in (digits are free of
+            // every tool and action binding)
+            if !self.mods.super_key() && !self.mods.control_key() && !self.mods.alt_key() {
+                if let Key::Character(c) = &key {
+                    if c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty() {
+                        self.size_input = Some((c.to_string(), String::new(), false));
+                        self.relayout_sizebar();
+                        self.dirty = true;
+                        return;
+                    }
+                }
+            }
+            // Esc mid-grab: cancel the move, keep the annotation
+            if matches!(key, Key::Named(NamedKey::Escape))
+                && self.grabbed.is_some()
+            {
+                if let Some(g) = self.grabbed.take() {
+                    self.annots.insert(g.idx, g.before);
+                    self.after_edit();
+                }
+                return;
+            }
+            // Select tool: Esc deselects, Delete/Backspace removes it
+            if let Some(i) = self.selected {
+                match &key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.selected = None;
+                        self.dirty = true;
+                        return;
+                    }
+                    Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) => {
+                        let annot = self.annots.remove(i);
+                        self.ops.push(Op::Remove { idx: i, annot });
+                        self.redo.clear();
+                        self.after_edit();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(key, Key::Named(NamedKey::Escape)) {
+                self.finish(None);
+                return;
+            }
+            // Copy key before any selection: copy the colour under the
+            // pointer. No tool or action key is live yet, so it can't
+            // shadow one.
+            if self.sel.is_none() && self.anchor.is_none() {
+                if let Key::Character(c) = &key {
+                    let ch = c.chars().next().map(|c| c.to_ascii_lowercase());
+                    let plain = !self.mods.super_key() && !self.mods.control_key();
+                    if ch == Some(self.prefs.keys.copy) && plain {
+                        if let Some(rgb) = self.hover_pixel() {
+                            self.picked = Some(hex(rgb));
+                            self.done = true;
+                        }
+                        return;
+                    }
+                }
+            }
+            // Enter = Done, the highlighted primary button (copy + save)
+            if matches!(key, Key::Named(NamedKey::Enter))
+                && self.sel.is_some()
+                && self.toolbar.is_some()
+            {
+                self.commit_annot();
+                self.finish(Some(Action::Copy));
+                return;
+            }
+            // Toolbar actions — same keys as the buttons. Ctrl/⌘+key is
+            // the documented path; plain keys (S/C/…) work too so Linux
+            // users aren't stuck when they skip the modifier.
+            if self.sel.is_some() && self.toolbar.is_some() {
+                if let Key::Character(c) = &key {
+                    let Some(ch) = c.chars().next().map(|c| c.to_ascii_lowercase()) else {
+                        return;
+                    };
+                    let modded = self.mods.super_key() || self.mods.control_key();
+                    if modded && ch == self.prefs.keys.undo {
+                        if self.mods.shift_key() {
+                            self.redo();
+                        } else {
+                            self.undo();
+                        }
+                        return;
+                    }
+                    // save/copy: plain S/C or Ctrl/⌘+key; rest need modifier
+                    let k = &self.prefs.keys;
+                    let act = if ch == k.save {
+                        Some(Action::Save)
+                    } else if ch == k.copy {
+                        Some(Action::Copy)
+                    } else if ch == k.edit {
+                        Some(Action::Edit)
+                    } else if modded {
+                        match ch {
+                            x if x == k.ocr => Some(Action::Ocr),
+                            x if x == k.share => Some(Action::Share),
+                            x if x == k.scroll => Some(Action::Scroll),
+                            x if x == k.record => Some(Action::Record),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(a) = act {
+                        log::info!("overlay action: {a:?} (key '{ch}')");
+                        self.finish(Some(a));
+                    } else if let Some(t) = toolbar::tool_from_key(ch).filter(|_| !modded) {
+                        self.commit_annot();
+                        self.set_tool(Some(t), i);
+                    }
+                }
+            }
+    }
+
     fn window_event(&mut self, id: WindowId, event: WindowEvent) {
         if self.done {
             return;
@@ -1941,231 +2172,7 @@ impl Session {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if matches!(event.logical_key, Key::Named(NamedKey::Space)) {
-                    self.space_down = true;
-                }
-                // text tool owns the keyboard while a Text annotation is
-                // live: a real editing box — caret, selection, arrows,
-                // ⌘A; Enter commits, Esc drops the draft
-                if matches!(self.active, Some(Annotation::Text { .. })) {
-                    match &event.logical_key {
-                        Key::Named(NamedKey::Escape) => {
-                            self.active = None;
-                            self.draft = None;
-                            self.preedit.clear();
-                            self.ime_seen = false;
-                        }
-                        Key::Named(NamedKey::Enter) => self.commit_annot(),
-                        Key::Named(NamedKey::Backspace) => self.edit_backspace(),
-                        Key::Named(NamedKey::Delete) => self.edit_delete(),
-                        Key::Named(NamedKey::ArrowLeft) => self.edit_move(true),
-                        Key::Named(NamedKey::ArrowRight) => self.edit_move(false),
-                        Key::Named(NamedKey::Space) => self.edit_insert(" "),
-                        Key::Character(c)
-                            if (self.mods.super_key() || self.mods.control_key())
-                                && c.as_str() == "a" =>
-                        {
-                            self.edit_select_all()
-                        }
-                        Key::Character(s) if !self.mods.super_key() && !self.mods.control_key() => {
-                            self.edit_insert(s.as_str());
-                        }
-                        _ => {}
-                    }
-                    self.dirty = true;
-                    return;
-                }
-                // exact-size type-in owns the keyboard while live: digits
-                // fill W then H, X/Tab hops fields, Enter applies, Esc drops
-                if self.size_input.is_some() {
-                    match &event.logical_key {
-                        Key::Named(NamedKey::Escape) => {
-                            self.size_input = None;
-                        }
-                        Key::Named(NamedKey::Enter) => {
-                            // incomplete input stays open rather than
-                            // vanishing — losing typed digits is worse
-                            let parsed = self
-                                .size_input
-                                .as_ref()
-                                .and_then(|(w, h, _)| toolbar::parse_size(w, h));
-                            if let Some((w, h)) = parsed {
-                                self.size_input = None;
-                                self.apply_size(w, h);
-                            }
-                        }
-                        Key::Named(NamedKey::Backspace) => {
-                            if let Some((w, h, on_h)) = &mut self.size_input {
-                                if *on_h {
-                                    if h.pop().is_none() {
-                                        *on_h = false;
-                                    }
-                                } else {
-                                    w.pop();
-                                }
-                            }
-                        }
-                        Key::Named(NamedKey::Tab) => {
-                            if let Some((w, _, on_h)) = &mut self.size_input {
-                                if !w.is_empty() {
-                                    *on_h = true;
-                                }
-                            }
-                        }
-                        Key::Character(c) if !self.mods.super_key() && !self.mods.control_key() => {
-                            if let Some((w, h, on_h)) = &mut self.size_input {
-                                for ch in c.chars() {
-                                    if ch.is_ascii_digit() {
-                                        let f = if *on_h { &mut *h } else { &mut *w };
-                                        // 5 digits is past any real screen
-                                        if f.len() < 5 {
-                                            f.push(ch);
-                                        }
-                                    } else if matches!(ch, 'x' | 'X' | '\u{d7}' | '*' | ' ')
-                                        && !w.is_empty()
-                                    {
-                                        *on_h = true;
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    self.relayout_sizebar();
-                    self.dirty = true;
-                    return;
-                }
-                // arrows nudge the selection 1px (Shift = 10px); Alt+arrows
-                // resize it at the bottom-right edge instead of moving it
-                if self.sel.is_some() && !self.mods.super_key() && !self.mods.control_key() {
-                    let step = if self.mods.shift_key() { 10 } else { 1 };
-                    let resize = self.mods.alt_key();
-                    let delta = match &event.logical_key {
-                        Key::Named(NamedKey::ArrowLeft) => Some((-step, 0)),
-                        Key::Named(NamedKey::ArrowRight) => Some((step, 0)),
-                        Key::Named(NamedKey::ArrowUp) => Some((0, -step)),
-                        Key::Named(NamedKey::ArrowDown) => Some((0, step)),
-                        _ => None,
-                    };
-                    if let Some((dx, dy)) = delta {
-                        self.nudge_sel(dx, dy, resize);
-                        return;
-                    }
-                }
-                // a digit starts the exact-size type-in (digits are free of
-                // every tool and action binding)
-                if !self.mods.super_key() && !self.mods.control_key() && !self.mods.alt_key() {
-                    if let Key::Character(c) = &event.logical_key {
-                        if c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty() {
-                            self.size_input = Some((c.to_string(), String::new(), false));
-                            self.relayout_sizebar();
-                            self.dirty = true;
-                            return;
-                        }
-                    }
-                }
-                // Esc mid-grab: cancel the move, keep the annotation
-                if matches!(event.logical_key, Key::Named(NamedKey::Escape))
-                    && self.grabbed.is_some()
-                {
-                    if let Some(g) = self.grabbed.take() {
-                        self.annots.insert(g.idx, g.before);
-                        self.after_edit();
-                    }
-                    return;
-                }
-                // Select tool: Esc deselects, Delete/Backspace removes it
-                if let Some(i) = self.selected {
-                    match &event.logical_key {
-                        Key::Named(NamedKey::Escape) => {
-                            self.selected = None;
-                            self.dirty = true;
-                            return;
-                        }
-                        Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) => {
-                            let annot = self.annots.remove(i);
-                            self.ops.push(Op::Remove { idx: i, annot });
-                            self.redo.clear();
-                            self.after_edit();
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                    self.finish(None);
-                    return;
-                }
-                // Copy key before any selection: copy the colour under the
-                // pointer. No tool or action key is live yet, so it can't
-                // shadow one.
-                if self.sel.is_none() && self.anchor.is_none() {
-                    if let Key::Character(c) = &event.logical_key {
-                        let ch = c.chars().next().map(|c| c.to_ascii_lowercase());
-                        let plain = !self.mods.super_key() && !self.mods.control_key();
-                        if ch == Some(self.prefs.keys.copy) && plain {
-                            if let Some(rgb) = self.hover_pixel() {
-                                self.picked = Some(hex(rgb));
-                                self.done = true;
-                            }
-                            return;
-                        }
-                    }
-                }
-                // Enter = Done, the highlighted primary button (copy + save)
-                if matches!(event.logical_key, Key::Named(NamedKey::Enter))
-                    && self.sel.is_some()
-                    && self.toolbar.is_some()
-                {
-                    self.commit_annot();
-                    self.finish(Some(Action::Copy));
-                    return;
-                }
-                // Toolbar actions — same keys as the buttons. Ctrl/⌘+key is
-                // the documented path; plain keys (S/C/…) work too so Linux
-                // users aren't stuck when they skip the modifier.
-                if self.sel.is_some() && self.toolbar.is_some() {
-                    if let Key::Character(c) = &event.logical_key {
-                        let Some(ch) = c.chars().next().map(|c| c.to_ascii_lowercase()) else {
-                            return;
-                        };
-                        let modded = self.mods.super_key() || self.mods.control_key();
-                        if modded && ch == self.prefs.keys.undo {
-                            if self.mods.shift_key() {
-                                self.redo();
-                            } else {
-                                self.undo();
-                            }
-                            return;
-                        }
-                        // save/copy: plain S/C or Ctrl/⌘+key; rest need modifier
-                        let k = &self.prefs.keys;
-                        let act = if ch == k.save {
-                            Some(Action::Save)
-                        } else if ch == k.copy {
-                            Some(Action::Copy)
-                        } else if ch == k.edit {
-                            Some(Action::Edit)
-                        } else if modded {
-                            match ch {
-                                x if x == k.ocr => Some(Action::Ocr),
-                                x if x == k.share => Some(Action::Share),
-                                x if x == k.scroll => Some(Action::Scroll),
-                                x if x == k.record => Some(Action::Record),
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(a) = act {
-                            log::info!("overlay action: {a:?} (key '{ch}')");
-                            self.finish(Some(a));
-                        } else if let Some(t) = toolbar::tool_from_key(ch).filter(|_| !modded) {
-                            self.commit_annot();
-                            self.set_tool(Some(t), i);
-                        }
-                    }
-                }
+                self.key_pressed(&event.logical_key, i);
             }
             _ => {}
         }
@@ -2230,5 +2237,148 @@ mod tests {
         assert_eq!(ly, 390 - 20 - side - 40 + side);
         // nothing was drawn right of or below the pointer
         assert!(buf[395 * sw + 395] == 0);
+    }
+
+    // — size presets / exact entry / arrow nudge (issue #131) ————————
+
+    use winit::keyboard::{Key, NamedKey};
+
+    fn sized_session() -> Session {
+        let mut s = Session::default_state();
+        s.bounds = Rect::new(0, 0, 3840, 1080);
+        s.cursor = Point::new(960, 540);
+        s
+    }
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    fn press(s: &mut Session, k: Key) {
+        // window index 0 is only used for cursor shape on tool arms —
+        // paths under test never touch it
+        s.key_pressed(&k, 0);
+    }
+
+    fn type_size(s: &mut Session, w: &str, h: &str) {
+        for c in w.chars() {
+            press(s, ch(&c.to_string()));
+        }
+        press(s, ch("x"));
+        for c in h.chars() {
+            press(s, ch(&c.to_string()));
+        }
+    }
+
+    #[test]
+    fn typed_size_before_drag_applies_centered_on_cursor() {
+        let mut s = sized_session();
+        assert!(s.sel.is_none());
+        press(&mut s, ch("8"));
+        assert_eq!(s.size_input, Some(("8".into(), String::new(), false)));
+        press(&mut s, ch("0"));
+        press(&mut s, ch("0"));
+        press(&mut s, ch("x"));
+        assert_eq!(s.size_input, Some(("800".into(), String::new(), true)));
+        press(&mut s, ch("6"));
+        press(&mut s, ch("0"));
+        press(&mut s, ch("0"));
+        press(&mut s, Key::Named(NamedKey::Enter));
+        let sel = s.sel.expect("enter applies the size as a selection");
+        assert_eq!((sel.w, sel.h), (800, 600));
+        // centered on the cursor at (960, 540)
+        assert_eq!((sel.x, sel.y), (560, 240));
+        assert!(s.toolbar.is_some(), "selection enters the toolbar phase");
+        assert!(s.size_input.is_none());
+    }
+
+    #[test]
+    fn enter_with_incomplete_input_keeps_typing() {
+        let mut s = sized_session();
+        press(&mut s, ch("8"));
+        press(&mut s, Key::Named(NamedKey::Enter));
+        assert!(s.size_input.is_some(), "no height yet — input stays open");
+        assert!(s.sel.is_none());
+    }
+
+    #[test]
+    fn escape_cancels_the_type_in() {
+        let mut s = sized_session();
+        press(&mut s, ch("8"));
+        press(&mut s, Key::Named(NamedKey::Escape));
+        assert!(s.size_input.is_none());
+        assert!(!s.done, "the cancel eats Esc — capture still live");
+    }
+
+    #[test]
+    fn arrows_nudge_shift_steps_ten_alt_resizes() {
+        let mut s = sized_session();
+        type_size(&mut s, "800", "600");
+        press(&mut s, Key::Named(NamedKey::Enter));
+        let base = s.sel.unwrap();
+        // plain: move 1
+        press(&mut s, Key::Named(NamedKey::ArrowRight));
+        assert_eq!(s.sel.unwrap().x, base.x + 1);
+        assert_eq!(s.sel.unwrap().y, base.y);
+        assert_eq!((s.sel.unwrap().w, s.sel.unwrap().h), (800, 600));
+        // shift: move 10
+        s.mods = winit::keyboard::ModifiersState::SHIFT;
+        press(&mut s, Key::Named(NamedKey::ArrowDown));
+        assert_eq!(s.sel.unwrap().y, base.y + 10);
+        s.mods = winit::keyboard::ModifiersState::empty();
+        // alt: resize at the bottom-right edge
+        s.mods = winit::keyboard::ModifiersState::ALT;
+        press(&mut s, Key::Named(NamedKey::ArrowRight));
+        assert_eq!(s.sel.unwrap().w, 801);
+        assert_eq!(s.sel.unwrap().x, base.x + 1, "resize keeps the origin");
+        press(&mut s, Key::Named(NamedKey::ArrowUp));
+        assert_eq!(s.sel.unwrap().h, 599);
+        s.mods = winit::keyboard::ModifiersState::empty();
+    }
+
+    #[test]
+    fn nudge_clamps_at_canvas_edges() {
+        let mut s = sized_session();
+        type_size(&mut s, "800", "600");
+        press(&mut s, Key::Named(NamedKey::Enter));
+        // hammer left past the edge: selection stops at x=0, never lost
+        for _ in 0..2000 {
+            press(&mut s, Key::Named(NamedKey::ArrowLeft));
+        }
+        assert_eq!(s.sel.unwrap().x, 0);
+        assert_eq!((s.sel.unwrap().w, s.sel.unwrap().h), (800, 600));
+    }
+
+    #[test]
+    fn oversize_input_clamps_to_the_canvas() {
+        let mut s = sized_session();
+        type_size(&mut s, "99999", "99999");
+        press(&mut s, Key::Named(NamedKey::Enter));
+        let sel = s.sel.unwrap();
+        assert_eq!((sel.w, sel.h), (3840, 1080));
+        assert_eq!((sel.x, sel.y), (0, 0));
+    }
+
+    #[test]
+    fn finish_records_last_size_for_the_next_preset_row() {
+        let mut s = sized_session();
+        type_size(&mut s, "640", "480");
+        press(&mut s, Key::Named(NamedKey::Enter)); // applies size
+        press(&mut s, Key::Named(NamedKey::Enter)); // finishes (Copy)
+        assert!(s.done);
+        let (r, a, _) = s.result.as_ref().expect("a finished result");
+        assert!(matches!(a, Action::Copy));
+        assert_eq!((r.w, r.h), (640, 480));
+        assert_eq!(*LAST_SIZE.lock().unwrap(), Some((640, 480)));
+    }
+
+    #[test]
+    fn typing_digits_after_selection_replaces_the_size() {
+        let mut s = sized_session();
+        type_size(&mut s, "800", "600");
+        press(&mut s, Key::Named(NamedKey::Enter));
+        type_size(&mut s, "1152", "648");
+        press(&mut s, Key::Named(NamedKey::Enter));
+        assert_eq!((s.sel.unwrap().w, s.sel.unwrap().h), (1152, 648));
     }
 }
