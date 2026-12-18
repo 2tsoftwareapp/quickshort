@@ -110,6 +110,16 @@ pub struct Config {
     /// Draw a ring at each click in recordings (macOS 15+; ignored
     /// elsewhere).
     pub record_clicks: bool,
+    /// Composite a webcam bubble into recordings (macOS/Linux; ffmpeg
+    /// opens the default camera — no camera just records without it).
+    #[serde(default)]
+    pub record_cam: bool,
+    /// Bubble corner: "br" (default), "bl", "tr" or "tl".
+    #[serde(default)]
+    pub record_cam_corner: String,
+    /// Bubble shape: "rounded" (default), "circle" or "squircle".
+    #[serde(default)]
+    pub record_cam_shape: String,
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
@@ -185,6 +195,9 @@ impl Default for Config {
             record_size: "native".into(),
             record_mic: false,
             record_clicks: true,
+            record_cam: false,
+            record_cam_corner: String::new(),
+            record_cam_shape: String::new(),
             share_to_drive: false,
             share_e2ee: false,
             share_ttl_s: 0,
@@ -274,12 +287,27 @@ impl Config {
             "720p" => Some(720),
             _ => None,
         };
+        let cam = self.record_cam.then(|| qs_capture::bubble::Bubble {
+            corner: match self.record_cam_corner.as_str() {
+                "bl" => qs_capture::bubble::Corner::BottomLeft,
+                "tr" => qs_capture::bubble::Corner::TopRight,
+                "tl" => qs_capture::bubble::Corner::TopLeft,
+                _ => qs_capture::bubble::Corner::BottomRight,
+            },
+            shape: match self.record_cam_shape.as_str() {
+                "circle" => qs_capture::bubble::Shape::Circle,
+                "squircle" => qs_capture::bubble::Shape::Squircle,
+                _ => qs_capture::bubble::Shape::Rounded,
+            },
+            ..Default::default()
+        });
         crate::record::RecOpts {
             fps,
             crf,
             max_h,
             mic: self.record_mic,
             clicks: self.record_clicks,
+            cam,
         }
     }
 
@@ -455,7 +483,7 @@ mod tests {
     fn recording_defaults_reproduce_the_original_fixed_behaviour() {
         let cfg = Config::default();
         let opts = cfg.record_opts();
-        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, clicks: true });
+        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, clicks: true, cam: None });
 
         // a config written before the keys existed parses to the same defaults
         let cfg: Config = toml_edit::de::from_str("theme = \"light\"\n").unwrap();
@@ -472,7 +500,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.record_opts(),
-            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, clicks: true }
+            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, clicks: true, cam: None }
         );
 
         // out-of-range fps and unknown keys degrade instead of failing
