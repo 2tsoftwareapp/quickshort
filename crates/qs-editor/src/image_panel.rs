@@ -31,7 +31,12 @@ fn section(ui: &mut egui::Ui, title: &str) {
 }
 
 /// Draw the panel contents; returns true when the document changed.
-pub fn render(ui: &mut egui::Ui, editor: &mut Editor, prefs: &mut crate::prefs::AppPrefs) -> bool {
+pub fn render(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    prefs: &mut crate::prefs::AppPrefs,
+    lib: &mut crate::styles::Library,
+) -> bool {
     let mut changed = false;
     // Paint bucket tolerance only makes sense while that tool (or one of its
     // fills) is in play, and it is a style knob, not a document change.
@@ -107,7 +112,7 @@ pub fn render(ui: &mut egui::Ui, editor: &mut Editor, prefs: &mut crate::prefs::
         ui.add_space(space::XS as f32 - 2.0);
     }
     components::card(ui, |ui| {
-        changed |= beautify_ui(ui, editor);
+        changed |= beautify_ui(ui, editor, lib);
     });
     ui.add_space(space::XS as f32 - 2.0);
     components::card(ui, |ui| {
@@ -201,7 +206,7 @@ fn chip_ring(painter: &egui::Painter, r: egui::Rect, sel: bool) {
 
 /// 1-click Beautify card: gradient backdrop presets + auto rounded corners &
 /// soft drop shadow + padding slider.
-fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::Library) -> bool {
     section(ui, "Beautify");
     let mut effects = editor.doc().effects.clone();
     let active_bg = effects
@@ -402,6 +407,65 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         ui.add_space(space::XS as f32);
         components::slider_row(ui, "Padding", &mut bg.padding, 16.0..=160.0, " px", 0);
     }
+
+    // saved looks (#129): apply swaps bg+border+shadow in one undo step
+    ui.add_space(space::XS as f32);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
+        ui.label(egui::RichText::new("Look").color(theme::text_tertiary()));
+        let sel_id = ui.scope_id().with("beautify_look");
+        let mut sel = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<String>(sel_id))
+            .unwrap_or_default();
+        let presets = lib.beautify_list();
+        egui::ComboBox::from_id_salt(sel_id.with("combo"))
+            .selected_text(if sel.is_empty() { "…" } else { sel.as_str() })
+            .show_ui(ui, |ui| {
+                for p in &presets {
+                    if ui.selectable_label(sel == p.name, &p.name).clicked() {
+                        sel = p.name.clone();
+                    }
+                }
+            });
+        if !sel.is_empty() {
+            if ui
+                .small_button("Apply")
+                .on_hover_text("Apply this look — one undo step")
+                .clicked()
+            {
+                if let Some(p) = lib.beautify_named(&sel) {
+                    editor.finish_effects();
+                    if crate::styles::beautify_apply(editor, &p) {
+                        effects = editor.doc().effects.clone();
+                    }
+                }
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text("Delete this look")
+                .clicked()
+            {
+                lib.remove_beautify(&sel);
+                let _ = lib.save();
+                sel.clear();
+            }
+        }
+        if ui
+            .small_button("Save")
+            .on_hover_text("Save background + border + shadow as a look")
+            .clicked()
+        {
+            let p = crate::styles::beautify_capture(
+                editor,
+                crate::styles::beautify_suggested_name(lib),
+            );
+            sel = p.name.clone();
+            lib.upsert_beautify(p);
+            let _ = lib.save();
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(sel_id, sel));
+    });
 
     let changed = editor.preview_effects(effects);
     if !ui.input(|i| i.pointer.any_down()) && !ui.ctx().egui_wants_keyboard_input() {
