@@ -23,20 +23,26 @@ function blob() {
   const m = new Map();
   return {
     put: async (k, body) =>
-      m.set(k, { body: new Response(body).body, httpEtag: `"etag-${k}"` }),
+      m.set(k, {
+        body: new Response(body).body,
+        httpEtag: `"etag-${k}"`,
+        arrayBuffer: async () => new Response(body).arrayBuffer(),
+      }),
     get: async (k) => m.get(k) ?? null,
     delete: async (k) => m.delete(k),
     _map: m,
   };
 }
 
-const ctx = { waitUntil: (p) => p?.catch(() => {}) };
+const pending = [];
+const ctx = { waitUntil: (p) => pending.push(p?.catch(() => {})) };
+const flush = () => Promise.all(pending);
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const WEBP = new Uint8Array([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80, 1]);
 
-function uploadReq(body = PNG, ct = "image/png", ip = "1.2.3.4") {
-  return new Request("https://share.test/u", {
+function uploadReq(body = PNG, ct = "image/png", ip = "1.2.3.4", qs = "") {
+  return new Request(`https://share.test/u${qs}`, {
     method: "POST",
     headers: { "content-type": ct, "cf-connecting-ip": ip },
     body,
@@ -113,4 +119,75 @@ test("raw serves private+ETag, honours 304, and is not publicly cacheable", asyn
     ctx,
   );
   assert.equal(again.status, 304);
+});
+
+test("enc uploads skip the magic check and burn dies after one read", async () => {
+  const env = envOf();
+  // ciphertext has no image magic — only ?enc=1 lets octet-stream through
+  const cipher = new Uint8Array([9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const res = await worker.fetch(
+    uploadReq(cipher, "application/octet-stream", "1.2.3.4", "?enc=1&burn=1"),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const { url } = await res.json();
+  const id = url.split("/").pop();
+  const meta = JSON.parse(env.SHARE._map.get(`meta:${id}`));
+  assert.equal(meta.ext, "bin");
+  assert.equal(meta.enc, true);
+  assert.equal(meta.burn, true);
+
+  const first = await worker.fetch(new Request(`${url}.bin`), env, ctx);
+  assert.equal(first.status, 200);
+  assert.match(first.headers.get("cache-control"), /no-store/);
+  await flush();
+  const second = await worker.fetch(new Request(`${url}.bin`), env, ctx);
+  assert.equal(second.status, 404);
+
+  // and without ?enc=1 the same bytes are refused
+  const env2 = envOf();
+  const bad = await worker.fetch(uploadReq(cipher, "application/octet-stream"), env2, ctx);
+  assert.equal(bad.status, 415);
+});
+
+test("an expired link answers 410 and drops its blob", async () => {
+  const env = envOf();
+  const res = await worker.fetch(
+    uploadReq(PNG, "image/png", "1.2.3.4", "?ttl=1"),
+    env,
+    ctx,
+  );
+  const { url } = await res.json();
+  const id = url.split("/").pop();
+  const meta = JSON.parse(env.SHARE._map.get(`meta:${id}`));
+  assert.ok(meta.exp > 0);
+  // age it past its expiry
+  meta.exp = 1;
+  env.SHARE._map.set(`meta:${id}`, JSON.stringify(meta));
+
+  const raw = await worker.fetch(new Request(`${url}.png`), env, ctx);
+  assert.equal(raw.status, 410);
+  await flush();
+  assert.equal(env.BLOB._map.size, 0);
+  assert.equal(env.SHARE._map.get(`meta:${id}`), undefined);
+});
+
+test("the enc landing page loads /d.js and leaks no og:image", async () => {
+  const env = envOf();
+  const res = await worker.fetch(
+    uploadReq(new Uint8Array([1, 2, 3]), "application/octet-stream", "1.2.3.4", "?enc=1&pw=1"),
+    env,
+    ctx,
+  );
+  const { url } = await res.json();
+  const page = await worker.fetch(new Request(url), env, ctx);
+  const html = await page.text();
+  assert.match(html, /src="\/d\.js"/);
+  assert.doesNotMatch(html, /og:image/);
+  assert.match(page.headers.get("content-security-policy"), /script-src 'self'/);
+
+  const js = await worker.fetch(new Request("https://share.test/d.js"), env, ctx);
+  assert.equal(js.status, 200);
+  assert.match(await js.text(), /AES-GCM/);
 });
