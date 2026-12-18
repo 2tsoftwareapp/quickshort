@@ -4,6 +4,37 @@
 
 use anyhow::{Context, Result};
 use qs_core::{CapturedFrame, Rect};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set while a recording wants every Quickshort window out of the
+/// frames (#125). Read by backends that support per-window exclusion
+/// (macOS SCK filter, Windows display affinity); still captures are
+/// unaffected — the flag only lives for the recording's duration.
+static EXCLUDE_OWN_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+// Only macOS reads it per-grab; Windows consumes the flag eagerly via
+// display affinity inside begin_/end_excluding_own.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn exclude_own() -> bool {
+    EXCLUDE_OWN_WINDOWS.load(Ordering::Acquire)
+}
+
+/// Recording start: ask backends to hide our windows from the frames.
+/// Windows applies it eagerly to the HWNDs that exist now (a toast
+/// created mid-recording is a known gap); macOS re-reads the flag on
+/// every grab, so windows appearing later are excluded too.
+pub(crate) fn begin_excluding_own() {
+    EXCLUDE_OWN_WINDOWS.store(true, Ordering::Release);
+    #[cfg(target_os = "windows")]
+    windows::apply_display_affinity(true);
+}
+
+/// Recording end: back to capturing everything.
+pub(crate) fn end_excluding_own() {
+    EXCLUDE_OWN_WINDOWS.store(false, Ordering::Release);
+    #[cfg(target_os = "windows")]
+    windows::apply_display_affinity(false);
+}
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -87,6 +118,15 @@ pub fn backend() -> Result<Box<dyn ScreenCapture>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exclusion_flag_lives_only_for_the_recording() {
+        assert!(!crate::exclude_own());
+        crate::begin_excluding_own();
+        assert!(crate::exclude_own());
+        crate::end_excluding_own();
+        assert!(!crate::exclude_own());
+    }
+
     /// Live capture — needs Screen Recording permission for the test host:
     /// `cargo test -p qs-capture -- --ignored`
     #[test]

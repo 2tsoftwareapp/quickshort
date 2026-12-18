@@ -15,13 +15,32 @@ use crate::ScreenCapture;
 
 pub struct ScreenCaptureKit;
 
+/// Our own on-screen windows — while a recording runs, the RecStop
+/// card, toasts and popups must not land in the video (#125).
+fn own_windows(content: &SCShareableContent) -> Vec<SCWindow> {
+    if !crate::exclude_own() {
+        return Vec::new();
+    }
+    let pid = std::process::id() as i32;
+    content
+        .windows()
+        .into_iter()
+        .filter(|w| {
+            w.is_on_screen()
+                && w.owning_application()
+                    .map(|a| a.process_id() == pid)
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
 /// One display → one CapturedFrame. `shows_cursor` is on for the
 /// recording path — a screencast without a cursor is useless.
-fn grab(display: &SCDisplay, shows_cursor: bool) -> Result<CapturedFrame> {
+fn grab(display: &SCDisplay, shows_cursor: bool, exclude: &[SCWindow]) -> Result<CapturedFrame> {
     let frame = display.frame();
     let filter = SCContentFilter::create()
         .with_display(display)
-        .with_excluding_windows(&[])
+        .with_excluding_windows(&exclude.iter().collect::<Vec<_>>())
         .build()
         .context("content filter")?;
     // `display.width()` is points — asking SCK for that size gives a
@@ -84,7 +103,12 @@ impl ScreenCapture for ScreenCaptureKit {
     fn capture_all(&self) -> Result<Vec<CapturedFrame>> {
         ensure_screen_permission()?;
         let content = SCShareableContent::get().context("shareable content")?;
-        content.displays().iter().map(|d| grab(d, false)).collect()
+        let own = own_windows(&content);
+        content
+            .displays()
+            .iter()
+            .map(|d| grab(d, false, &own))
+            .collect()
     }
 
     /// Recording polls this ~15x/s — skip every display the selection
@@ -101,7 +125,7 @@ impl ScreenCapture for ScreenCaptureKit {
                     .unwrap_or(0)
             })
             .context("no display overlaps the selection")?;
-        grab(&display, true)
+        grab(&display, true, &own_windows(&content))
     }
 }
 
