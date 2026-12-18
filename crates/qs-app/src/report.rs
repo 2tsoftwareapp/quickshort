@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result};
 use base64::Engine;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const API: &str = "https://api.github.com";
 
@@ -19,10 +19,11 @@ pub struct Cli {
     expected: String,
     actual: String,
     github: Option<String>,
+    pdf: bool,
 }
 
 /// `quickshort report DIR [--title T] [--severity S] [--expected E]
-/// [--actual A] [--github owner/repo]`
+/// [--actual A] [--github owner/repo] [--pdf]`
 pub fn parse_cli(args: &[String]) -> Result<Cli> {
     let mut it = args.iter();
     let dir = it.next().context("report needs the evidence DIR")?;
@@ -33,6 +34,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli> {
         expected: String::new(),
         actual: String::new(),
         github: None,
+        pdf: false,
     };
     while let Some(a) = it.next() {
         let mut v = |flag: &str| {
@@ -46,6 +48,7 @@ pub fn parse_cli(args: &[String]) -> Result<Cli> {
             "--expected" => cli.expected = v("--expected")?.to_string(),
             "--actual" => cli.actual = v("--actual")?.to_string(),
             "--github" => cli.github = Some(v("--github")?.to_string()),
+            "--pdf" => cli.pdf = true,
             other => anyhow::bail!("unknown report flag {other:?}"),
         }
     }
@@ -70,6 +73,11 @@ pub fn run(args: &[String]) -> Result<()> {
         actual: cli.actual.clone(),
         cases,
     };
+
+    if cli.pdf {
+        write_pdf(&cli.dir, &pack)?;
+        return Ok(());
+    }
 
     match &cli.github {
         Some(repo) => {
@@ -165,4 +173,71 @@ fn create_issue(repo: &str, pack: &mut qs_report::ReportPack) -> Result<String> 
         .as_str()
         .map(str::to_owned)
         .context("issue response has no html_url")
+}
+
+/// `REPORT.pdf` next to the captures: page 1 is the report body, then a
+/// page per screenshot carrying an invisible OCR text layer — the
+/// issue's "text chọn được" criterion. Each shot is OCR'd here rather
+/// than reusing the Library index so the pack works on cold folders.
+fn write_pdf(dir: &Path, pack: &qs_report::ReportPack) -> Result<()> {
+    let mut lines: Vec<String> = vec![format!("Severity: {}", empty(&pack.severity))];
+    for (k, v) in &pack.environment {
+        lines.push(format!("{k}: {v}"));
+    }
+    lines.push(format!("Expected: {}", empty(&pack.expected)));
+    lines.push(format!("Actual: {}", empty(&pack.actual)));
+    lines.push(String::new());
+    let mut images = Vec::new();
+    let mut n = 0usize;
+    for case in &pack.cases {
+        lines.push(format!("Case {}", case.id));
+        for step in &case.steps {
+            n += 1;
+            lines.push(format!("  {n}. {}", empty(&step.note)));
+            images.push(pdf_image(&step.image)?);
+        }
+    }
+    let out = dir.join("REPORT.pdf");
+    qs_report::pdf::write(&out, &pack.title, &lines, &images)
+        .with_context(|| format!("write {}", out.display()))?;
+    println!("wrote {} ({} screenshots)", out.display(), images.len());
+    Ok(())
+}
+
+fn empty(s: &str) -> &str {
+    if s.is_empty() {
+        "—"
+    } else {
+        s
+    }
+}
+
+/// Screenshot → JPEG bytes + OCR word spans for the invisible layer.
+/// A failed OCR just ships the page without a text layer.
+fn pdf_image(path: &Path) -> Result<qs_report::pdf::PdfImage> {
+    let img = image::open(path)
+        .with_context(|| format!("open {}", path.display()))?
+        .to_rgba8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&image::DynamicImage::ImageRgba8(img.clone()))
+        .context("encode jpeg")?;
+    let lang = crate::config::Config::load().ocr_lang;
+    let words = qs_ocr::extract_lines(&img, &lang)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|l| l.words)
+        .map(|w| qs_report::pdf::TextSpan {
+            text: w.text,
+            x: w.x,
+            y: w.y,
+            h: w.h,
+        })
+        .collect();
+    Ok(qs_report::pdf::PdfImage {
+        jpeg,
+        w: img.width(),
+        h: img.height(),
+        words,
+    })
 }
