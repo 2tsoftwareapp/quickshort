@@ -104,6 +104,9 @@ pub struct Config {
     /// Output height cap: "native" (no scaling), "1080p" or "720p" —
     /// scaled down keeping the region's aspect, never up.
     pub record_size: String,
+    /// Record the microphone into the mp4 (macOS/Linux; ffmpeg needs
+    /// the OS's mic permission). System audio is a follow-up.
+    pub record_mic: bool,
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
@@ -177,6 +180,7 @@ impl Default for Config {
             record_fps: 15,
             record_quality: "balanced".into(),
             record_size: "native".into(),
+            record_mic: false,
             share_to_drive: false,
             share_e2ee: false,
             share_ttl_s: 0,
@@ -266,7 +270,12 @@ impl Config {
             "720p" => Some(720),
             _ => None,
         };
-        crate::record::RecOpts { fps, crf, max_h }
+        crate::record::RecOpts {
+            fps,
+            crf,
+            max_h,
+            mic: self.record_mic,
+        }
     }
 
     /// Effective screenshot folder (default `~/Pictures/quickshort`).
@@ -441,7 +450,7 @@ mod tests {
     fn recording_defaults_reproduce_the_original_fixed_behaviour() {
         let cfg = Config::default();
         let opts = cfg.record_opts();
-        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None });
+        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false });
 
         // a config written before the keys existed parses to the same defaults
         let cfg: Config = toml_edit::de::from_str("theme = \"light\"\n").unwrap();
@@ -458,7 +467,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.record_opts(),
-            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720) }
+            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false }
         );
 
         // out-of-range fps and unknown keys degrade instead of failing

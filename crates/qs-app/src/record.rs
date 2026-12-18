@@ -25,6 +25,9 @@ pub struct RecOpts {
     pub crf: u32,
     /// Output height cap — scaled down keeping aspect, never up.
     pub max_h: Option<u32>,
+    /// Record microphone audio into the mp4 (macOS/Linux; needs the
+    /// OS's mic permission for the ffmpeg child).
+    pub mic: bool,
 }
 
 impl Default for RecOpts {
@@ -33,6 +36,7 @@ impl Default for RecOpts {
             fps: 15,
             crf: 23,
             max_h: None,
+            mic: false,
         }
     }
 }
@@ -171,13 +175,60 @@ enum Hw {
     Vaapi(PathBuf),
 }
 
+/// The mic as an ffmpeg input, per platform (#123). macOS captures it
+/// through avfoundation's audio device 0, Linux through PulseAudio/
+/// pipewire-pulse. Windows dshow needs a device *name*, which we can't
+/// enumerate here — unsupported for now, the flag just doesn't apply.
+fn mic_input_args() -> Option<Vec<&'static str>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(vec!["-f", "avfoundation", "-i", ":0"])
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(vec!["-f", "pulse", "-i", "default"])
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Can ffmpeg actually open the mic? Probed once per process — a denied
+/// TCC permission or a missing pulse server must degrade to silent video,
+/// not fail the recording.
+fn probe_mic() -> bool {
+    use std::sync::OnceLock;
+    static PROBED: OnceLock<bool> = OnceLock::new();
+    PROBED
+        .get_or_init(|| match mic_input_args() {
+            Some(input) => {
+                let mut a = probe_input();
+                a.extend(input.iter().map(|s| s.to_string()));
+                for s in ["-t", "0.1", "-f", "null", "-"] {
+                    a.push(s.into());
+                }
+                probe_encode(&a)
+            }
+            None => false,
+        })
+        .to_owned()
+}
+
 /// ffmpeg argv for the encode pipe, split out so tests can read it without
 /// a live capture.
 ///
 /// No input -r: wallclock pts stamps each packet when ffmpeg reads it, so
 /// mp4 duration tracks real time no matter the feed rate; `fps=N` resamples
 /// to CFR for a normal container.
-fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&Hw>) -> Vec<String> {
+fn encode_args(
+    path: &Path,
+    w: u32,
+    h: u32,
+    opts: RecOpts,
+    hw: Option<&Hw>,
+    mic: bool,
+) -> Vec<String> {
     let mut vf = format!("fps={}", opts.fps);
     if let Some(max) = opts.max_h.filter(|&max| h > max) {
         // -2 = width follows the aspect ratio, rounded to even (yuv420p
@@ -208,7 +259,17 @@ fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&Hw>) -> V
         // then upload — same result as scale_vaapi without the extra caps
         vf.push_str(",format=nv12,hwupload");
     }
-    a.extend(["-i".into(), "pipe:0".into(), "-vf".into(), vf]);
+    a.extend(["-i".into(), "pipe:0".into()]);
+    let mic_in = if mic { mic_input_args() } else { None };
+    if let Some(input) = &mic_in {
+        for s in input {
+            a.push((*s).into());
+        }
+        for s in ["-map", "0:v", "-map", "1:a"] {
+            a.push(s.into());
+        }
+    }
+    a.extend(["-vf".into(), vf]);
     match hw {
         Some(Hw::Simple(enc)) => {
             // these hw encoders speak bitrate, not crf — derive one from
@@ -245,6 +306,13 @@ fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&Hw>) -> V
     }
     for s in ["-pix_fmt", "yuv420p", "-movflags", "+faststart"] {
         a.push(s.into());
+    }
+    if mic_in.is_some() {
+        // AAC audio track; -shortest keeps the two streams aligned at
+        // the stop point
+        for s in ["-c:a", "aac", "-b:a", "128k", "-shortest"] {
+            a.push(s.into());
+        }
     }
     a.push(path.display().to_string());
     a
@@ -360,7 +428,13 @@ impl Encoder {
         // 60fps on veryfast libx264 pegs a core per 1080p stream — prefer
         // hardware when it can actually encode on this machine
         let hw = if opts.fps >= 60 { hw_h264() } else { None };
-        let args = encode_args(&path, w, h, opts, hw.as_ref());
+        // mic permission/availability is probed once — a denied TCC or
+        // missing pulse server degrades to silent video, not a failed run
+        let mic = opts.mic && probe_mic();
+        if opts.mic && !mic {
+            log::warn!("record: mic requested but probe failed — recording video only");
+        }
+        let args = encode_args(&path, w, h, opts, hw.as_ref(), mic);
         let mut child = background_command("ffmpeg")
             .args(&args)
             .stdin(Stdio::piped())
@@ -414,8 +488,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mic_adds_an_audio_input_and_track() {
+        let a = encode_args(
+            Path::new("out.mp4"),
+            1920,
+            1080,
+            RecOpts {
+                mic: true,
+                ..RecOpts::default()
+            },
+            None,
+            true,
+        );
+        let s = a.join(" ");
+        #[cfg(target_os = "macos")]
+        assert!(s.contains("-f avfoundation -i :0"), "{s}");
+        #[cfg(target_os = "linux")]
+        assert!(s.contains("-f pulse -i default"), "{s}");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            assert!(s.contains("-map 0:v -map 1:a"), "{s}");
+            assert!(s.contains("-c:a aac -b:a 128k -shortest"), "{s}");
+        }
+        // mic off → no audio args at all
+        let s = encode_args(
+            Path::new("out.mp4"),
+            1920,
+            1080,
+            RecOpts::default(),
+            None,
+            false,
+        )
+        .join(" ");
+        assert!(!s.contains("-map") && !s.contains("-c:a"), "{s}");
+    }
+
+    #[test]
     fn default_opts_reproduce_the_original_fixed_command() {
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, RecOpts::default(), None);
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, RecOpts::default(), None, false);
         let s = a.join(" ");
         assert!(s.contains("-vf fps=15 -c:v libx264 -preset veryfast -crf 23"), "{s}");
         assert!(!s.contains("scale"), "{s}");
@@ -423,37 +533,37 @@ mod tests {
 
     #[test]
     fn fps_quality_and_size_reach_the_command_line() {
-        let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720) };
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, None);
+        let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720), ..RecOpts::default() };
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, None, false);
         let s = a.join(" ");
         assert!(s.contains("fps=60,scale=-2:720"), "{s}");
         assert!(s.contains("-crf 18"), "{s}");
 
         // a region already smaller than the cap is left untouched
-        let a = encode_args(Path::new("out.mp4"), 640, 480, opts, None);
+        let a = encode_args(Path::new("out.mp4"), 640, 480, opts, None, false);
         assert!(!a.join(" ").contains("scale"), "{}", a.join(" "));
     }
 
     #[test]
     fn hw_encoder_gets_a_bitrate_derived_from_quality() {
-        let opts = RecOpts { fps: 60, crf: 23, max_h: None };
+        let opts = RecOpts { fps: 60, crf: 23, max_h: None, ..RecOpts::default() };
         let nvenc = Hw::Simple("h264_nvenc");
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&nvenc));
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&nvenc), false);
         let s = a.join(" ");
         // 1920·1080·60 px/s · 0.1 bpp ≈ 12.4 Mbps
         assert!(s.contains("-c:v h264_nvenc -b:v 12442k"), "{s}");
         assert!(!s.contains("-crf"), "{s}");
 
         // tiny regions never drop below the 1 Mbps legibility floor
-        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some(&nvenc));
+        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some(&nvenc), false);
         assert!(a.join(" ").contains("-b:v 1000k"), "{}", a.join(" "));
     }
 
     #[test]
     fn vaapi_uploads_after_scaling_and_carries_crf_as_qp() {
-        let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720) };
+        let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720), ..RecOpts::default() };
         let vaapi = Hw::Vaapi(PathBuf::from("/dev/dri/renderD128"));
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&vaapi));
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&vaapi), false);
         let s = a.join(" ");
         assert!(s.contains("-vaapi_device /dev/dri/renderD128"), "{s}");
         assert!(s.contains("fps=60,scale=-2:720,format=nv12,hwupload"), "{s}");
