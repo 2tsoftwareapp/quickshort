@@ -374,7 +374,8 @@ impl Run {
             Action::Record => {
                 // without the control bar there'd be no way to end the
                 // recording — refuse to start instead of capturing forever
-                let r = match RecStop::open(el, &self.popup_pos) {
+                let meter = crate::meter::Meter::start_for(&self.rec_opts);
+                let r = match RecStop::open(el, &self.popup_pos, meter) {
                     Ok(r) => r,
                     Err(e) => {
                         self.notify(el, &format!("Recording failed: {e:#}"), false);
