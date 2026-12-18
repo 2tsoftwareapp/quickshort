@@ -476,12 +476,13 @@ pub struct SizeBar {
     pub rect: Rect,
     pub segs: Vec<(SegKind, Rect, String)>,
     pub hover: Option<usize>,
+    /// typing mode: text before the caret — paint draws the caret after it
+    pub caret_after: Option<String>,
 }
 
-const SB_H: f64 = 26.0;
-const SB_PADX: f64 = 10.0;
-const SB_GAP: f64 = 2.0;
-const SB_PX: f64 = 11.5;
+const SB_H: f64 = 32.0;
+const SB_PADX: f64 = 13.0;
+const SB_PX: f64 = 12.5;
 const SB_EDGE: f64 = 8.0;
 
 impl SizeBar {
@@ -496,37 +497,31 @@ impl SizeBar {
         last: Option<(i32, i32)>,
     ) -> Self {
         let mut items: Vec<(SegKind, String)> = Vec::new();
+        let mut caret_after = None;
         if let Some((w, h, on_h)) = input {
-            // caret after the field being edited
-            let text = if *on_h {
-                format!("{w}\u{d7}{h}\u{2579}")
-            } else {
-                format!("{w}\u{2579}\u{d7}{h}")
-            };
-            items.push((SegKind::Current, format!("{text}   Enter applies, Esc cancels")));
+            let text = format!("{w}\u{d7}{h}");
+            // caret sits after the field being edited
+            caret_after = Some(if *on_h { text.clone() } else { format!("{w}\u{d7}") });
+            items.push((SegKind::Current, format!("{text}    Enter applies · Esc cancels")));
         } else {
             items.push((SegKind::Current, format!("{}\u{d7}{}", sel.w, sel.h)));
             let mut sizes: Vec<(i32, i32)> = PRESETS.to_vec();
-            let last_is_new = last.is_some_and(|l| !sizes.contains(&l));
             if let Some(l) = last.filter(|l| !sizes.contains(l)) {
                 sizes.push(l);
             }
-            for (idx, (w, h)) in sizes.iter().enumerate() {
-                let label = if last_is_new && idx == sizes.len() - 1 {
-                    format!("\u{21ba} {w}\u{d7}{h}")
-                } else {
-                    format!("{w}\u{d7}{h}")
-                };
-                items.push((SegKind::Size(*w, *h), label));
+            for (w, h) in &sizes {
+                items.push((SegKind::Size(*w, *h), format!("{w}\u{d7}{h}")));
             }
             items.push((SegKind::Custom, "Custom\u{2026}".into()));
         }
-        // measure, then center the row on the selection, on the monitor
+        // measure, then center the row on the selection, on the monitor.
+        // segments are contiguous — hairline dividers separate them, the
+        // macOS segmented-control reading
         let widths: Vec<f64> = items
             .iter()
             .map(|(_, t)| crate::annotate::text_extent(t, SB_PX, false).0 + 2.0 * SB_PADX)
             .collect();
-        let total = widths.iter().sum::<f64>() + SB_GAP * (widths.len() as f64 - 1.0).max(0.0);
+        let total = widths.iter().sum::<f64>();
         let cx = sel.x as f64 + sel.w as f64 * 0.5;
         let x0 = (cx - total * 0.5)
             .round()
@@ -542,12 +537,13 @@ impl SizeBar {
         let mut x = x0;
         for ((kind, text), w) in items.into_iter().zip(widths) {
             segs.push((kind, Rect::new(x as i32, y as i32, w as u32, SB_H as u32), text));
-            x += w + SB_GAP;
+            x += w;
         }
         Self {
             rect: Rect::new(x0 as i32, y as i32, total as u32, SB_H as u32),
             segs,
             hover: None,
+            caret_after,
         }
     }
 
@@ -580,11 +576,24 @@ impl SizeBar {
             self.rect.h as f64,
         );
         let p = qs_theme::pal();
+        let typing = self.caret_after.is_some();
         for (i, (kind, r, text)) in self.segs.iter().enumerate() {
-            if self.hover == Some(i) && !matches!(kind, SegKind::Current) {
-                // hover wash behind the segment label
-                let (hx, hy) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64);
-                let (hw, hh) = (r.w as f64, r.h as f64);
+            // hairline divider between contiguous segments, inset so it
+            // floats inside the capsule like a segmented control
+            if i > 0 {
+                let dx = (r.x - vrect.x) as f64;
+                let inset = 7.0;
+                let x0 = (dx * scale).round() as i32;
+                let y0 = ((r.y - vrect.y) as f64 + inset) * scale;
+                let y1 = ((r.y - vrect.y) as f64 + r.h as f64 - inset) * scale;
+                for py in (y0 as i32)..(y1 as i32) {
+                    cv.blend(x0, py, p.popover_border, 0.9);
+                }
+            }
+            if self.hover == Some(i) && !matches!(kind, SegKind::Current) && !typing {
+                // hover wash, slightly inset rounded square per segment
+                let (hx, hy) = ((r.x - vrect.x) as f64 + 1.5, (r.y - vrect.y) as f64 + 3.0);
+                let (hw, hh) = (r.w as f64 - 3.0, r.h as f64 - 6.0);
                 let x0 = (hx * scale).floor() as i32;
                 let y0 = (hy * scale).floor() as i32;
                 let x1 = ((hx + hw) * scale).ceil() as i32;
@@ -593,7 +602,7 @@ impl SizeBar {
                     for px in x0..x1 {
                         let lx = (px as f64 + 0.5) / scale;
                         let ly = (py as f64 + 0.5) / scale;
-                        let d = rrect_sdf(lx, ly, hx + hw * 0.5, hy + hh * 0.5, hw * 0.5, hh * 0.5, 8.0);
+                        let d = rrect_sdf(lx, ly, hx + hw * 0.5, hy + hh * 0.5, hw * 0.5, hh * 0.5, 7.0);
                         let cov = fill_cov(d, scale);
                         if cov > 0.0 {
                             cv.blend(px, py, p.control, cov * 0.8);
@@ -606,6 +615,26 @@ impl SizeBar {
                 _ => p.fg,
             };
             label(&mut cv, *r, vrect, text, SB_PX, false, col);
+        }
+        // the type-in caret: a real drawn caret after the active field,
+        // no dependency on font glyph coverage
+        if let Some(prefix) = &self.caret_after {
+            if let Some((_, r, text)) = self.segs.first() {
+                let full = crate::annotate::text_extent(text, SB_PX, false).0;
+                let pre = crate::annotate::text_extent(prefix, SB_PX, false).0;
+                // label() centers the text in the segment
+                let lx = (r.x - vrect.x) as f64 + (r.w as f64 - full) * 0.5 + pre;
+                let cy = (r.y - vrect.y) as f64 + r.h as f64 * 0.5;
+                let x0 = (lx * scale).round() as i32;
+                let cw = (1.5 * scale).round().max(1.0) as i32;
+                let y0 = ((cy - 8.0) * scale).round() as i32;
+                let y1 = ((cy + 8.0) * scale).round() as i32;
+                for px in x0..x0 + cw {
+                    for py in y0..y1 {
+                        cv.blend(px, py, p.fg, 0.9);
+                    }
+                }
+            }
         }
     }
 }
@@ -1157,5 +1186,61 @@ mod tests {
         let cx = (sb.rect.x + 4) as usize;
         let cy = (sb.rect.y + sb.rect.h as i32 / 2) as usize;
         assert_ne!(buf[cy * sw + cx], 0);
+    }
+
+    /// Visual-debug harness: renders the bar in its three states into
+    /// /tmp/qs-sizebar-*.png for eyeballing. Not a correctness gate.
+    #[test]
+    fn dump_sizebar_renders() {
+        if std::env::var_os("QS_RENDER").is_none() {
+            return;
+        }
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 300, 800, 400);
+        let vr = Rect::new(200, 200, 1400, 800);
+        let (sw, sh) = (vr.w as usize, vr.h as usize);
+        let dump = |name: &str, sb: &SizeBar| {
+            // mid-grey checker so the dock's translucency/shadow reads
+            let mut buf = vec![0u32; sw * sh];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let c = if (x / 24 + y / 24) % 2 == 0 { 0x808080 } else { 0x9a9a9a };
+                    buf[y * sw + x] = c;
+                }
+            }
+            sb.paint(&mut buf, sw, sh, vr, 1.0);
+            let img = image::RgbaImage::from_fn(sw as u32, sh as u32, |x, y| {
+                let px = buf[y as usize * sw + x as usize];
+                image::Rgba([((px >> 16) & 0xff) as u8, ((px >> 8) & 0xff) as u8, (px & 0xff) as u8, 255])
+            });
+            img.save(format!("/tmp/qs-sizebar-{name}.png")).unwrap();
+        };
+        let sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
+        dump("idle", &sb);
+        qs_theme::set_theme("dark");
+        let sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
+        dump("idle-dark", &sb);
+        qs_theme::set_theme("light");
+        let mut sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
+        sb.hover = Some(2);
+        dump("hover", &sb);
+        let inp = ("1152".to_string(), "64".to_string(), true);
+        let sb = SizeBar::layout(sel, mr, Some(&inp), None);
+        dump("typing", &sb);
+        // the toolbar itself, for design-language comparison
+        let tb = Toolbar::new(sel, mr, false);
+        let mut buf = vec![0u32; sw * sh];
+        for y in 0..sh {
+            for x in 0..sw {
+                let c = if (x / 24 + y / 24) % 2 == 0 { 0x808080 } else { 0x9a9a9a };
+                buf[y * sw + x] = c;
+            }
+        }
+        tb.paint(&mut buf, sw, sh, vr, 1.0);
+        let img = image::RgbaImage::from_fn(sw as u32, sh as u32, |x, y| {
+            let px = buf[y as usize * sw + x as usize];
+            image::Rgba([((px >> 16) & 0xff) as u8, ((px >> 8) & 0xff) as u8, (px & 0xff) as u8, 255])
+        });
+        img.save("/tmp/qs-toolbar-ref.png").unwrap();
     }
 }
