@@ -264,7 +264,7 @@ pub(crate) fn sysaudio_input_args() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
         Some(
-            vec!["-f", "pulse", "-i", "default.monitor"]
+            ["-f", "pulse", "-i", "default.monitor"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
@@ -278,6 +278,7 @@ pub(crate) fn sysaudio_input_args() -> Option<Vec<String>> {
 
 /// ffmpeg argv for the macOS system-audio TCP input — pure so tests
 /// can pin the shape without a live SCK stream.
+#[cfg(target_os = "macos")]
 fn tap_input_args(port: u16) -> Vec<String> {
     let mut a: Vec<String> = qs_capture::sysaudio::PCM_FORMAT_ARGS
         .iter()
@@ -733,6 +734,7 @@ mod tests {
         assert!(s.contains("-c:a aac"), "{s}");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn macos_tap_input_args_shape() {
         let a = tap_input_args(49999).join(" ");
