@@ -26,6 +26,7 @@ mod quick_access;
 mod record;
 mod safe_share;
 mod recstop;
+mod report;
 mod scroll;
 mod settings;
 mod share;
@@ -94,6 +95,11 @@ fn parse_args() -> Result<Args> {
 
 fn main() -> Result<()> {
     qs_core::init_log();
+    // `quickshort report <dir> …` is pure CLI — no window, no event loop.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|a| a == "report") {
+        return report::run(&argv[2..]);
+    }
     qs_capture::platform_init();
     let args = parse_args()?;
     if args.settings_only {

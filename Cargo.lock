@@ -4196,6 +4196,7 @@ dependencies = [
  "qs-library",
  "qs-ocr",
  "qs-overlay",
+ "qs-report",
  "qs-theme",
  "raw-window-handle",
  "rfd",
@@ -4387,6 +4388,15 @@ dependencies = [
  "qs-overlay",
  "serde_json",
  "tiny-skia 0.12.0",
+]
+
+[[package]]
+name = "qs-report"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "tempfile",
 ]
 
 [[package]]
