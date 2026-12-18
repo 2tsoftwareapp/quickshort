@@ -113,6 +113,30 @@ fn redact(args: &[String]) -> Result<()> {
 
 fn share(args: &[String]) -> Result<()> {
     let file = positional_file(args)?;
+    // `--dest webhook=<url>` / `--dest s3://bucket/key` uploads the raw
+    // file instead of going through the Quickshort share service (#86).
+    if let Some(spec) = flag(args, "--dest") {
+        let dest = crate::dest::Dest::parse(&spec)?;
+        let body = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "capture.png".into());
+        let mime = match file.extension().and_then(|e| e.to_str()) {
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("mp4") => "video/mp4",
+            Some("gif") => "image/gif",
+            _ => "image/png",
+        };
+        let r = crate::dest::upload(&dest, &name, &body, mime)?;
+        if wants_json(args) {
+            println!("{}", serde_json::to_string(&r)?);
+        } else {
+            println!("{} -> {} (http {})", name, r.dest, r.status);
+        }
+        return Ok(());
+    }
     let img = open_image(&file)?;
     let link = crate::share::ShareManager::new().share(&img)?;
     if wants_json(args) {
