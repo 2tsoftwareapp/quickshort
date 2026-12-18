@@ -8,6 +8,8 @@
 //! step's note ("Click Log in", "Error 500 appears"), so the report's
 //! steps read like a reproduction script.
 
+pub mod pdf;
+
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
