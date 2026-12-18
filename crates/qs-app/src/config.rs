@@ -95,6 +95,15 @@ pub struct Config {
     pub copy_after_save: bool,
     /// Also convert each screen recording to a GIF next to the mp4.
     pub record_gif: bool,
+    /// Recording frame rate — 15/24/30/60 from the Capture page; anything
+    /// outside 1..=120 falls back to 15 at encode time.
+    pub record_fps: u32,
+    /// Recording quality ladder: "small" (crf 28), "balanced" (crf 23,
+    /// the original fixed value) or "high" (crf 18).
+    pub record_quality: String,
+    /// Output height cap: "native" (no scaling), "1080p" or "720p" —
+    /// scaled down keeping the region's aspect, never up.
+    pub record_size: String,
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
@@ -165,6 +174,9 @@ impl Default for Config {
             accent: "blue".into(),
             copy_after_save: true,
             record_gif: false,
+            record_fps: 15,
+            record_quality: "balanced".into(),
+            record_size: "native".into(),
             share_to_drive: false,
             share_e2ee: false,
             share_ttl_s: 0,
@@ -234,6 +246,27 @@ impl Config {
         if let Err(error) = qs_core::config::save_changes(&Self::path(), before, self) {
             log::warn!("config write: {error}");
         }
+    }
+
+    /// Recording tunables for `record::run` — out-of-range or unknown
+    /// values degrade to the original fixed behaviour rather than failing.
+    pub fn record_opts(&self) -> crate::record::RecOpts {
+        let fps = if (1..=120).contains(&self.record_fps) {
+            self.record_fps as u64
+        } else {
+            15
+        };
+        let crf = match self.record_quality.as_str() {
+            "small" => 28,
+            "high" => 18,
+            _ => 23,
+        };
+        let max_h = match self.record_size.as_str() {
+            "1080p" => Some(1080),
+            "720p" => Some(720),
+            _ => None,
+        };
+        crate::record::RecOpts { fps, crf, max_h }
     }
 
     /// Effective screenshot folder (default `~/Pictures/quickshort`).
@@ -402,6 +435,37 @@ mod tests {
         assert!(watch.poll().is_none(), "removed");
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recording_defaults_reproduce_the_original_fixed_behaviour() {
+        let cfg = Config::default();
+        let opts = cfg.record_opts();
+        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None });
+
+        // a config written before the keys existed parses to the same defaults
+        let cfg: Config = toml_edit::de::from_str("theme = \"light\"\n").unwrap();
+        assert_eq!(cfg.record_fps, 15);
+        assert_eq!(cfg.record_quality, "balanced");
+        assert_eq!(cfg.record_size, "native");
+    }
+
+    #[test]
+    fn recording_values_map_to_encoder_options() {
+        let cfg: Config = toml_edit::de::from_str(
+            "record_fps = 60\nrecord_quality = \"high\"\nrecord_size = \"720p\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.record_opts(),
+            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720) }
+        );
+
+        // out-of-range fps and unknown keys degrade instead of failing
+        let cfg: Config =
+            toml_edit::de::from_str("record_fps = 500\nrecord_quality = \"ultra\"\n").unwrap();
+        assert_eq!(cfg.record_opts().fps, 15);
+        assert_eq!(cfg.record_opts().crf, 23);
     }
 
     #[test]

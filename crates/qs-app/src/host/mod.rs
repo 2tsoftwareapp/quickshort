@@ -567,8 +567,9 @@ impl ApplicationHandler<HostEvent> for Host {
                 let dir = self.cfg.save_dir();
                 let stop2 = stop.clone();
                 let want_gif = self.cfg.record_gif;
+                let opts = self.cfg.record_opts();
                 std::thread::spawn(move || {
-                    let res = crate::record::run(sel, &dir, stop2).map_err(|e| e.to_string());
+                    let res = crate::record::run(sel, &dir, stop2, opts).map_err(|e| e.to_string());
                     let gif = crate::record::gif_for(&res, want_gif);
                     let _ = px.send_event(HostEvent::RecDone(res, gif, sel));
                 });

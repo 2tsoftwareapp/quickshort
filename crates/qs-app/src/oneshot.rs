@@ -40,6 +40,7 @@ struct Run {
     target: SaveTarget,
     copy_after_save: bool,
     record_gif: bool,
+    rec_opts: crate::record::RecOpts,
     /// Settings → After capture = "Open in editor"
     after_editor: bool,
     ocr_lang: String,
@@ -322,9 +323,10 @@ impl Run {
                 let dir = self.save_dir.clone();
                 let stop = self.stop.clone();
                 let want_gif = self.record_gif;
+                let opts = self.rec_opts;
                 self.workers += 1;
                 std::thread::spawn(move || {
-                    let res = crate::record::run(sel, &dir, stop).map_err(|e| e.to_string());
+                    let res = crate::record::run(sel, &dir, stop, opts).map_err(|e| e.to_string());
                     let gif = crate::record::gif_for(&res, want_gif);
                     let _ = px.send_event(Ev::RecDone(res, gif));
                 });
@@ -569,6 +571,7 @@ pub fn run(
         target,
         copy_after_save: cfg.copy_after_save,
         record_gif: cfg.record_gif,
+        rec_opts: cfg.record_opts(),
         after_editor: cfg.after_capture() == crate::config::AfterCapture::Editor,
         ocr_lang: cfg.ocr_lang.clone(),
         overlay: None,

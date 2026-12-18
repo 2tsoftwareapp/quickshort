@@ -226,6 +226,10 @@ recent_max = 8                 # entries in the tray menu
 accent = "blue"                # blue/purple/pink/orange/green/gray
 copy_after_save = true         # also put the PNG on the clipboard
 record_gif = false             # also save each screen recording as a GIF
+record_fps = 15                # 15/24/30/60 — 60 uses a hardware encoder
+                               # when one actually works on the machine
+record_quality = "balanced"    # small/balanced/high → x264 crf 28/23/18
+record_size = "native"         # native/1080p/720p — downscale cap, aspect kept
 theme = "light"                # light/dark
 ocr_lang = "auto"              # Linux tesseract: detect the script,
                                # or pin e.g. "eng+jpn"
