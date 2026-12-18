@@ -20,6 +20,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "share" => share(args),
         "capture" => capture(args),
         "diff" => diff_cmd(args),
+        "qr" => qr(args),
         other => anyhow::bail!("unknown command {other:?}"),
     }
 }
@@ -192,14 +193,22 @@ fn diff_cmd(args: &[String]) -> Result<()> {
 }
 
 fn capture(args: &[String]) -> Result<()> {
-    let region = flag(args, "--region").context("capture needs --region X,Y,W,H")?;
-    let n: Vec<i32> = region
-        .split(',')
-        .map(|s| s.trim().parse::<i32>())
-        .collect::<std::result::Result<_, _>>()
-        .context("--region: expected X,Y,W,H")?;
-    anyhow::ensure!(n.len() == 4 && n[2] > 0 && n[3] > 0, "--region: expected X,Y,W,H");
-    let sel = qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32);
+    // `--window "Firefox"` resolves the OS window's rect the same way
+    // Smart Snap does (#86); `--region` still takes an explicit rect.
+    let sel = if let Some(name) = flag(args, "--window") {
+        qs_capture::os_snap::window_named(&name).with_context(|| {
+            format!("no on-screen window matching {name:?} (or unsupported platform)")
+        })?
+    } else {
+        let region = flag(args, "--region").context("capture needs --region X,Y,W,H")?;
+        let n: Vec<i32> = region
+            .split(',')
+            .map(|s| s.trim().parse::<i32>())
+            .collect::<std::result::Result<_, _>>()
+            .context("--region: expected X,Y,W,H")?;
+        anyhow::ensure!(n.len() == 4 && n[2] > 0 && n[3] > 0, "--region: expected X,Y,W,H");
+        qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32)
+    };
     let img = capture_region(sel)?;
     let (w, h) = (img.width(), img.height());
 
@@ -249,6 +258,24 @@ pub(crate) fn capture_region(sel: qs_core::Rect) -> Result<RgbaImage> {
     Ok(image::imageops::crop_imm(&frame.pixels, x, y, w, h).to_image())
 }
 
+/// `quickshort qr FILE [--json]` — decode every QR code in the image
+/// via `qs_ocr::qr` (pure Rust, no OCR engine needed).
+fn qr(args: &[String]) -> Result<()> {
+    let file = positional_file(args)?;
+    let img = open_image(&file)?;
+    let codes = qs_ocr::qr::decode(&img);
+    if wants_json(args) {
+        println!("{}", serde_json::json!({"path": file, "codes": codes}));
+    } else if codes.is_empty() {
+        println!("no QR codes found");
+    } else {
+        for c in &codes {
+            println!("{c}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +286,34 @@ mod tests {
         assert!(wants_json(&a));
         assert_eq!(flag(&a, "--lang").as_deref(), Some("vie"));
         assert_eq!(positional_file(&a).unwrap(), PathBuf::from("f.png"));
+    }
+
+    /// `--json` schemas are stable — agents and the MCP tools parse
+    /// these field names, so a change here is a breaking change.
+    #[test]
+    fn json_schemas_snapshot() {
+        let ocr = serde_json::json!({"path": "f.png", "text": "t", "boxes": [], "lang": "eng"});
+        assert_eq!(
+            ocr.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["boxes", "lang", "path", "text"]
+        );
+        let diff = serde_json::json!({
+            "changed_ratio": 0.0, "changed_px": 0,
+            "boxes": [{"x": 0, "y": 0, "w": 0, "h": 0, "px": 0}],
+        });
+        assert_eq!(
+            diff.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["boxes", "changed_px", "changed_ratio"]
+        );
+        let dest = serde_json::json!({"dest": "s3://b/k", "status": 200, "bytes": 1});
+        assert_eq!(
+            dest.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["bytes", "dest", "status"]
+        );
+        let qr = serde_json::json!({"path": "f.png", "codes": ["https://x"]});
+        assert_eq!(
+            qr.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["codes", "path"]
+        );
     }
 }

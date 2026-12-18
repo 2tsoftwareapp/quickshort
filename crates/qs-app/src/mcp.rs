@@ -72,6 +72,8 @@ fn call(id: serde_json::Value, name: &str, args: &serde_json::Value) -> serde_js
         "quickshort_ocr" => tool_ocr(args),
         "quickshort_diff" => tool_diff(args),
         "quickshort_redact" => tool_redact(args),
+        "quickshort_qr" => tool_qr(args),
+        "quickshort_search" => tool_search(args),
         other => return err(id, -32602, &format!("no such tool {other}")),
     };
     match r {
@@ -133,6 +135,24 @@ fn tools() -> serde_json::Value {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
                 "required": ["path"],
+            },
+        },
+        {
+            "name": "quickshort_qr",
+            "description": "Decode every QR code in an image file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+        {
+            "name": "quickshort_search",
+            "description": "Search the screenshot memory index (FTS over OCR'd captures): matching capture file paths.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
             },
         },
     ])
@@ -225,6 +245,19 @@ fn tool_redact(a: &serde_json::Value) -> Result<serde_json::Value> {
     }))
 }
 
+fn tool_qr(a: &serde_json::Value) -> Result<serde_json::Value> {
+    let img = open(str_arg(a, "path")?)?;
+    let codes = qs_ocr::qr::decode(&img);
+    Ok(serde_json::json!({"codes": codes}))
+}
+
+fn tool_search(a: &serde_json::Value) -> Result<serde_json::Value> {
+    let query = str_arg(a, "query")?;
+    let mem = qs_library::memory::Memory::open_default().context("open search index")?;
+    let hits = mem.search(query).context("search failed")?;
+    Ok(serde_json::json!({"query": query, "results": hits}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,7 +274,7 @@ mod tests {
     #[test]
     fn tool_list_is_stable() {
         let t = tools();
-        assert_eq!(t.as_array().unwrap().len(), 4);
+        assert_eq!(t.as_array().unwrap().len(), 6);
         assert_eq!(t[0]["name"], "quickshort_capture");
     }
 }
