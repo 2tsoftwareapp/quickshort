@@ -227,17 +227,26 @@ enum Hw {
 }
 
 /// The mic as an ffmpeg input, per platform (#123). macOS captures it
-/// through avfoundation's audio device 0, Linux through PulseAudio/
-/// pipewire-pulse. Windows dshow needs a device *name*, which we can't
-/// enumerate here — unsupported for now, the flag just doesn't apply.
-pub(crate) fn mic_input_args() -> Option<Vec<&'static str>> {
+/// through avfoundation's audio device index, Linux through a PulseAudio/
+/// pipewire-pulse source; `record_mic_device` selects a non-default
+/// device (ids come from `quickshort devices`). Windows dshow needs a
+/// device *name*, which we can't enumerate here — unsupported for now.
+pub(crate) fn mic_input_args() -> Option<Vec<String>> {
+    mic_input_args_for(&crate::config::Config::load().record_mic_device)
+}
+
+/// argv for a specific mic id — split out so tests don't touch Config.
+fn mic_input_args_for(device: &str) -> Option<Vec<String>> {
+    let owned = |v: Vec<&str>| v.iter().map(|s| s.to_string()).collect();
     #[cfg(target_os = "macos")]
     {
-        Some(vec!["-f", "avfoundation", "-i", ":0"])
+        let idx = if device.is_empty() { "0" } else { device };
+        Some(owned(vec!["-f", "avfoundation", "-i", &format!(":{idx}")]))
     }
     #[cfg(target_os = "linux")]
     {
-        Some(vec!["-f", "pulse", "-i", "default"])
+        let src = if device.is_empty() { "default" } else { device };
+        Some(owned(vec!["-f", "pulse", "-i", src]))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -296,11 +305,11 @@ fn sysaudio_source() -> Result<(Vec<String>, Option<qs_capture::sysaudio::SysAud
 /// Can ffmpeg actually open an audio input? A denied TCC permission or
 /// a missing pulse server must degrade to silent video, not fail the
 /// recording — so each source is probed before it joins the argv.
-fn probe_audio(input: Option<Vec<&'static str>>) -> bool {
+fn probe_audio(input: Option<Vec<String>>) -> bool {
     match input {
         Some(input) => {
             let mut a = probe_input();
-            a.extend(input.iter().map(|s| s.to_string()));
+            a.extend(input.iter().cloned());
             for s in ["-t", "0.1", "-f", "null", "-"] {
                 a.push(s.into());
             }
@@ -568,7 +577,7 @@ impl Encoder {
         // not a failed run
         let mut audio: Vec<Vec<String>> = Vec::new();
         if opts.mic && probe_mic() {
-            audio.push(mic_input_args().unwrap().iter().map(|s| s.to_string()).collect());
+            audio.push(mic_input_args().unwrap());
         } else if opts.mic {
             log::warn!("record: mic requested but probe failed — recording without it");
         }
@@ -729,12 +738,26 @@ mod tests {
     fn platform_audio_inputs_match_the_os() {
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(mic_input_args().unwrap(), vec!["-f", "avfoundation", "-i", ":0"]);
+            assert_eq!(
+                mic_input_args_for("").unwrap(),
+                vec!["-f", "avfoundation", "-i", ":0"]
+            );
+            assert_eq!(
+                mic_input_args_for("1").unwrap(),
+                vec!["-f", "avfoundation", "-i", ":1"]
+            );
             assert!(sysaudio_input_args().is_none());
         }
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(mic_input_args().unwrap(), vec!["-f", "pulse", "-i", "default"]);
+            assert_eq!(
+                mic_input_args_for("").unwrap(),
+                vec!["-f", "pulse", "-i", "default"]
+            );
+            assert_eq!(
+                mic_input_args_for("alsa_input.pci.x").unwrap(),
+                vec!["-f", "pulse", "-i", "alsa_input.pci.x"]
+            );
             assert_eq!(
                 sysaudio_input_args().unwrap(),
                 vec!["-f", "pulse", "-i", "default.monitor"]

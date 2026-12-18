@@ -8,6 +8,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod actions;
+mod audiodev;
 mod cli;
 mod frontmost;
 mod config;
@@ -110,7 +111,7 @@ fn main() -> Result<()> {
         if cmd == "mcp" {
             return mcp::run();
         }
-        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr") {
+        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices") {
             return cli::run(cmd, &argv[2..]);
         }
     }

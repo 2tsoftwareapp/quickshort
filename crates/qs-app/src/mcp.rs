@@ -74,6 +74,7 @@ fn call(id: serde_json::Value, name: &str, args: &serde_json::Value) -> serde_js
         "quickshort_redact" => tool_redact(args),
         "quickshort_qr" => tool_qr(args),
         "quickshort_search" => tool_search(args),
+        "quickshort_devices" => tool_devices(args),
         other => return err(id, -32602, &format!("no such tool {other}")),
     };
     match r {
@@ -154,6 +155,11 @@ fn tools() -> serde_json::Value {
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             },
+        },
+        {
+            "name": "quickshort_devices",
+            "description": "List microphone sources usable as record_mic_device.",
+            "inputSchema": {"type": "object", "properties": {}},
         },
     ])
 }
@@ -258,6 +264,11 @@ fn tool_search(a: &serde_json::Value) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"query": query, "results": hits}))
 }
 
+fn tool_devices(_a: &serde_json::Value) -> Result<serde_json::Value> {
+    let devs = crate::audiodev::list_mics().context("list audio devices")?;
+    Ok(serde_json::json!({"devices": devs}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,7 +285,7 @@ mod tests {
     #[test]
     fn tool_list_is_stable() {
         let t = tools();
-        assert_eq!(t.as_array().unwrap().len(), 6);
+        assert_eq!(t.as_array().unwrap().len(), 7);
         assert_eq!(t[0]["name"], "quickshort_capture");
     }
 }

@@ -21,6 +21,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "capture" => capture(args),
         "diff" => diff_cmd(args),
         "qr" => qr(args),
+        "devices" => devices(args),
         other => anyhow::bail!("unknown command {other:?}"),
     }
 }
@@ -271,6 +272,23 @@ fn qr(args: &[String]) -> Result<()> {
     } else {
         for c in &codes {
             println!("{c}");
+        }
+    }
+    Ok(())
+}
+
+/// `quickshort devices [--json]` — list microphone sources usable by
+/// `record_mic_device` (#123): avfoundation index on macOS, pulse
+/// source name on Linux.
+fn devices(args: &[String]) -> Result<()> {
+    let devs = crate::audiodev::list_mics()?;
+    if wants_json(args) {
+        println!("{}", serde_json::json!({"devices": devs}));
+    } else if devs.is_empty() {
+        println!("no microphones found");
+    } else {
+        for d in &devs {
+            println!("{}	{}", d.id, d.label);
         }
     }
     Ok(())

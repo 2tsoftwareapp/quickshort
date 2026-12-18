@@ -38,7 +38,7 @@ impl Meter {
             level: Arc::new(AtomicU32::new(0)),
             kids: Mutex::new(Vec::new()),
         };
-        let mut inputs: Vec<Vec<&'static str>> = Vec::new();
+        let mut inputs: Vec<Vec<String>> = Vec::new();
         if opts.mic {
             if let Some(i) = crate::record::mic_input_args() {
                 inputs.push(i);
@@ -46,7 +46,7 @@ impl Meter {
         }
         if opts.sysaudio {
             if let Some(i) = crate::record::sysaudio_input_args() {
-                inputs.push(i);
+                inputs.push(i.iter().map(|s| s.to_string()).collect());
             }
         }
         for input in inputs {
@@ -60,10 +60,10 @@ impl Meter {
         (self.level.load(Ordering::Relaxed) as f64 / SCALE) as f32
     }
 
-    fn spawn_tap(&self, input: Vec<&'static str>) {
+    fn spawn_tap(&self, input: Vec<String>) {
         let mut args: Vec<String> =
             vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
-        args.extend(input.iter().map(|s| s.to_string()));
+        args.extend(input.iter().cloned());
         for s in ["-f", "s16le", "-ac", "1", "-ar", "8000", "-"] {
             args.push(s.into());
         }
