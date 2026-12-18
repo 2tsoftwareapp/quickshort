@@ -19,6 +19,13 @@ pub fn window_at(x: f64, y: f64) -> Option<Rect> {
     imp::window_at(x, y)
 }
 
+/// Window title/app name substring (case-insensitive) → that window's
+/// logical rect, for `capture --window` (#86). `None` when the platform
+/// can't enumerate windows or no window matches.
+pub fn window_named(query: &str) -> Option<Rect> {
+    imp::window_named(query)
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -54,6 +61,37 @@ mod imp {
                 (r.w >= 16 && r.h >= 16).then_some(r)
             })
     }
+
+    pub fn window_named(query: &str) -> Option<Rect> {
+        let q = query.to_lowercase();
+        let content = screencapturekit::shareable_content::SCShareableContent::get().ok()?;
+        let pid = std::process::id() as i32;
+        content
+            .windows()
+            .into_iter()
+            .filter(|w| {
+                w.is_on_screen()
+                    && w.owning_application()
+                        .map(|a| a.process_id() != pid)
+                        .unwrap_or(true)
+            })
+            .find(|w| {
+                w.title()
+                    .is_some_and(|t| t.to_lowercase().contains(&q))
+                    || w.owning_application()
+                        .is_some_and(|a| a.application_name().to_lowercase().contains(&q))
+            })
+            .and_then(|w| {
+                let f = w.frame();
+                let r = Rect::new(
+                    f.origin.x as i32,
+                    f.origin.y as i32,
+                    f.size.width as u32,
+                    f.size.height as u32,
+                );
+                (r.w >= 16 && r.h >= 16).then_some(r)
+            })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -61,20 +99,26 @@ mod imp {
     use super::*;
     use std::process::Command;
 
-    pub fn window_at(x: f64, y: f64) -> Option<Rect> {
+    /// (name, rect) pairs — name is the window title or app class,
+    /// whichever the IPC source exposes.
+    fn candidates() -> Option<Vec<(String, Rect)>> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let cands = if desktop.contains("Hyprland")
+        if desktop.contains("Hyprland")
             || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
         {
-            hyprland()?
+            hyprland()
         } else if desktop.contains("sway") || std::env::var_os("SWAYSOCK").is_some() {
-            sway()?
+            sway()
         } else {
-            return None; // no known IPC source — pixel fallback
-        };
+            None // no known IPC source — pixel fallback
+        }
+    }
+
+    pub fn window_at(x: f64, y: f64) -> Option<Rect> {
         // Smallest rect containing the point ≈ the deepest window.
-        cands
+        candidates()?
             .into_iter()
+            .map(|(_, r)| r)
             .filter(|r| {
                 x >= r.x as f64
                     && x < r.right() as f64
@@ -86,6 +130,16 @@ mod imp {
             .min_by_key(|r| r.w as i64 * r.h as i64)
     }
 
+    pub fn window_named(query: &str) -> Option<Rect> {
+        let q = query.to_lowercase();
+        candidates()?
+            .into_iter()
+            .filter(|(_, r)| r.w >= 16 && r.h >= 16)
+            .filter(|(name, _)| name.to_lowercase().contains(&q))
+            .map(|(_, r)| r)
+            .min_by_key(|r| r.w as i64 * r.h as i64)
+    }
+
     fn run(cmd: &str, args: &[&str]) -> Option<serde_json::Value> {
         let out = Command::new(cmd).args(args).output().ok()?;
         if !out.status.success() {
@@ -94,9 +148,9 @@ mod imp {
         serde_json::from_slice(&out.stdout).ok()
     }
 
-    /// `hyprctl clients -j` → [{at:[x,y], size:[w,h]}]; no z-order is
-    /// exposed, so the caller picks the smallest containing rect.
-    fn hyprland() -> Option<Vec<Rect>> {
+    /// `hyprctl clients -j` → [{at:[x,y], size:[w,h], class, title}]; no
+    /// z-order is exposed, so the caller picks the smallest rect.
+    fn hyprland() -> Option<Vec<(String, Rect)>> {
         let v = run("hyprctl", &["clients", "-j"])?;
         let clients = v.as_array()?;
         Some(
@@ -105,11 +159,20 @@ mod imp {
                 .filter_map(|c| {
                     let at = c.get("at")?.as_array()?;
                     let size = c.get("size")?.as_array()?;
-                    Some(Rect::new(
-                        at[0].as_i64()? as i32,
-                        at[1].as_i64()? as i32,
-                        size[0].as_i64()? as u32,
-                        size[1].as_i64()? as u32,
+                    let name = c
+                        .get("title")
+                        .or_else(|| c.get("class"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some((
+                        name,
+                        Rect::new(
+                            at[0].as_i64()? as i32,
+                            at[1].as_i64()? as i32,
+                            size[0].as_i64()? as u32,
+                            size[1].as_i64()? as u32,
+                        ),
                     ))
                 })
                 .collect(),
@@ -118,14 +181,14 @@ mod imp {
 
     /// `swaymsg -t get_tree` → nested node tree; leaf "con" nodes carry
     /// the window rect in global logical coords.
-    fn sway() -> Option<Vec<Rect>> {
+    fn sway() -> Option<Vec<(String, Rect)>> {
         let v = run("swaymsg", &["-t", "get_tree"])?;
         let mut out = Vec::new();
         walk(&v, &mut out);
         Some(out)
     }
 
-    pub(super) fn walk(node: &serde_json::Value, out: &mut Vec<Rect>) {
+    pub(super) fn walk(node: &serde_json::Value, out: &mut Vec<(String, Rect)>) {
         let has_kids = node
             .get("nodes")
             .and_then(|n| n.as_array())
@@ -148,7 +211,13 @@ mod imp {
                     r.get("width").and_then(|v| v.as_i64()),
                     r.get("height").and_then(|v| v.as_i64()),
                 ) {
-                    out.push(Rect::new(x as i32, y as i32, w as u32, h as u32));
+                    let name = node
+                        .get("name")
+                        .or_else(|| node.get("app_id"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push((name, Rect::new(x as i32, y as i32, w as u32, h as u32)));
                 }
             }
         }
@@ -167,6 +236,10 @@ mod imp {
     use super::*;
 
     pub fn window_at(_x: f64, _y: f64) -> Option<Rect> {
+        None
+    }
+
+    pub fn window_named(_query: &str) -> Option<Rect> {
         None
     }
 }
@@ -214,6 +287,7 @@ mod tests {
                     "type": "workspace", "nodes": [{
                         "type": "con",
                         "app_id": "firefox",
+                        "name": "Mozilla Firefox",
                         "rect": {"x":100,"y":50,"width":800,"height":600},
                         "nodes": []
                     }]
@@ -222,6 +296,6 @@ mod tests {
         });
         let mut out = Vec::new();
         super::imp::walk(&json, &mut out);
-        assert_eq!(out, vec![Rect::new(100, 50, 800, 600)]);
+        assert_eq!(out, vec![("Mozilla Firefox".to_string(), Rect::new(100, 50, 800, 600))]);
     }
 }
