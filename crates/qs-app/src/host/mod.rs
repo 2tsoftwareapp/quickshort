@@ -51,9 +51,10 @@ pub(crate) enum HostEvent {
     /// Recording worker finished — (first frame, mp4 path) or error, plus
     /// the selection.
     RecDone(
-        Result<(image::RgbaImage, std::path::PathBuf, u64), String>,
+        Result<crate::record::RecOutcome, String>,
         crate::record::GifResult,
         qs_core::Rect,
+        u64,
     ),
     /// Release check finished — `manual` gates the "up to date" toast.
     UpdateCheck {
@@ -135,12 +136,13 @@ struct Host {
     card: Option<QuickAccess>,
     /// Floating always-on-top reference images.
     pins: Vec<Pin>,
-    /// Recording stop card + the flag its worker watches. The window is
-    /// dropped on Stop; the flag lives on until the encoder finishes.
-    rec: Option<(
-        crate::recstop::RecStop,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-    )>,
+    /// Recording control bar + the flags its worker watches. The window
+    /// is dropped on Stop/Cancel; the flags live on until the encoder
+    /// finishes.
+    rec: Option<RecState>,
+    /// Monotonic id for each recording worker — a stale worker's RecDone
+    /// (replaced by Restart) must not clear the new run's state.
+    next_rec_gen: u64,
     /// Newer release found, waiting for the user to click Update.
     pending_update: Option<Release>,
     /// Lazy — the listener + ssh tunnel only spawn on the first Share.
@@ -150,6 +152,18 @@ struct Host {
     shares: crate::share::ShareStore,
     /// The link the open card just minted — what its Revoke pill kills.
     card_share: Option<crate::share::ShareEntry>,
+}
+
+/// Everything the host keeps about a live recording: the control bar,
+/// the flags its worker watches, and what the worker was spawned with
+/// (Restart re-arms the countdown and respawns with the same `sel`).
+struct RecState {
+    ui: crate::recstop::RecStop,
+    ctl: crate::record::RecCtl,
+    sel: qs_core::Rect,
+    /// countdown finished, worker spawned
+    started: bool,
+    gen: u64,
 }
 
 impl Host {
@@ -174,6 +188,7 @@ impl Host {
             card: None,
             pins: Vec::new(),
             rec: None,
+            next_rec_gen: 0,
             pending_update: None,
             share: None,
             shares: crate::share::ShareStore::load(),
@@ -445,7 +460,7 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::UpdateInstall(res) => self.on_update_install(el, res),
             HostEvent::Done(res) => self.on_done(el, res),
             HostEvent::ScrollDone(res, sel) => self.on_scroll_done(el, res, sel),
-            HostEvent::RecDone(res, gif, sel) => self.on_rec_done(el, res, gif, sel),
+            HostEvent::RecDone(res, gif, sel, gen) => self.on_rec_done(el, res, gif, sel, gen),
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
             HostEvent::ShareGate(img, hits) => self.on_share_gate(img, hits),
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
@@ -475,11 +490,33 @@ impl ApplicationHandler<HostEvent> for Host {
                 return;
             }
         }
-        if let Some((r, stop)) = &mut self.rec {
-            if r.win_id() == id {
-                if r.window_event(event) {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.rec = None; // encoder finalizes → RecDone follows
+        if let Some(r) = &mut self.rec {
+            if r.ui.win_id() == id {
+                use std::sync::atomic::Ordering::Relaxed;
+                match r.ui.window_event(event) {
+                    crate::recstop::RecAction::Stop => {
+                        r.ctl.stop.store(true, Relaxed);
+                        self.rec = None; // encoder finalizes → RecDone follows
+                    }
+                    crate::recstop::RecAction::Cancel => {
+                        r.ctl.cancel.store(true, Relaxed);
+                        self.rec = None; // worker discards → RecDone(Cancelled) ignored
+                    }
+                    crate::recstop::RecAction::PauseToggle => {
+                        let paused = r.ctl.pause.fetch_xor(true, Relaxed);
+                        r.ui.set_paused(!paused);
+                    }
+                    crate::recstop::RecAction::Restart => {
+                        // throw the take away and re-arm the countdown —
+                        // the stale worker's RecDone is ignored via gen
+                        r.ctl.cancel.store(true, Relaxed);
+                        r.ctl = crate::record::RecCtl::new();
+                        r.started = false;
+                        r.ui.back_to_countdown();
+                        self.next_rec_gen += 1;
+                        r.gen = self.next_rec_gen;
+                    }
+                    crate::recstop::RecAction::None => {}
                 }
                 return;
             }
@@ -550,10 +587,9 @@ impl ApplicationHandler<HostEvent> for Host {
                 return;
             }
             // recording keeps its own stream open and stops via the
-            // floating RecStop card — RecDone carries (thumb, path)
+            // floating control bar — RecDone carries (thumb, path)
             if action == qs_overlay::Action::Record {
-                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                // without the stop card there'd be no way to end the
+                // without the control bar there'd be no way to end the
                 // recording — refuse to start instead of capturing forever
                 let r = match crate::recstop::RecStop::open(el, &self.cfg.popup_pos) {
                     Ok(r) => r,
@@ -562,16 +598,13 @@ impl ApplicationHandler<HostEvent> for Host {
                         return;
                     }
                 };
-                self.rec = Some((r, stop.clone()));
-                let px = self.proxy.clone();
-                let dir = self.cfg.save_dir();
-                let stop2 = stop.clone();
-                let want_gif = self.cfg.record_gif;
-                let opts = self.cfg.record_opts();
-                std::thread::spawn(move || {
-                    let res = crate::record::run(sel, &dir, stop2, opts).map_err(|e| e.to_string());
-                    let gif = crate::record::gif_for(&res, want_gif);
-                    let _ = px.send_event(HostEvent::RecDone(res, gif, sel));
+                self.next_rec_gen += 1;
+                self.rec = Some(RecState {
+                    ui: r,
+                    ctl: crate::record::RecCtl::new(),
+                    sel,
+                    started: false,
+                    gen: self.next_rec_gen,
                 });
                 return;
             }
@@ -657,9 +690,25 @@ impl ApplicationHandler<HostEvent> for Host {
                 None => self.card = None,
             }
         }
-        if let Some((r, _)) = &mut self.rec {
-            let w = r.pump();
-            wake = Some(wake.map_or(w, |x| x.min(w)));
+        if let Some(r) = &mut self.rec {
+            let out = r.ui.pump();
+            wake = Some(wake.map_or(out.wake, |x| x.min(out.wake)));
+            // countdown just hit zero — start the capture now, not before
+            if out.start && !r.started {
+                r.started = true;
+                let px = self.proxy.clone();
+                let dir = self.cfg.save_dir();
+                let ctl = r.ctl.clone();
+                let sel = r.sel;
+                let gen = r.gen;
+                let want_gif = self.cfg.record_gif;
+                let opts = self.cfg.record_opts();
+                std::thread::spawn(move || {
+                    let res = crate::record::run(sel, &dir, ctl, opts).map_err(|e| e.to_string());
+                    let gif = crate::record::gif_for(&res, want_gif);
+                    let _ = px.send_event(HostEvent::RecDone(res, gif, sel, gen));
+                });
+            }
         }
         el.set_control_flow(match wake {
             Some(w) => ControlFlow::WaitUntil(w),

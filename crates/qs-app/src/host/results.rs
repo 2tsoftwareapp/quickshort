@@ -45,12 +45,20 @@ impl Host {
             
     }
 
-    pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<(image::RgbaImage, PathBuf, u64), String>, gif: crate::record::GifResult, sel: qs_core::Rect) {
+    pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<crate::record::RecOutcome, String>, gif: crate::record::GifResult, sel: qs_core::Rect, gen: u64) {
 
-        self.rec = None;
+        // a stale worker (replaced via Restart) must not touch the new run
+        let current = self.rec.as_ref().map(|r| r.gen);
+        let stale = current.is_some() && Some(gen) != current;
         let _ = sel;
         match res {
-            Ok((img, path, _dur_s)) => {
+            Ok(crate::record::RecOutcome::Cancelled) => {
+                if Some(gen) == current {
+                    self.rec = None;
+                    self.toast_done(el, "Recording discarded".to_string(), true);
+                }
+            }
+            Ok(crate::record::RecOutcome::Done(img, path, _dur_s)) if !stale => {
                 self.rebuild_menu();
                 let note = crate::record::gif_note(&gif);
                 let msg = format!("Recording saved {}{note}", file_label(&path));
@@ -60,7 +68,8 @@ impl Host {
                     c.set_video();
                 }
             }
-            Err(e) => self.toast_done(el, format!("Recording failed: {e}"), false),
+            Err(e) if !stale => self.toast_done(el, format!("Recording failed: {e}"), false),
+            _ => {}
         }
 
     }

@@ -1,7 +1,8 @@
-//! Recording indicator: a tiny always-on-top card showing "● REC 0:07"
-//! and a Stop pill. On Wayland the global hotkey can't fire, so the
-//! click IS the stop mechanism — it's also the visible proof that a
-//! recording is running.
+//! Recording control bar: an always-on-top pill that counts down before
+//! the capture starts, then shows "● REC 0:07" with Cancel, Restart,
+//! Pause/Resume and Stop pills. On Wayland the global hotkey can't fire,
+//! so the bar IS the control mechanism — it's also the visible proof
+//! that a recording is running.
 
 use anyhow::{Context, Result};
 use fontdue::Font;
@@ -19,21 +20,56 @@ use crate::settings::system_font;
 use crate::ui::{card_chrome, disc, pill};
 use crate::widgets::Txt;
 
-const W: f64 = 172.0;
+const W: f64 = 338.0;
 const H: f64 = 46.0;
-const STOP: (f64, f64, f64, f64) = (108.0, 10.0, 52.0, 26.0);
+/// 3-2-1 before the capture starts — the "get ready" beat from #124.
+const COUNTDOWN_S: u64 = 3;
+const CANCEL: (f64, f64, f64, f64) = (8.0, 10.0, 52.0, 26.0);
+const RESTART: (f64, f64, f64, f64) = (64.0, 10.0, 58.0, 26.0);
+const PAUSE: (f64, f64, f64, f64) = (126.0, 10.0, 54.0, 26.0);
+const DOT_X: f64 = 194.0;
+const LABEL_X: f64 = 206.0;
+const STOP: (f64, f64, f64, f64) = (278.0, 10.0, 52.0, 26.0);
+
+/// What a click on the bar asked for — the host maps it onto the
+/// recording control flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecAction {
+    None,
+    Stop,
+    PauseToggle,
+    Restart,
+    Cancel,
+}
+
+/// `pump()` result: when to wake next, and whether the countdown just
+/// finished (the host spawns the capture worker then, not before).
+pub struct Pump {
+    pub wake: Instant,
+    pub start: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Countdown { until: Instant },
+    Recording,
+    Paused,
+}
 
 pub struct RecStop {
     win: Rc<Window>,
     surf: Surface<Rc<Window>, Rc<Window>>,
     font: Font,
     t0: Instant,
-    hover_stop: bool,
+    phase: Phase,
+    /// 1=Cancel 2=Restart 3=Pause 4=Stop
+    hover: u8,
 }
 
 impl RecStop {
-    /// Docked at `pos` (a `config::POPUP_POS` key) on the primary monitor —
-    /// visible but out of the way.
+    /// Docked at `pos` (a `config::POPUP_POS` key) on the primary monitor,
+    /// starting in the countdown phase — `pump()` reports `start` when it
+    /// reaches zero.
     pub fn open(el: &ActiveEventLoop, pos: &str) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
@@ -52,7 +88,10 @@ impl RecStop {
             surf,
             font: system_font()?,
             t0: Instant::now(),
-            hover_stop: false,
+            phase: Phase::Countdown {
+                until: Instant::now() + Duration::from_secs(COUNTDOWN_S),
+            },
+            hover: 0,
         })
     }
 
@@ -60,37 +99,84 @@ impl RecStop {
         self.win.id()
     }
 
-    /// Host's `about_to_wait` hook — the timer redraws twice a second.
-    pub fn pump(&mut self) -> Instant {
+    /// Back into the countdown (Restart) — the clock and pulse restart.
+    pub fn back_to_countdown(&mut self) {
+        self.phase = Phase::Countdown {
+            until: Instant::now() + Duration::from_secs(COUNTDOWN_S),
+        };
+        self.t0 = Instant::now();
         self.win.request_redraw();
-        Instant::now() + Duration::from_millis(500)
     }
 
-    /// `true` when the user clicked Stop (host flips the stop flag).
-    pub fn window_event(&mut self, ev: WindowEvent) -> bool {
+    /// Pause/Resume toggling — the dot goes amber and the pill relabels.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.phase = if paused { Phase::Paused } else { Phase::Recording };
+        self.win.request_redraw();
+    }
+
+    /// Host's `about_to_wait` hook — the timer redraws twice a second,
+    /// the countdown ticks at ~4Hz so the numbers feel live.
+    pub fn pump(&mut self) -> Pump {
+        let mut start = false;
+        if let Phase::Countdown { until } = self.phase {
+            if Instant::now() >= until {
+                self.phase = Phase::Recording;
+                self.t0 = Instant::now();
+                start = true;
+            }
+        }
+        self.win.request_redraw();
+        let every = if matches!(self.phase, Phase::Countdown { .. }) { 250 } else { 500 };
+        Pump {
+            wake: Instant::now() + Duration::from_millis(every),
+            start,
+        }
+    }
+
+    /// What the click asked for; `None` = nothing actionable.
+    pub fn window_event(&mut self, ev: WindowEvent) -> RecAction {
         match ev {
-            WindowEvent::CloseRequested => true,
+            WindowEvent::CloseRequested => RecAction::Stop,
             WindowEvent::RedrawRequested => {
                 self.draw();
-                false
+                RecAction::None
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let sf = self.win.scale_factor();
                 let (x, y) = (position.x / sf, position.y / sf);
-                let (bx, by, bw, bh) = STOP;
-                let hot = x >= bx && x <= bx + bw && y >= by && y <= by + bh;
-                if hot != self.hover_stop {
-                    self.hover_stop = hot;
+                let hot = if matches!(self.phase, Phase::Countdown { .. }) {
+                    u8::from(in_rect(CANCEL, x, y))
+                } else {
+                    for (i, r) in [CANCEL, RESTART, PAUSE, STOP].iter().enumerate() {
+                        if in_rect(*r, x, y) {
+                            let h = (i + 1) as u8;
+                            if h != self.hover {
+                                self.hover = h;
+                                self.win.request_redraw();
+                            }
+                            return RecAction::None;
+                        }
+                    }
+                    0
+                };
+                if hot != self.hover {
+                    self.hover = hot;
                     self.win.request_redraw();
                 }
-                false
+                RecAction::None
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.hover_stop,
-            _ => false,
+            } => match self.hover {
+                1 => RecAction::Cancel,
+                2 => RecAction::Restart,
+                3 => RecAction::PauseToggle,
+                4 => RecAction::Stop,
+                _ => RecAction::None,
+            },
+            _ => RecAction::None,
         }
     }
 
@@ -126,50 +212,104 @@ impl RecStop {
             qs_theme::pal().fringe,
         );
 
-        // pulsing record dot
-        let pulse = 0.55 + 0.45 * (self.t0.elapsed().as_secs_f64() * 3.0).sin().abs();
-        disc(&mut cv, 14.0, H / 2.0, 5.0, qs_theme::pal().danger, pulse);
-
-        // elapsed time
-        let secs = self.t0.elapsed().as_secs();
-        let label = format!("REC {}:{:02}", secs / 60, secs % 60);
         let t = Txt {
             font: &self.font,
             scale,
         };
-        t.draw(
-            &mut cv,
-            26.0,
-            H / 2.0 + 4.5,
-            12.0,
-            &label,
-            qs_theme::pal().fg,
-        );
 
-        // Stop pill
-        let (bx, by, bw, _bh) = STOP;
-        pill(
+        if let Phase::Countdown { until } = self.phase {
+            let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
+            let label = format!("Recording in {left}");
+            let tw = t.width(12.0, &label);
+            t.draw(
+                &mut cv,
+                (W - tw) / 2.0,
+                H / 2.0 + 4.5,
+                12.0,
+                &label,
+                qs_theme::pal().fg,
+            );
+            // Cancel is the only live button before the capture starts
+            Self::button(&mut cv, &t, CANCEL, "Cancel", 1, self.hover, false);
+            let _ = buf.present();
+            return;
+        }
+
+        let paused = self.phase == Phase::Paused;
+        // pulsing record dot — amber while paused
+        let pulse = if paused {
+            1.0
+        } else {
+            0.55 + 0.45 * (self.t0.elapsed().as_secs_f64() * 3.0).sin().abs()
+        };
+        let dot = if paused {
+            qs_theme::pal().warning
+        } else {
+            qs_theme::pal().danger
+        };
+        disc(&mut cv, DOT_X, H / 2.0, 5.0, dot, pulse);
+
+        // elapsed wall time — wallclock pts stamps keep the mp4 duration
+        // honest across a pause, so the clock honestly keeps counting
+        let secs = self.t0.elapsed().as_secs();
+        let label = if paused {
+            format!("PAUSED {}:{:02}", secs / 60, secs % 60)
+        } else {
+            format!("REC {}:{:02}", secs / 60, secs % 60)
+        };
+        t.draw(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
+
+        let hover = self.hover;
+        Self::button(&mut cv, &t, CANCEL, "Cancel", 1, hover, false);
+        Self::button(&mut cv, &t, RESTART, "Restart", 2, hover, false);
+        Self::button(
             &mut cv,
-            STOP,
+            &t,
+            PAUSE,
+            if paused { "Resume" } else { "Pause" },
+            3,
+            hover,
+            false,
+        );
+        Self::button(&mut cv, &t, STOP, "Stop", 4, hover, true);
+        let _ = buf.present();
+    }
+
+    fn button(
+        cv: &mut Canvas,
+        t: &Txt,
+        r: (f64, f64, f64, f64),
+        label: &str,
+        idx: u8,
+        hover: u8,
+        primary: bool,
+    ) {
+        let hot = hover == idx;
+        let fill = if primary && hot {
+            qs_theme::pal().danger
+        } else {
+            qs_theme::pal().control
+        };
+        pill(
+            cv,
+            r,
             7.0,
-            if self.hover_stop {
-                qs_theme::pal().danger
-            } else {
-                qs_theme::pal().control
-            },
+            fill,
             qs_theme::pal().popover_border,
             1.0,
         );
-        let tw = t.width(11.0, "Stop");
+        let tw = t.width(11.0, label);
         t.draw(
-            &mut cv,
-            bx + (bw - tw) / 2.0,
-            by + 17.5,
+            cv,
+            r.0 + (r.2 - tw) / 2.0,
+            r.1 + 17.5,
             11.0,
-            "Stop",
+            label,
             qs_theme::pal().fg,
         );
-
-        let _ = buf.present();
     }
+}
+
+fn in_rect(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
+    x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3
 }
