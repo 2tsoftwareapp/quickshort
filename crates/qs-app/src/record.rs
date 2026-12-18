@@ -29,8 +29,9 @@ pub struct RecOpts {
     /// OS's mic permission for the ffmpeg child).
     pub mic: bool,
     /// Record system audio into the mp4 (Linux: the default sink's
-    /// PulseAudio/PipeWire monitor source). macOS needs a ScreenCaptureKit
-    /// audio path or a virtual device — unsupported for now.
+    /// PulseAudio/PipeWire monitor source; macOS: ScreenCaptureKit
+    /// audio tap over loopback PCM; Windows: needs a WASAPI-loopback
+    /// path — unsupported for now).
     pub sysaudio: bool,
     /// Draw a ring at each click (macOS 15+; other platforms ignore it).
     pub clicks: bool,
@@ -247,9 +248,9 @@ pub(crate) fn mic_input_args() -> Option<Vec<&'static str>> {
 /// The system-audio input, per platform (#123). Linux taps the default
 /// sink's monitor source — PulseAudio has always exposed one and
 /// pipewire-pulse keeps the same convention, so both servers work.
-/// macOS has no ffmpeg-visible system source (ScreenCaptureKit audio or
-/// a virtual device like BlackHole would be needed); Windows needs a
-/// WASAPI-loopback-capable ffmpeg — both unsupported for now.
+/// macOS has no ffmpeg-visible system source — it gets one through the
+/// SCK→TCP tap in `sysaudio_source()` instead. Windows needs a
+/// WASAPI-loopback-capable ffmpeg — unsupported for now.
 pub(crate) fn sysaudio_input_args() -> Option<Vec<&'static str>> {
     #[cfg(target_os = "linux")]
     {
@@ -258,6 +259,37 @@ pub(crate) fn sysaudio_input_args() -> Option<Vec<&'static str>> {
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+/// ffmpeg argv for the macOS system-audio TCP input — pure so tests
+/// can pin the shape without a live SCK stream.
+fn tap_input_args(port: u16) -> Vec<String> {
+    let mut a: Vec<String> = qs_capture::sysaudio::PCM_FORMAT_ARGS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    a.extend(["-i".to_string(), format!("tcp://127.0.0.1:{port}")]);
+    a
+}
+
+/// Encoder argv + the live tap handle for the system-audio source.
+/// macOS streams SCK f32 PCM over loopback TCP (the returned tap must
+/// stay alive for the recording); Linux is a plain ffmpeg input with
+/// no handle. `Ok(None)` = no usable source on this platform.
+fn sysaudio_source() -> Result<(Vec<String>, Option<qs_capture::sysaudio::SysAudioTap>)> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tap, port) = qs_capture::sysaudio::start()
+            .context("system audio tap (screen-recording permission)")?;
+        Ok((tap_input_args(port), Some(tap)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let args: Vec<String> = sysaudio_input_args()
+            .map(|v| v.iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        Ok((args, None))
     }
 }
 
@@ -288,7 +320,16 @@ fn probe_sysaudio() -> bool {
     use std::sync::OnceLock;
     static PROBED: OnceLock<bool> = OnceLock::new();
     PROBED
-        .get_or_init(|| probe_audio(sysaudio_input_args()))
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                qs_capture::sysaudio::supported()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                probe_audio(sysaudio_input_args())
+            }
+        })
         .to_owned()
 }
 
@@ -304,7 +345,7 @@ fn encode_args(
     h: u32,
     opts: RecOpts,
     hw: Option<&Hw>,
-    audio: &[Vec<&'static str>],
+    audio: &[Vec<String>],
 ) -> Vec<String> {
     let mut vf = format!("fps={}", opts.fps);
     if let Some(max) = opts.max_h.filter(|&max| h > max) {
@@ -339,7 +380,7 @@ fn encode_args(
     a.extend(["-i".into(), "pipe:0".into()]);
     for input in audio {
         for s in input {
-            a.push((*s).into());
+            a.push(s.clone());
         }
     }
     if audio.len() == 1 {
@@ -525,14 +566,28 @@ impl Encoder {
         // Audio permission/availability is probed once per source — a
         // denied TCC or missing pulse server degrades to silent video,
         // not a failed run
-        let mut audio: Vec<Vec<&'static str>> = Vec::new();
+        let mut audio: Vec<Vec<String>> = Vec::new();
         if opts.mic && probe_mic() {
-            audio.push(mic_input_args().unwrap());
+            audio.push(mic_input_args().unwrap().iter().map(|s| s.to_string()).collect());
         } else if opts.mic {
             log::warn!("record: mic requested but probe failed — recording without it");
         }
+        // The macOS SCK tap must stay alive until ffmpeg exits — keep
+        // the handle in this scope; drop runs after the encoder join.
+        let mut _sys_tap: Option<qs_capture::sysaudio::SysAudioTap> = None;
         if opts.sysaudio && probe_sysaudio() {
-            audio.push(sysaudio_input_args().unwrap());
+            match sysaudio_source() {
+                Ok((args, tap)) if !args.is_empty() => {
+                    _sys_tap = tap;
+                    audio.push(args);
+                }
+                Ok(_) => {
+                    log::warn!("record: no system-audio source on this platform — silent video");
+                }
+                Err(e) => {
+                    log::warn!("record: system audio unavailable ({e:#}) — recording without it");
+                }
+            }
         } else if opts.sysaudio {
             log::warn!("record: system audio requested but probe failed — recording without it");
         }
@@ -603,8 +658,11 @@ mod tests {
 
     /// Fake audio inputs standing in for the platform ones — encode_args
     /// only needs the argv shape, not a live device.
-    fn fake_audio() -> Vec<Vec<&'static str>> {
-        vec![vec!["-f", "pulse", "-i", "default"]]
+    fn fake_audio() -> Vec<Vec<String>> {
+        vec![["-f", "pulse", "-i", "default"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()]
     }
 
     #[test]
@@ -639,10 +697,13 @@ mod tests {
 
     #[test]
     fn two_audio_sources_mix_to_one_track() {
-        let audio = vec![
+        let audio: Vec<Vec<String>> = [
             vec!["-f", "pulse", "-i", "default"],
             vec!["-f", "pulse", "-i", "default.monitor"],
-        ];
+        ]
+        .iter()
+        .map(|v| v.iter().map(|s| s.to_string()).collect())
+        .collect();
         let a = encode_args(
             Path::new("out.mp4"),
             1920,
@@ -656,6 +717,12 @@ mod tests {
         assert!(s.contains("amix=inputs=2"), "{s}");
         assert!(s.contains("-map [a]"), "{s}");
         assert!(s.contains("-c:a aac"), "{s}");
+    }
+
+    #[test]
+    fn macos_tap_input_args_shape() {
+        let a = tap_input_args(49999).join(" ");
+        assert_eq!(a, "-f f32le -ar 48000 -ac 2 -i tcp://127.0.0.1:49999");
     }
 
     #[test]
