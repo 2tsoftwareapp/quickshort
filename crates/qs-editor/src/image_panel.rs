@@ -165,6 +165,19 @@ const BG_VARIANTS: &[(&str, qs_doc::BgVariant)] = &[
     ("Color", qs_doc::BgVariant::Color),
     ("Wallpaper", qs_doc::BgVariant::Wallpaper),
     ("Blur", qs_doc::BgVariant::Blur),
+    ("Image", qs_doc::BgVariant::Image),
+];
+
+/// Frame presets — `0.0` is Auto (padding-driven); the canvas grows to
+/// the ratio without cropping the content (#129).
+const ASPECT_PRESETS: &[(&str, f32)] = &[
+    ("Auto", 0.0),
+    ("16:9", 16.0 / 9.0),
+    ("1:1", 1.0),
+    ("4:3", 4.0 / 3.0),
+    ("9:16", 9.0 / 16.0),
+    ("3:4", 3.0 / 4.0),
+    ("4:5", 4.0 / 5.0),
 ];
 
 /// `.sw` chip outline — inner white hairline at rest; selected gets the
@@ -191,7 +204,10 @@ fn chip_ring(painter: &egui::Painter, r: egui::Rect, sel: bool) {
 fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     section(ui, "Beautify");
     let mut effects = editor.doc().effects.clone();
-    let active_bg = effects.background;
+    let active_bg = effects
+        .background
+        .as_ref()
+        .map(|b| (b.color_a, b.color_b, b.variant));
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
@@ -223,8 +239,7 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         }
 
         for &(name, ca, cb) in BG_PRESETS {
-            let cur = active_bg.map(|b| (b.color_a, b.color_b, b.variant));
-            let sel = matches!(cur, Some((a, b2, qs_doc::BgVariant::Gradient | qs_doc::BgVariant::Wallpaper)) if a == ca && b2 == cb);
+            let sel = matches!(active_bg, Some((a, b2, qs_doc::BgVariant::Gradient | qs_doc::BgVariant::Wallpaper)) if a == ca && b2 == cb);
             let (r, resp) =
                 ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
             let c1 = egui::Color32::from_rgb((ca >> 16) as u8, (ca >> 8) as u8, ca as u8);
@@ -235,7 +250,7 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.on_hover_text(format!("{name} gradient")).clicked() {
-                let (pad, variant) = effects.background.map_or((48.0, qs_doc::BgVariant::Gradient), |b| {
+                let (pad, variant) = effects.background.as_ref().map_or((48.0, qs_doc::BgVariant::Gradient), |b| {
                     // a wallpaper stays wallpaper when the color pair changes
                     if matches!(b.variant, qs_doc::BgVariant::Color | qs_doc::BgVariant::Blur) {
                         (b.padding, qs_doc::BgVariant::Gradient)
@@ -248,6 +263,7 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                     color_a: ca,
                     color_b: cb,
                     variant,
+                    ..Default::default()
                 });
                 // Auto-apply clean rounded corners & soft shadow if not set yet.
                 if effects.border.is_none() {
@@ -295,6 +311,7 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                     qs_doc::BgVariant::Color => "Flat color fill",
                     qs_doc::BgVariant::Wallpaper => "Soft color blobs over a base color",
                     qs_doc::BgVariant::Blur => "The screenshot, scaled up and blurred",
+                    qs_doc::BgVariant::Image => "An image file as the backdrop",
                 }).clicked() {
                     bg.variant = variant;
                 }
@@ -322,6 +339,63 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                 }
             });
         }
+
+        // image variant: pick a file + optional blur
+        if bg.variant == qs_doc::BgVariant::Image {
+            ui.add_space(space::XS as f32);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
+                let label = bg
+                    .image
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Choose image…".into());
+                if ui.button(label).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp"])
+                        .pick_file()
+                    {
+                        bg.image = Some(p.display().to_string());
+                    }
+                }
+                if bg.image.is_some() && ui.small_button("×").on_hover_text("Clear image").clicked()
+                {
+                    bg.image = None;
+                }
+            });
+            components::slider_row(ui, "Blur", &mut bg.image_blur, 0.0..=120.0, " px", 0);
+        }
+
+        // frame presets — widen the canvas, never crop
+        ui.add_space(space::XS as f32);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
+            ui.label(egui::RichText::new("Frame").color(theme::text_tertiary()));
+            for &(name, ratio) in ASPECT_PRESETS {
+                let sel = (bg.aspect - ratio).abs() < 0.001;
+                let label = egui::RichText::new(name).color(if sel {
+                    theme::text_primary()
+                } else {
+                    theme::text_tertiary()
+                });
+                let resp = ui.add(
+                    egui::Button::new(label)
+                        .fill(if sel {
+                            theme::bg_btn_secondary_hover_top()
+                        } else {
+                            theme::bg_card()
+                        })
+                        .corner_radius(10.0),
+                );
+                if resp
+                    .on_hover_text("Grow the backdrop to this aspect — the image is never cropped")
+                    .clicked()
+                {
+                    bg.aspect = ratio;
+                }
+            }
+        });
     }
 
     if let Some(bg) = &mut effects.background {
