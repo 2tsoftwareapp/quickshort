@@ -104,6 +104,10 @@ pub struct Config {
     /// Output height cap: "native" (no scaling), "1080p" or "720p" —
     /// scaled down keeping the region's aspect, never up.
     pub record_size: String,
+    /// "Search inside captures" — the Library OCRs each capture into a
+    /// full-text index (also read by qs-editor's prefs).
+    #[serde(default)]
+    pub index_text: bool,
     /// Record the microphone into the mp4 (macOS/Linux; ffmpeg needs
     /// the OS's mic permission).
     pub record_mic: bool,
@@ -197,6 +201,7 @@ impl Default for Config {
             record_fps: 15,
             record_quality: "balanced".into(),
             record_size: "native".into(),
+            index_text: false,
             record_mic: false,
             record_sysaudio: false,
             record_clicks: true,
