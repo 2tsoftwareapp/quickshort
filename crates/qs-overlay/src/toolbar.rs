@@ -452,6 +452,181 @@ pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f6
     label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
+/// Sizes offered by the size bar, logical px — the units the whole
+/// overlay works in. On a HiDPI monitor the saved image is scale x larger;
+/// that is documented rather than corrected because a selection can span
+/// monitors with different scales.
+pub const PRESETS: &[(i32, i32)] = &[(1280, 720), (1920, 1080), (1080, 1080), (1080, 1920)];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SegKind {
+    /// read-only current size display (or the type-in readout)
+    Current,
+    /// apply this exact size
+    Size(i32, i32),
+    /// open the type-in entry
+    Custom,
+}
+
+/// One-row pill docked above the selection: current size, presets, the
+/// last used size, Custom…. While the type-in entry is live it collapses
+/// to the single input readout. Hit rects are virtual logical coords,
+/// baked by `layout` so clicks and pixels never disagree.
+pub struct SizeBar {
+    pub rect: Rect,
+    pub segs: Vec<(SegKind, Rect, String)>,
+    pub hover: Option<usize>,
+}
+
+const SB_H: f64 = 26.0;
+const SB_PADX: f64 = 10.0;
+const SB_GAP: f64 = 2.0;
+const SB_PX: f64 = 11.5;
+const SB_EDGE: f64 = 8.0;
+
+impl SizeBar {
+    /// `input` is the live type-in state (width digits, height digits,
+    /// on_height) — the bar then shows just the digits being typed.
+    /// `last` is the size of the previous finished capture, offered as a
+    /// one-click preset when it isn't already one.
+    pub fn layout(
+        sel: Rect,
+        mr: Rect,
+        input: Option<&(String, String, bool)>,
+        last: Option<(i32, i32)>,
+    ) -> Self {
+        let mut items: Vec<(SegKind, String)> = Vec::new();
+        if let Some((w, h, on_h)) = input {
+            // caret after the field being edited
+            let text = if *on_h {
+                format!("{w}\u{d7}{h}\u{2579}")
+            } else {
+                format!("{w}\u{2579}\u{d7}{h}")
+            };
+            items.push((SegKind::Current, format!("{text}   Enter applies, Esc cancels")));
+        } else {
+            items.push((SegKind::Current, format!("{}\u{d7}{}", sel.w, sel.h)));
+            let mut sizes: Vec<(i32, i32)> = PRESETS.to_vec();
+            let last_is_new = last.is_some_and(|l| !sizes.contains(&l));
+            if let Some(l) = last.filter(|l| !sizes.contains(l)) {
+                sizes.push(l);
+            }
+            for (idx, (w, h)) in sizes.iter().enumerate() {
+                let label = if last_is_new && idx == sizes.len() - 1 {
+                    format!("\u{21ba} {w}\u{d7}{h}")
+                } else {
+                    format!("{w}\u{d7}{h}")
+                };
+                items.push((SegKind::Size(*w, *h), label));
+            }
+            items.push((SegKind::Custom, "Custom\u{2026}".into()));
+        }
+        // measure, then center the row on the selection, on the monitor
+        let widths: Vec<f64> = items
+            .iter()
+            .map(|(_, t)| crate::annotate::text_extent(t, SB_PX, false).0 + 2.0 * SB_PADX)
+            .collect();
+        let total = widths.iter().sum::<f64>() + SB_GAP * (widths.len() as f64 - 1.0).max(0.0);
+        let cx = sel.x as f64 + sel.w as f64 * 0.5;
+        let x0 = (cx - total * 0.5)
+            .round()
+            .clamp(mr.x as f64 + 4.0, (mr.right() as f64 - total - 4.0).max(mr.x as f64 + 4.0));
+        // above the selection, flipping inside its top edge when the
+        // monitor leaves no room
+        let y = if sel.y as f64 - SB_EDGE - SB_H >= mr.y as f64 {
+            sel.y as f64 - SB_EDGE - SB_H
+        } else {
+            sel.y as f64 + SB_EDGE
+        };
+        let mut segs = Vec::new();
+        let mut x = x0;
+        for ((kind, text), w) in items.into_iter().zip(widths) {
+            segs.push((kind, Rect::new(x as i32, y as i32, w as u32, SB_H as u32), text));
+            x += w + SB_GAP;
+        }
+        Self {
+            rect: Rect::new(x0 as i32, y as i32, total as u32, SB_H as u32),
+            segs,
+            hover: None,
+        }
+    }
+
+    /// Segment index at `p` — drives both hit testing and hover.
+    pub fn seg_at(&self, p: Point) -> Option<usize> {
+        self.segs.iter().position(|(_, r, _)| {
+            p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
+        })
+    }
+
+    /// Clickable segment at `p` — the size readout itself is inert.
+    pub fn hit(&self, p: Point) -> Option<SegKind> {
+        self.seg_at(p)
+            .map(|i| self.segs[i].0)
+            .filter(|k| !matches!(k, SegKind::Current))
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        let r = self.rect;
+        p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
+    }
+
+    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64) {
+        let mut cv = Canvas { buf, w: sw, h: sh, scale };
+        paint_dock(
+            &mut cv,
+            (self.rect.x - vrect.x) as f64,
+            (self.rect.y - vrect.y) as f64,
+            self.rect.w as f64,
+            self.rect.h as f64,
+        );
+        let p = qs_theme::pal();
+        for (i, (kind, r, text)) in self.segs.iter().enumerate() {
+            if self.hover == Some(i) && !matches!(kind, SegKind::Current) {
+                // hover wash behind the segment label
+                let (hx, hy) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64);
+                let (hw, hh) = (r.w as f64, r.h as f64);
+                let x0 = (hx * scale).floor() as i32;
+                let y0 = (hy * scale).floor() as i32;
+                let x1 = ((hx + hw) * scale).ceil() as i32;
+                let y1 = ((hy + hh) * scale).ceil() as i32;
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let lx = (px as f64 + 0.5) / scale;
+                        let ly = (py as f64 + 0.5) / scale;
+                        let d = rrect_sdf(lx, ly, hx + hw * 0.5, hy + hh * 0.5, hw * 0.5, hh * 0.5, 8.0);
+                        let cov = fill_cov(d, scale);
+                        if cov > 0.0 {
+                            cv.blend(px, py, p.control, cov * 0.8);
+                        }
+                    }
+                }
+            }
+            let col = match kind {
+                SegKind::Current => p.fg_dim,
+                _ => p.fg,
+            };
+            label(&mut cv, *r, vrect, text, SB_PX, false, col);
+        }
+    }
+}
+
+/// Clamp `w`/`h` into `bounds` and center the result on `center`, pushed
+/// back inside the canvas on every side.
+pub fn fit_size(center: Point, w: i32, h: i32, bounds: Rect) -> Rect {
+    let w = w.clamp(8, (bounds.w as i32).max(8));
+    let h = h.clamp(8, (bounds.h as i32).max(8));
+    let x = (center.x - w / 2).clamp(bounds.x, (bounds.right() - w).max(bounds.x));
+    let y = (center.y - h / 2).clamp(bounds.y, (bounds.bottom() - h).max(bounds.y));
+    Rect::new(x, y, w as u32, h as u32)
+}
+
+/// "1280","720" -> Some((1280, 720)); empty or non-positive is no size.
+pub fn parse_size(w: &str, h: &str) -> Option<(i32, i32)> {
+    let w = w.parse().ok()?;
+    let h = h.parse().ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
 /// Paint the unified Apple Liquid Glass floating dock behind all toolbar items.
 fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
     let s = cv.scale;
@@ -863,5 +1038,124 @@ mod tests {
         ] {
             assert_eq!(tool_from_key(t.key()), Some(t));
         }
+    }
+
+
+    fn bounds() -> Rect {
+        Rect::new(0, 0, 1920, 1080)
+    }
+
+    #[test]
+    fn fit_size_centers_on_the_anchor() {
+        let r = fit_size(Point::new(960, 540), 1280, 720, bounds());
+        assert_eq!((r.w, r.h), (1280, 720));
+        assert_eq!(r.x + r.w as i32 / 2, 960);
+        assert_eq!(r.y + r.h as i32 / 2, 540);
+    }
+
+    #[test]
+    fn fit_size_pushes_back_inside_near_the_edges() {
+        // centered on the top-left corner: everything clamped to 0,0
+        let r = fit_size(Point::new(10, 10), 1280, 720, bounds());
+        assert_eq!((r.x, r.y), (0, 0));
+        assert!(r.right() <= 1920 && r.bottom() <= 1080);
+        // bottom-right corner
+        let r = fit_size(Point::new(1919, 1079), 1280, 720, bounds());
+        assert_eq!(r.right(), 1920);
+        assert_eq!(r.bottom(), 1080);
+    }
+
+    #[test]
+    fn fit_size_clamps_dimensions_larger_than_the_screen() {
+        let r = fit_size(Point::new(960, 540), 99999, 2000, bounds());
+        assert_eq!((r.w, r.h), (1920, 1080));
+        assert_eq!((r.x, r.y), (0, 0));
+    }
+
+    #[test]
+    fn parse_size_accepts_positive_pairs_only() {
+        assert_eq!(parse_size("1280", "720"), Some((1280, 720)));
+        assert_eq!(parse_size("1280", ""), None);
+        assert_eq!(parse_size("", "720"), None);
+        assert_eq!(parse_size("0", "720"), None);
+        assert_eq!(parse_size("abc", "720"), None);
+    }
+
+    #[test]
+    fn sizebar_stays_on_the_monitor_and_above_the_selection() {
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 400, 800, 600);
+        let sb = SizeBar::layout(sel, mr, None, None);
+        assert!(sb.rect.y + sb.rect.h as i32 <= sel.y, "bar above the selection");
+        assert!(sb.rect.x >= mr.x);
+        assert!(sb.rect.right() <= mr.right());
+        // idle segments: current + 4 presets + custom
+        assert_eq!(sb.segs.len(), 6);
+    }
+
+    #[test]
+    fn sizebar_flips_inside_when_the_selection_hugs_the_top() {
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 0, 800, 600);
+        let sb = SizeBar::layout(sel, mr, None, None);
+        assert!(sb.rect.y >= sel.y, "no room above: bar inside the selection");
+    }
+
+    #[test]
+    fn sizebar_hit_targets_skip_the_readout() {
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 400, 800, 600);
+        let sb = SizeBar::layout(sel, mr, None, None);
+        // centre of each segment: Current is inert, presets hit their size
+        let kinds: Vec<SegKind> = sb
+            .segs
+            .iter()
+            .map(|(_, r, _)| {
+                sb.hit(Point::new(r.x + r.w as i32 / 2, r.y + r.h as i32 / 2))
+                    .unwrap_or(SegKind::Current)
+            })
+            .collect();
+        assert_eq!(kinds[0], SegKind::Current);
+        assert_eq!(kinds[1], SegKind::Size(1280, 720));
+        assert_eq!(*kinds.last().unwrap(), SegKind::Custom);
+        // outside the bar: nothing
+        assert_eq!(sb.hit(Point::new(0, 1079)), None);
+    }
+
+    #[test]
+    fn sizebar_offers_the_last_size_once() {
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 400, 800, 600);
+        // a size that is not a preset: appended as a segment
+        let sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
+        assert_eq!(sb.segs.len(), 7);
+        assert!(sb.segs.iter().any(|(k, _, _)| *k == SegKind::Size(640, 480)));
+        // a size that IS a preset: not duplicated
+        let sb = SizeBar::layout(sel, mr, None, Some((1280, 720)));
+        assert_eq!(sb.segs.len(), 6);
+        // typing mode: collapses to the single input readout
+        let inp = ("128".to_string(), "72".to_string(), true);
+        let sb = SizeBar::layout(sel, mr, Some(&inp), None);
+        assert_eq!(sb.segs.len(), 1);
+        assert!(sb.hit(Point::new(
+            sb.segs[0].1.x + 2,
+            sb.segs[0].1.y + 2
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn sizebar_paint_does_not_panic_or_clip_crash() {
+        let mr = Rect::new(0, 0, 1920, 1080);
+        let sel = Rect::new(400, 400, 800, 600);
+        let mut sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
+        sb.hover = Some(1);
+        let (sw, sh) = (1920usize, 1080usize);
+        let mut buf = vec![0u32; sw * sh];
+        sb.paint(&mut buf, sw, sh, Rect::new(0, 0, 1920, 1080), 1.0);
+        // dock pixels landed inside the bar rect
+        let cx = (sb.rect.x + 4) as usize;
+        let cy = (sb.rect.y + sb.rect.h as i32 / 2) as usize;
+        assert_ne!(buf[cy * sw + cx], 0);
     }
 }
