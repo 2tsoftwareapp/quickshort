@@ -105,8 +105,12 @@ pub struct Config {
     /// scaled down keeping the region's aspect, never up.
     pub record_size: String,
     /// Record the microphone into the mp4 (macOS/Linux; ffmpeg needs
-    /// the OS's mic permission). System audio is a follow-up.
+    /// the OS's mic permission).
     pub record_mic: bool,
+    /// Record system audio into the mp4 (Linux: PulseAudio/PipeWire
+    /// monitor of the default sink). macOS/Windows unsupported for now.
+    #[serde(default)]
+    pub record_sysaudio: bool,
     /// Draw a ring at each click in recordings (macOS 15+; ignored
     /// elsewhere).
     pub record_clicks: bool,
@@ -194,6 +198,7 @@ impl Default for Config {
             record_quality: "balanced".into(),
             record_size: "native".into(),
             record_mic: false,
+            record_sysaudio: false,
             record_clicks: true,
             record_cam: false,
             record_cam_corner: String::new(),
@@ -306,6 +311,7 @@ impl Config {
             crf,
             max_h,
             mic: self.record_mic,
+            sysaudio: self.record_sysaudio,
             clicks: self.record_clicks,
             cam,
         }
@@ -483,7 +489,7 @@ mod tests {
     fn recording_defaults_reproduce_the_original_fixed_behaviour() {
         let cfg = Config::default();
         let opts = cfg.record_opts();
-        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, clicks: true, cam: None });
+        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, sysaudio: false, clicks: true, cam: None });
 
         // a config written before the keys existed parses to the same defaults
         let cfg: Config = toml_edit::de::from_str("theme = \"light\"\n").unwrap();
@@ -500,7 +506,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.record_opts(),
-            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, clicks: true, cam: None }
+            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, sysaudio: false, clicks: true, cam: None }
         );
 
         // out-of-range fps and unknown keys degrade instead of failing
