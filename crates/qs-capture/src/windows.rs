@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use image::RgbaImage;
 use qs_core::{CapturedFrame, MonitorGeometry, Point, Rect, Size};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
@@ -21,10 +21,39 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE,
+};
 
 use crate::ScreenCapture;
 
 pub struct GdiCapture;
+
+/// Flip `SetWindowDisplayAffinity` on every HWND this process owns:
+/// while a recording runs the RecStop card and toasts must not land in
+/// the video (#125). Called at record start/stop — a window created
+/// mid-recording keeps its default affinity (known gap).
+pub fn apply_display_affinity(exclude: bool) {
+    unsafe extern "system" fn visit(hwnd: HWND, flag: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            let _ = SetWindowDisplayAffinity(
+                hwnd,
+                if flag.0 != 0 {
+                    WDA_EXCLUDEFROMCAPTURE
+                } else {
+                    WDA_NONE
+                },
+            );
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(exclude as isize));
+    }
+}
 
 /// Must run before any UI call; after this, GDI coords are physical pixels.
 pub fn enable_dpi_awareness() {

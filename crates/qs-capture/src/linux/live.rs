@@ -60,6 +60,7 @@ impl LiveStream {
 impl Drop for LiveStream {
     fn drop(&mut self) {
         self.stop();
+        crate::end_excluding_own();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

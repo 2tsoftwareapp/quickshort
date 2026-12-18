@@ -33,9 +33,14 @@ pub(crate) struct Parts {
 /// The first grab resolves the target monitor (and fails fast before the
 /// UI shows REC); the worker then polls until `stop` or a capture error.
 pub(crate) fn start(sel: Rect) -> Result<Parts> {
-    let first = crate::backend()?
-        .capture_monitor(sel)
-        .context("record: first frame")?;
+    crate::begin_excluding_own();
+    let first = match crate::backend()?.capture_monitor(sel) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::end_excluding_own();
+            return Err(e).context("record: first frame");
+        }
+    };
     let logical = first.geometry.logical_rect();
     let scale = first.geometry.scale;
     let (tx, rx) = sync_channel::<RgbaImage>(2);
@@ -104,6 +109,7 @@ impl PollStream {
 impl Drop for PollStream {
     fn drop(&mut self) {
         self.stop();
+        crate::end_excluding_own();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
