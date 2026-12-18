@@ -21,6 +21,7 @@ use winit::window::Fullscreen;
 use winit::window::{Window, WindowId, WindowLevel};
 
 mod annotate;
+mod snap;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod sdf;
@@ -521,6 +522,39 @@ impl Session {
             dirty: false,
             wins: Vec::new(),
         }
+    }
+
+    /// Smart Snap: the rect bordered by the nearest strong edges around
+    /// the cursor, in virtual (logical) coords.
+    fn smart_snap(&self) -> Option<Rect> {
+        if self.bright.is_empty() {
+            return None;
+        }
+        let (cw, ch) = self.canvas_dims();
+        let p = LogicalPoint::from(self.cursor).to_physical(&self.canvas_monitor());
+        snap::snap_rect(&self.bright, cw as i32, ch as i32, p.x as i32, p.y as i32).map(|pr| {
+            let l = PhysicalRect::new(pr.x, pr.y, pr.w, pr.h).to_logical(&self.canvas_monitor());
+            Rect::new(l.x, l.y, l.w, l.h)
+        })
+    }
+
+    /// Enter the post-selection phase: toolbar + armed tool, exactly as a
+    /// completed drag would.
+    fn enter_selection(&mut self, sel: Rect) {
+        let mr = self.sel_monitor(sel);
+        self.sel = Some(sel);
+        let last = *LAST_TOOL.lock().unwrap();
+        let mut tb = toolbar::Toolbar::new(sel, mr, false);
+        tb.accent = self.prefs.accent;
+        // re-arm the tool from the previous capture so the
+        // first stroke needs no click
+        if let Some(t) = last {
+            self.tool = Some(t);
+            tb.tool = Some(t);
+            tb.layout(sel, mr, true);
+        }
+        self.toolbar = Some(tb);
+        self.dirty = true;
     }
 
     /// The composite canvas viewed as a monitor: logical origin `bounds`,
@@ -1727,20 +1761,13 @@ impl Session {
                     let Some(a) = self.anchor.take() else { return };
                     let sel = Rect::from_drag(a, self.cursor);
                     if sel.w >= MIN_SELECT && sel.h >= MIN_SELECT {
-                        let mr = self.sel_monitor(sel);
-                        self.sel = Some(sel);
-                        let last = *LAST_TOOL.lock().unwrap();
-                        let mut tb = toolbar::Toolbar::new(sel, mr, false);
-                        tb.accent = self.prefs.accent;
-                        // re-arm the tool from the previous capture so the
-                        // first stroke needs no click
-                        if let Some(t) = last {
-                            self.tool = Some(t);
-                            tb.tool = Some(t);
-                            tb.layout(sel, mr, true);
-                        }
-                        self.toolbar = Some(tb);
-                        self.dirty = true;
+                        self.enter_selection(sel);
+                    } else if let Some(snap) = self.smart_snap() {
+                        // Smart Snap: a bare click on the frozen screen
+                        // takes the rect bordered by its nearest edges —
+                        // the accessibility-free way to hit a window's
+                        // pixel-perfect bounds in one click (#84).
+                        self.enter_selection(snap);
                     } else {
                         self.finish(None);
                     }
