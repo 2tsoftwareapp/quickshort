@@ -28,6 +28,10 @@ pub struct RecOpts {
     /// Record microphone audio into the mp4 (macOS/Linux; needs the
     /// OS's mic permission for the ffmpeg child).
     pub mic: bool,
+    /// Record system audio into the mp4 (Linux: the default sink's
+    /// PulseAudio/PipeWire monitor source). macOS needs a ScreenCaptureKit
+    /// audio path or a virtual device — unsupported for now.
+    pub sysaudio: bool,
     /// Draw a ring at each click (macOS 15+; other platforms ignore it).
     pub clicks: bool,
     /// Composite a webcam bubble onto every frame (macOS/Linux). When
@@ -43,6 +47,7 @@ impl Default for RecOpts {
             crf: 23,
             max_h: None,
             mic: false,
+            sysaudio: false,
             clicks: true,
             cam: None,
         }
@@ -239,24 +244,51 @@ fn mic_input_args() -> Option<Vec<&'static str>> {
     }
 }
 
-/// Can ffmpeg actually open the mic? Probed once per process — a denied
-/// TCC permission or a missing pulse server must degrade to silent video,
-/// not fail the recording.
+/// The system-audio input, per platform (#123). Linux taps the default
+/// sink's monitor source — PulseAudio has always exposed one and
+/// pipewire-pulse keeps the same convention, so both servers work.
+/// macOS has no ffmpeg-visible system source (ScreenCaptureKit audio or
+/// a virtual device like BlackHole would be needed); Windows needs a
+/// WASAPI-loopback-capable ffmpeg — both unsupported for now.
+fn sysaudio_input_args() -> Option<Vec<&'static str>> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(vec!["-f", "pulse", "-i", "default.monitor"])
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Can ffmpeg actually open an audio input? A denied TCC permission or
+/// a missing pulse server must degrade to silent video, not fail the
+/// recording — so each source is probed before it joins the argv.
+fn probe_audio(input: Option<Vec<&'static str>>) -> bool {
+    match input {
+        Some(input) => {
+            let mut a = probe_input();
+            a.extend(input.iter().map(|s| s.to_string()));
+            for s in ["-t", "0.1", "-f", "null", "-"] {
+                a.push(s.into());
+            }
+            probe_encode(&a)
+        }
+        None => false,
+    }
+}
+
 fn probe_mic() -> bool {
     use std::sync::OnceLock;
     static PROBED: OnceLock<bool> = OnceLock::new();
+    PROBED.get_or_init(|| probe_audio(mic_input_args())).to_owned()
+}
+
+fn probe_sysaudio() -> bool {
+    use std::sync::OnceLock;
+    static PROBED: OnceLock<bool> = OnceLock::new();
     PROBED
-        .get_or_init(|| match mic_input_args() {
-            Some(input) => {
-                let mut a = probe_input();
-                a.extend(input.iter().map(|s| s.to_string()));
-                for s in ["-t", "0.1", "-f", "null", "-"] {
-                    a.push(s.into());
-                }
-                probe_encode(&a)
-            }
-            None => false,
-        })
+        .get_or_init(|| probe_audio(sysaudio_input_args()))
         .to_owned()
 }
 
@@ -272,7 +304,7 @@ fn encode_args(
     h: u32,
     opts: RecOpts,
     hw: Option<&Hw>,
-    mic: bool,
+    audio: &[Vec<&'static str>],
 ) -> Vec<String> {
     let mut vf = format!("fps={}", opts.fps);
     if let Some(max) = opts.max_h.filter(|&max| h > max) {
@@ -305,14 +337,25 @@ fn encode_args(
         vf.push_str(",format=nv12,hwupload");
     }
     a.extend(["-i".into(), "pipe:0".into()]);
-    let mic_in = if mic { mic_input_args() } else { None };
-    if let Some(input) = &mic_in {
+    for input in audio {
         for s in input {
             a.push((*s).into());
         }
-        for s in ["-map", "0:v", "-map", "1:a"] {
-            a.push(s.into());
-        }
+    }
+    if audio.len() == 1 {
+        a.extend(["-map".into(), "0:v".into(), "-map".into(), "1:a".into()]);
+    } else if audio.len() > 1 {
+        // Mic + system land on one mixed AAC track — players usually
+        // only play an mp4's first audio track, so separate "stems"
+        // would silently drop the second source for most viewers.
+        a.extend([
+            "-filter_complex".into(),
+            format!("[1:a][2:a]amix=inputs={}:duration=longest[a]", audio.len()),
+            "-map".into(),
+            "0:v".into(),
+            "-map".into(),
+            "[a]".into(),
+        ]);
     }
     a.extend(["-vf".into(), vf]);
     match hw {
@@ -352,9 +395,9 @@ fn encode_args(
     for s in ["-pix_fmt", "yuv420p", "-movflags", "+faststart"] {
         a.push(s.into());
     }
-    if mic_in.is_some() {
-        // AAC audio track; -shortest keeps the two streams aligned at
-        // the stop point
+    if !audio.is_empty() {
+        // AAC audio track(s); -shortest keeps streams aligned at the
+        // stop point
         for s in ["-c:a", "aac", "-b:a", "128k", "-shortest"] {
             a.push(s.into());
         }
@@ -479,13 +522,21 @@ impl Encoder {
         // 60fps on veryfast libx264 pegs a core per 1080p stream — prefer
         // hardware when it can actually encode on this machine
         let hw = if opts.fps >= 60 { hw_h264() } else { None };
-        // mic permission/availability is probed once — a denied TCC or
-        // missing pulse server degrades to silent video, not a failed run
-        let mic = opts.mic && probe_mic();
-        if opts.mic && !mic {
-            log::warn!("record: mic requested but probe failed — recording video only");
+        // Audio permission/availability is probed once per source — a
+        // denied TCC or missing pulse server degrades to silent video,
+        // not a failed run
+        let mut audio: Vec<Vec<&'static str>> = Vec::new();
+        if opts.mic && probe_mic() {
+            audio.push(mic_input_args().unwrap());
+        } else if opts.mic {
+            log::warn!("record: mic requested but probe failed — recording without it");
         }
-        let args = encode_args(&path, w, h, opts, hw.as_ref(), mic);
+        if opts.sysaudio && probe_sysaudio() {
+            audio.push(sysaudio_input_args().unwrap());
+        } else if opts.sysaudio {
+            log::warn!("record: system audio requested but probe failed — recording without it");
+        }
+        let args = encode_args(&path, w, h, opts, hw.as_ref(), &audio);
         let mut child = background_command("ffmpeg")
             .args(&args)
             .stdin(Stdio::piped())
@@ -550,6 +601,12 @@ impl Encoder {
 mod tests {
     use super::*;
 
+    /// Fake audio inputs standing in for the platform ones — encode_args
+    /// only needs the argv shape, not a live device.
+    fn fake_audio() -> Vec<Vec<&'static str>> {
+        vec![vec!["-f", "pulse", "-i", "default"]]
+    }
+
     #[test]
     fn mic_adds_an_audio_input_and_track() {
         let a = encode_args(
@@ -561,18 +618,12 @@ mod tests {
                 ..RecOpts::default()
             },
             None,
-            true,
+            &fake_audio(),
         );
         let s = a.join(" ");
-        #[cfg(target_os = "macos")]
-        assert!(s.contains("-f avfoundation -i :0"), "{s}");
-        #[cfg(target_os = "linux")]
         assert!(s.contains("-f pulse -i default"), "{s}");
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            assert!(s.contains("-map 0:v -map 1:a"), "{s}");
-            assert!(s.contains("-c:a aac -b:a 128k -shortest"), "{s}");
-        }
+        assert!(s.contains("-map 0:v -map 1:a"), "{s}");
+        assert!(s.contains("-c:a aac -b:a 128k -shortest"), "{s}");
         // mic off → no audio args at all
         let s = encode_args(
             Path::new("out.mp4"),
@@ -580,15 +631,58 @@ mod tests {
             1080,
             RecOpts::default(),
             None,
-            false,
+            &[],
         )
         .join(" ");
         assert!(!s.contains("-map") && !s.contains("-c:a"), "{s}");
     }
 
     #[test]
+    fn two_audio_sources_mix_to_one_track() {
+        let audio = vec![
+            vec!["-f", "pulse", "-i", "default"],
+            vec!["-f", "pulse", "-i", "default.monitor"],
+        ];
+        let a = encode_args(
+            Path::new("out.mp4"),
+            1920,
+            1080,
+            RecOpts::default(),
+            None,
+            &audio,
+        );
+        let s = a.join(" ");
+        assert!(s.contains("-i default -f pulse -i default.monitor"), "{s}");
+        assert!(s.contains("amix=inputs=2"), "{s}");
+        assert!(s.contains("-map [a]"), "{s}");
+        assert!(s.contains("-c:a aac"), "{s}");
+    }
+
+    #[test]
+    fn platform_audio_inputs_match_the_os() {
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(mic_input_args().unwrap(), vec!["-f", "avfoundation", "-i", ":0"]);
+            assert!(sysaudio_input_args().is_none());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(mic_input_args().unwrap(), vec!["-f", "pulse", "-i", "default"]);
+            assert_eq!(
+                sysaudio_input_args().unwrap(),
+                vec!["-f", "pulse", "-i", "default.monitor"]
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert!(mic_input_args().is_none());
+            assert!(sysaudio_input_args().is_none());
+        }
+    }
+
+    #[test]
     fn default_opts_reproduce_the_original_fixed_command() {
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, RecOpts::default(), None, false);
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, RecOpts::default(), None, &[]);
         let s = a.join(" ");
         assert!(s.contains("-vf fps=15 -c:v libx264 -preset veryfast -crf 23"), "{s}");
         assert!(!s.contains("scale"), "{s}");
@@ -597,13 +691,13 @@ mod tests {
     #[test]
     fn fps_quality_and_size_reach_the_command_line() {
         let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720), ..RecOpts::default() };
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, None, false);
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, None, &[]);
         let s = a.join(" ");
         assert!(s.contains("fps=60,scale=-2:720"), "{s}");
         assert!(s.contains("-crf 18"), "{s}");
 
         // a region already smaller than the cap is left untouched
-        let a = encode_args(Path::new("out.mp4"), 640, 480, opts, None, false);
+        let a = encode_args(Path::new("out.mp4"), 640, 480, opts, None, &[]);
         assert!(!a.join(" ").contains("scale"), "{}", a.join(" "));
     }
 
@@ -611,14 +705,14 @@ mod tests {
     fn hw_encoder_gets_a_bitrate_derived_from_quality() {
         let opts = RecOpts { fps: 60, crf: 23, max_h: None, ..RecOpts::default() };
         let nvenc = Hw::Simple("h264_nvenc");
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&nvenc), false);
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&nvenc), &[]);
         let s = a.join(" ");
         // 1920·1080·60 px/s · 0.1 bpp ≈ 12.4 Mbps
         assert!(s.contains("-c:v h264_nvenc -b:v 12442k"), "{s}");
         assert!(!s.contains("-crf"), "{s}");
 
         // tiny regions never drop below the 1 Mbps legibility floor
-        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some(&nvenc), false);
+        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some(&nvenc), &[]);
         assert!(a.join(" ").contains("-b:v 1000k"), "{}", a.join(" "));
     }
 
@@ -626,7 +720,7 @@ mod tests {
     fn vaapi_uploads_after_scaling_and_carries_crf_as_qp() {
         let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720), ..RecOpts::default() };
         let vaapi = Hw::Vaapi(PathBuf::from("/dev/dri/renderD128"));
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&vaapi), false);
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&vaapi), &[]);
         let s = a.join(" ");
         assert!(s.contains("-vaapi_device /dev/dri/renderD128"), "{s}");
         assert!(s.contains("fps=60,scale=-2:720,format=nv12,hwupload"), "{s}");
