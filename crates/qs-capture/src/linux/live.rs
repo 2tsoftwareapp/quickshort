@@ -61,6 +61,7 @@ impl Drop for LiveStream {
     fn drop(&mut self) {
         self.stop();
         crate::end_excluding_own();
+        crate::set_show_clicks(false);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
