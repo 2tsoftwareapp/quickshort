@@ -1058,7 +1058,7 @@ mod tests {
     fn live_stream_delivers_repeated_frames() {
         let mon = MutterCapture.capture_all().unwrap().remove(0);
         let g = mon.geometry;
-        let live = record_start(g.logical_rect(), false).unwrap();
+        let live = record_start(g.logical_rect()).unwrap();
         let mut n = 0;
         let mut first = None;
         while let Ok(img) = live
