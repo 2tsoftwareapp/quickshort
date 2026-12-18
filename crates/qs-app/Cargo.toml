@@ -40,6 +40,7 @@ base64 = "0.23"
 semver = "1.0.28"
 aes-gcm = "0.10"
 pbkdf2 = "0.13"
+qs-edit.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

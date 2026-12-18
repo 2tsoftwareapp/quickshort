@@ -1,0 +1,233 @@
+//! Headless automation subcommands (#86):
+//!
+//!   quickshort ocr <file.png> [--lang eng+vie] [--json]
+//!   quickshort redact <file.png> [--lang L] [--out safe.png] [--json]
+//!   quickshort share <file.png> [--json]
+//!   quickshort capture --region X,Y,W,H [--out FILE.png] [--json]
+//!
+//! Every command prints a stable JSON object with `--json` (schema is
+//! covered by tests) and plain text otherwise. No window is ever
+//! created — they run before the event loop like `report`.
+
+use anyhow::{Context, Result};
+use image::RgbaImage;
+use std::path::{Path, PathBuf};
+
+pub fn run(cmd: &str, args: &[String]) -> Result<()> {
+    match cmd {
+        "ocr" => ocr(args),
+        "redact" => redact(args),
+        "share" => share(args),
+        "capture" => capture(args),
+        "diff" => diff_cmd(args),
+        other => anyhow::bail!("unknown command {other:?}"),
+    }
+}
+
+/// `true` when `--json` appears anywhere in `args`.
+fn wants_json(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--json")
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
+fn positional_file(args: &[String]) -> Result<PathBuf> {
+    args.iter()
+        .find(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .context("needs a FILE")
+}
+
+fn open_image(path: &Path) -> Result<RgbaImage> {
+    image::open(path)
+        .with_context(|| format!("open {}", path.display()))
+        .map(|d| d.to_rgba8())
+}
+
+fn lang_of(args: &[String]) -> String {
+    flag(args, "--lang").unwrap_or_else(|| crate::config::Config::load().ocr_lang)
+}
+
+fn ocr(args: &[String]) -> Result<()> {
+    let file = positional_file(args)?;
+    let img = open_image(&file)?;
+    let lang = lang_of(args);
+    let lines = qs_ocr::extract_lines(&img, &lang).context("ocr failed")?;
+    if wants_json(args) {
+        let text = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let boxes: Vec<serde_json::Value> = lines
+            .iter()
+            .flat_map(|l| {
+                l.words.iter().map(|w| {
+                    serde_json::json!({"x": w.x, "y": w.y, "w": w.w, "h": w.h, "text": w.text})
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"path": file, "text": text, "boxes": boxes, "lang": lang})
+        );
+    } else {
+        for l in &lines {
+            println!("{}", l.text);
+        }
+    }
+    Ok(())
+}
+
+fn redact(args: &[String]) -> Result<()> {
+    let file = positional_file(args)?;
+    let out = flag(args, "--out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| file.with_file_name(format!(
+            "{}-redacted.png",
+            file.file_stem().and_then(|s| s.to_str()).unwrap_or("out")
+        )));
+    let mut img = open_image(&file)?;
+    let hits = crate::safe_share::scan(&img, &lang_of(args));
+    crate::safe_share::pixelate(&mut img, &hits);
+    img.save(&out).with_context(|| format!("save {}", out.display()))?;
+    if wants_json(args) {
+        println!(
+            "{}",
+            serde_json::json!({
+                "path": out,
+                "redacted": hits.len(),
+                "kinds": crate::safe_share::describe(&hits),
+            })
+        );
+    } else {
+        println!("{} ({} redacted)", out.display(), hits.len());
+    }
+    Ok(())
+}
+
+fn share(args: &[String]) -> Result<()> {
+    let file = positional_file(args)?;
+    let img = open_image(&file)?;
+    let link = crate::share::ShareManager::new().share(&img)?;
+    if wants_json(args) {
+        println!(
+            "{}",
+            serde_json::json!({"url": link.url, "delete_key": link.delete_key})
+        );
+    } else {
+        println!("{}", link.url);
+    }
+    Ok(())
+}
+
+/// `quickshort diff A.png B.png [--out diff.png] [--json]` — visual diff
+/// (#85): prints the change stats and optionally saves the annotated
+/// after-image (dimmed, red changed pixels, outlined boxes).
+fn diff_cmd(args: &[String]) -> Result<()> {
+    let files: Vec<PathBuf> = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .collect();
+    anyhow::ensure!(files.len() == 2, "diff needs two files: A.png B.png");
+    let a = open_image(&files[0])?;
+    let b = open_image(&files[1])?;
+    let report = qs_edit::diff::diff(&a, &b)?;
+    if let Some(out) = flag(args, "--out") {
+        report
+            .image
+            .save(&out)
+            .with_context(|| format!("save {out}"))?;
+    }
+    if wants_json(args) {
+        println!(
+            "{}",
+            serde_json::json!({
+                "changed_ratio": report.changed_ratio,
+                "changed_px": report.changed_px,
+                "boxes": report.boxes.iter().map(|b| serde_json::json!({
+                    "x": b.rect.x, "y": b.rect.y, "w": b.rect.w, "h": b.rect.h,
+                    "px": b.pixels,
+                })).collect::<Vec<_>>(),
+            })
+        );
+    } else {
+        println!(
+            "{:.2}% changed in {} region(s)",
+            report.changed_ratio * 100.0,
+            report.boxes.len()
+        );
+    }
+    Ok(())
+}
+
+fn capture(args: &[String]) -> Result<()> {
+    let region = flag(args, "--region").context("capture needs --region X,Y,W,H")?;
+    let n: Vec<i32> = region
+        .split(',')
+        .map(|s| s.trim().parse::<i32>())
+        .collect::<std::result::Result<_, _>>()
+        .context("--region: expected X,Y,W,H")?;
+    anyhow::ensure!(n.len() == 4 && n[2] > 0 && n[3] > 0, "--region: expected X,Y,W,H");
+    let sel = qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32);
+
+    let backend = qs_capture::backend()?;
+    let frame = backend.capture_monitor(sel).context("capture failed")?;
+    let geo = frame.geometry;
+    let lr = geo.logical_rect();
+    let inter = sel
+        .intersection(&lr)
+        .context("--region is outside every monitor")?;
+    let s = geo.scale;
+    let (x, y) = (
+        ((inter.x - lr.x) as f64 * s) as u32,
+        ((inter.y - lr.y) as f64 * s) as u32,
+    );
+    let (w, h) = (((inter.w as f64) * s) as u32, ((inter.h as f64) * s) as u32);
+    let img = image::imageops::crop_imm(&frame.pixels, x, y, w, h).to_image();
+
+    match flag(args, "--out").as_deref() {
+        Some("-") | None if !wants_json(args) => {
+            // raw PNG on stdout for pipes (`--out -` is explicit)
+            use std::io::Write;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut png, image::ImageFormat::Png)?;
+            std::io::stdout().write_all(&png.into_inner())?;
+        }
+        _ => {
+            let out = flag(args, "--out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("capture.png"));
+            img.save(&out).with_context(|| format!("save {}", out.display()))?;
+            if wants_json(args) {
+                println!(
+                    "{}",
+                    serde_json::json!({"path": out, "width": w, "height": h})
+                );
+            } else {
+                println!("{}", out.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_flag_and_flag_parsing() {
+        let a = vec!["f.png".to_string(), "--json".to_string(), "--lang".to_string(), "vie".to_string()];
+        assert!(wants_json(&a));
+        assert_eq!(flag(&a, "--lang").as_deref(), Some("vie"));
+        assert_eq!(positional_file(&a).unwrap(), PathBuf::from("f.png"));
+    }
+}

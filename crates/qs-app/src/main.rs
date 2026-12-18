@@ -8,6 +8,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod actions;
+mod cli;
 mod frontmost;
 mod config;
 mod evidence;
@@ -99,6 +100,13 @@ fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).is_some_and(|a| a == "report") {
         return report::run(&argv[2..]);
+    }
+    // Headless automation subcommands (#86) — still before platform_init:
+    // they never open a window.
+    if let Some(cmd) = argv.get(1) {
+        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff") {
+            return cli::run(cmd, &argv[2..]);
+        }
     }
     qs_capture::platform_init();
     let args = parse_args()?;
