@@ -357,7 +357,7 @@ mod tests {
     #[ignore]
     fn portal_live_stream_delivers_frame() {
         let frames = PortalCapture.capture_all().unwrap();
-        let live = super::super::live::record_start(frames[0].geometry.logical_rect(), false).unwrap();
+        let live = super::super::live::record_start(frames[0].geometry.logical_rect()).unwrap();
         let frame = live
             .frames()
             .recv_timeout(std::time::Duration::from_secs(5))
