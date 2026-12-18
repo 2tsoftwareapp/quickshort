@@ -1,0 +1,13 @@
+[package]
+name = "qs-report"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Bug report pack: evidence session -> Markdown/tracker issue"
+
+[dependencies]
+anyhow.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+tempfile = "3"
