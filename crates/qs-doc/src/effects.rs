@@ -20,7 +20,8 @@ pub struct Effects {
 /// How the Beautify backdrop is painted (#129). `Gradient` is the
 /// original two-color diagonal; `Color` fills with `color_a`;
 /// `Wallpaper` paints soft blobs of `color_b` over `color_a`; `Blur`
-/// uses a scaled, blurred copy of the framed content.
+/// uses a scaled, blurred copy of the framed content; `Image` paints a
+/// user-picked file (cover-fit, optionally blurred).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BgVariant {
@@ -29,10 +30,11 @@ pub enum BgVariant {
     Color,
     Wallpaper,
     Blur,
+    Image,
 }
 
 /// Gradient backdrop behind the framed screenshot (1-click Beautify).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundEffect {
     /// Logical pixel padding around the content on all four sides.
@@ -46,6 +48,17 @@ pub struct BackgroundEffect {
     /// Which backdrop to paint. Defaults to `gradient`, so documents
     /// written before variants existed render unchanged.
     pub variant: BgVariant,
+    /// Source file for the `Image` variant (absolute path as picked in
+    /// the editor). Missing/unreadable files render as `color_a`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Extra blur applied to the `Image` variant, logical px.
+    #[serde(default)]
+    pub image_blur: f32,
+    /// Output aspect as width/height (0 = auto = padding-driven). The
+    /// canvas is grown, never cropped, to reach the ratio.
+    #[serde(default)]
+    pub aspect: f32,
 }
 
 impl Default for BackgroundEffect {
@@ -55,6 +68,9 @@ impl Default for BackgroundEffect {
             color_a: 0x3B82F6,
             color_b: 0x8B5CF6,
             variant: BgVariant::Gradient,
+            image: None,
+            image_blur: 0.0,
+            aspect: 0.0,
         }
     }
 }
@@ -298,7 +314,12 @@ impl Effects {
             );
         }
         if let Some(bg) = &self.background {
-            anyhow::ensure!(range(bg.padding, 0.0, 512.0), "invalid background padding");
+            anyhow::ensure!(
+                range(bg.padding, 0.0, 512.0)
+                    && range(bg.aspect, 0.0, 10.0)
+                    && range(bg.image_blur, 0.0, 512.0),
+                "invalid background"
+            );
         }
         if let Some(rf) = &self.reflection {
             anyhow::ensure!(
@@ -342,6 +363,21 @@ impl Effects {
             r = r.max(pad);
             t = t.max(pad);
             b = b.max(pad);
+            // Aspect expands the canvas symmetrically — content is never
+            // cropped, the shorter axis just grows more backdrop (#129).
+            if bg.aspect > 0.0 {
+                let w = content.w * scale + l + r;
+                let h = content.h * scale + t + b;
+                if w / h < bg.aspect {
+                    let grow = (h * bg.aspect - w) / 2.0;
+                    l += grow;
+                    r += grow;
+                } else {
+                    let grow = (w / bg.aspect - h) / 2.0;
+                    t += grow;
+                    b += grow;
+                }
+            }
         }
         EffectLayout {
             size: SizeF::new(content.w + (l + r) / scale, content.h + (t + b) / scale),

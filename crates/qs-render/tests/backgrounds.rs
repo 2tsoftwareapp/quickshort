@@ -62,6 +62,77 @@ fn wallpaper_differs_from_gradient_with_the_same_colors() {
 }
 
 #[test]
+fn aspect_grows_the_canvas_without_cropping_the_content() {
+    // 40×20 landscape framed to 1:1 → height must grow, width unchanged
+    let d = effected(
+        40,
+        20,
+        serde_json::json!({"background":{"padding":8.0,"color_a":0x112233,"variant":"color","aspect":1.0}}),
+    );
+    let base = RgbaImage::from_pixel(40, 20, Rgba([9, 9, 9, 255]));
+    let out = render(&d, &base);
+    let (w, h) = out.dimensions();
+    assert_eq!(w, h, "1:1 canvas expected, got {w}x{h}");
+    // every content pixel survives unmodified (only shifted)
+    let fx = (w - 40) / 2;
+    let fy = (h - 20) / 2;
+    for (x, y, p) in base.enumerate_pixels() {
+        assert_eq!(out.get_pixel(x + fx, y + fy), p);
+    }
+}
+
+#[test]
+fn portrait_aspect_heightens_a_landscape_content() {
+    let d = effected(
+        40,
+        20,
+        serde_json::json!({"background":{"padding":8.0,"variant":"color","aspect":0.5625}}),
+    );
+    let out = render(&d, &RgbaImage::from_pixel(40, 20, Rgba([9, 9, 9, 255])));
+    let (w, h) = out.dimensions();
+    // 9:16 → w/h ≈ 0.5625
+    assert!(((w as f32 / h as f32) - 0.5625).abs() < 0.01, "{w}x{h}");
+}
+
+#[test]
+fn image_variant_paints_the_picked_file_and_survives_bad_paths() {
+    let tmp = std::env::temp_dir().join(format!("qs-bg-src-{}.png", std::process::id()));
+    image::RgbaImage::from_pixel(64, 64, Rgba([10, 200, 90, 255]))
+        .save(&tmp)
+        .unwrap();
+    let d = effected(
+        8,
+        6,
+        serde_json::json!({"background":{"padding":4.0,"color_a":0x112233,"variant":"image","image":tmp.to_str()}}),
+    );
+    let out = render(&d, &RgbaImage::from_pixel(8, 6, Rgba([9, 9, 9, 255])));
+    assert_eq!(out.get_pixel(0, 0).0, [10, 200, 90, 255]);
+
+    // stale path → flat color_a, not a panic
+    let d = effected(
+        8,
+        6,
+        serde_json::json!({"background":{"padding":4.0,"color_a":0x112233,"variant":"image","image":"/nonexistent/nope.png"}}),
+    );
+    let out = render(&d, &RgbaImage::from_pixel(8, 6, Rgba([9, 9, 9, 255])));
+    assert_eq!(out.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 255]);
+    let _ = std::fs::remove_file(tmp);
+}
+
+#[test]
+fn old_documents_without_new_fields_still_load() {
+    let d = effected(
+        8,
+        6,
+        serde_json::json!({"background":{"padding":4.0,"color_a":0xFF0000,"color_b":0x0000FF,"variant":"color"}}),
+    );
+    let bg = d.effects.background.as_ref().unwrap();
+    assert_eq!(bg.aspect, 0.0);
+    assert_eq!(bg.image_blur, 0.0);
+    assert_eq!(bg.image, None);
+}
+
+#[test]
 fn blur_variant_derives_the_backdrop_from_the_content() {
     let d = effected(
         40,

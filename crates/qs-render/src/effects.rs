@@ -492,6 +492,33 @@ fn wallpaper(out: &mut RgbaImage, r0: f32, g0: f32, b0: f32, blob: (f32, f32, f3
     }
 }
 
+/// `Image` backdrop: a user-picked file cover-fit over the canvas and
+/// optionally blurred. A missing/unreadable file falls back to a flat
+/// `color_a` fill so render never fails on a stale path.
+fn image_backdrop(bg: &qs_doc::BackgroundEffect, out: &mut RgbaImage, scale: f32) -> bool {
+    let Some(path) = bg.image.as_deref().filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    let Ok(img) = image::open(path) else {
+        return false;
+    };
+    let src = img.to_rgba8();
+    let (w, h) = out.dimensions();
+    let s = (w as f64 / src.width() as f64).max(h as f64 / src.height() as f64);
+    let (sw, sh) = (
+        ((src.width() as f64 * s).ceil() as u32).max(w),
+        ((src.height() as f64 * s).ceil() as u32).max(h),
+    );
+    let big = image::imageops::resize(&src, sw, sh, image::imageops::FilterType::Gaussian);
+    let (cx, cy) = ((sw - w) / 2, (sh - h) / 2);
+    let mut bgimg = image::imageops::crop_imm(&big, cx, cy, w, h).to_image();
+    if bg.image_blur > 0.0 {
+        bgimg = image::imageops::blur(&bgimg, bg.image_blur * scale);
+    }
+    *out = bgimg;
+    true
+}
+
 /// `Blur` backdrop: the framed content scaled to cover the canvas, then
 /// heavily blurred and dimmed so the framed shot still reads against it.
 fn blurred_backdrop(frame: &RgbaImage, out: &mut RgbaImage, scale: f32) {
@@ -724,6 +751,13 @@ pub fn apply(doc: &Document, mut content: RgbaImage) -> RgbaImage {
             }
             qs_doc::BgVariant::Blur => {
                 blurred_backdrop(&frame, &mut out, scale);
+            }
+            qs_doc::BgVariant::Image => {
+                if !image_backdrop(bg, &mut out, scale) {
+                    for p in out.as_mut().as_chunks_mut::<4>().0.iter_mut() {
+                        *p = [r0 as u8, g0 as u8, b0 as u8, 255];
+                    }
+                }
             }
         }
     }
