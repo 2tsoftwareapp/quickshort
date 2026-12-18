@@ -17,16 +17,35 @@ pub struct Effects {
     pub colorize: Option<ColorizeEffect>,
 }
 
+/// How the Beautify backdrop is painted (#129). `Gradient` is the
+/// original two-color diagonal; `Color` fills with `color_a`;
+/// `Wallpaper` paints soft blobs of `color_b` over `color_a`; `Blur`
+/// uses a scaled, blurred copy of the framed content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgVariant {
+    #[default]
+    Gradient,
+    Color,
+    Wallpaper,
+    Blur,
+}
+
 /// Gradient backdrop behind the framed screenshot (1-click Beautify).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundEffect {
     /// Logical pixel padding around the content on all four sides.
     pub padding: f32,
-    /// Top-left gradient color (`0xRRGGBB`).
+    /// Top-left gradient color (`0xRRGGBB`); the fill for `Color`, the
+    /// base for `Wallpaper`. Ignored by `Blur`.
     pub color_a: u32,
-    /// Bottom-right gradient color (`0xRRGGBB`).
+    /// Bottom-right gradient color (`0xRRGGBB`); the blob color for
+    /// `Wallpaper`. Ignored by `Blur`.
     pub color_b: u32,
+    /// Which backdrop to paint. Defaults to `gradient`, so documents
+    /// written before variants existed render unchanged.
+    pub variant: BgVariant,
 }
 
 impl Default for BackgroundEffect {
@@ -35,6 +54,7 @@ impl Default for BackgroundEffect {
             padding: 48.0,
             color_a: 0x3B82F6,
             color_b: 0x8B5CF6,
+            variant: BgVariant::Gradient,
         }
     }
 }

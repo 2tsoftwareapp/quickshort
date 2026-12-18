@@ -444,6 +444,78 @@ fn blur_alpha(alpha: &mut image::GrayImage, sigma: f32) {
 }
 
 /// Copy `src` directly into a blank `dst` at `(ox, oy)` using row memcpy.
+/// `0xRRGGBB` → linear-light f32 channels.
+fn rgb(color: u32) -> (f32, f32, f32) {
+    (
+        ((color >> 16) & 0xFF) as f32,
+        ((color >> 8) & 0xFF) as f32,
+        (color & 0xFF) as f32,
+    )
+}
+
+/// `Wallpaper` backdrop: `color_a` base with three soft radial blobs of
+/// `color_b`, painted analytically (smoothstep falloff) — deterministic
+/// and cheap at any output size.
+fn wallpaper(out: &mut RgbaImage, r0: f32, g0: f32, b0: f32, blob: (f32, f32, f32)) {
+    let (w, h) = out.dimensions();
+    let (wf, hf) = (w as f32, h as f32);
+    // (cx, cy, radius) in fractions of the canvas
+    const BLOBS: [(f32, f32, f32); 3] = [
+        (0.22, 0.28, 0.55),
+        (0.82, 0.18, 0.45),
+        (0.62, 0.88, 0.50),
+    ];
+    let raw = out.as_mut();
+    let wu = w as usize;
+    for y in 0..h as usize {
+        let row = y * wu * 4;
+        for x in 0..wu {
+            let (fx, fy) = (x as f32 / wf, y as f32 / hf);
+            let mut t = 0.0f32;
+            for (cx, cy, r) in BLOBS {
+                // anisotropic distance keeps blobs round on wide canvases
+                let dx = (fx - cx) * (wf / hf);
+                let dy = fy - cy;
+                let d = (dx * dx + dy * dy).sqrt() / r;
+                if d < 1.0 {
+                    // smoothstep 0 at the edge → 1 at the center
+                    let s = 1.0 - d.clamp(0.0, 1.0);
+                    t = t.max(s * s * (3.0 - 2.0 * s) * 0.85);
+                }
+            }
+            let i = row + x * 4;
+            raw[i] = (r0 + (blob.0 - r0) * t).round() as u8;
+            raw[i + 1] = (g0 + (blob.1 - g0) * t).round() as u8;
+            raw[i + 2] = (b0 + (blob.2 - b0) * t).round() as u8;
+            raw[i + 3] = 255;
+        }
+    }
+}
+
+/// `Blur` backdrop: the framed content scaled to cover the canvas, then
+/// heavily blurred and dimmed so the framed shot still reads against it.
+fn blurred_backdrop(frame: &RgbaImage, out: &mut RgbaImage, scale: f32) {
+    let (w, h) = out.dimensions();
+    let (fw, fh) = frame.dimensions();
+    // cover-fit: scale past the canvas on both axes, center-crop the rest
+    let s = (w as f64 / fw as f64).max(h as f64 / fh as f64);
+    let (sw, sh) = (
+        ((fw as f64 * s).ceil() as u32).max(w),
+        ((fh as f64 * s).ceil() as u32).max(h),
+    );
+    let big = image::imageops::resize(frame, sw, sh, image::imageops::FilterType::Gaussian);
+    let (cx, cy) = ((sw - w) / 2, (sh - h) / 2);
+    let cropped = image::imageops::crop_imm(&big, cx, cy, w, h).to_image();
+    let mut bg = image::imageops::blur(&cropped, 32.0 * scale);
+    for p in bg.as_mut().as_chunks_mut::<4>().0.iter_mut() {
+        for c in p.iter_mut().take(3) {
+            *c = (*c as f32 * 0.82).round() as u8;
+        }
+        p[3] = 255;
+    }
+    *out = bg;
+}
+
 fn blit_copy(dst: &mut RgbaImage, src: &RgbaImage, ox: u32, oy: u32) {
     let (sw, sh) = (src.width() as usize, src.height() as usize);
     let dw = dst.width() as usize;
@@ -623,28 +695,35 @@ pub fn apply(doc: &Document, mut content: RgbaImage) -> RgbaImage {
     }
     let mut out = RgbaImage::new(w, h);
     if let Some(bg) = &doc.effects.background {
-        let (r0, g0, b0) = (
-            ((bg.color_a >> 16) & 0xFF) as f32,
-            ((bg.color_a >> 8) & 0xFF) as f32,
-            (bg.color_a & 0xFF) as f32,
-        );
-        let (r1, g1, b1) = (
-            ((bg.color_b >> 16) & 0xFF) as f32,
-            ((bg.color_b >> 8) & 0xFF) as f32,
-            (bg.color_b & 0xFF) as f32,
-        );
-        let denom = ((w.saturating_sub(1) + h.saturating_sub(1)).max(1)) as f32;
-        let raw = out.as_mut();
-        let wu = w as usize;
-        for y in 0..h as usize {
-            let row_off = y * wu * 4;
-            for x in 0..wu {
-                let t = (x + y) as f32 / denom;
-                let i = row_off + x * 4;
-                raw[i] = (r0 + (r1 - r0) * t).round() as u8;
-                raw[i + 1] = (g0 + (g1 - g0) * t).round() as u8;
-                raw[i + 2] = (b0 + (b1 - b0) * t).round() as u8;
-                raw[i + 3] = 255;
+        let (r0, g0, b0) = rgb(bg.color_a);
+        match bg.variant {
+            qs_doc::BgVariant::Gradient => {
+                let (r1, g1, b1) = rgb(bg.color_b);
+                let denom = ((w.saturating_sub(1) + h.saturating_sub(1)).max(1)) as f32;
+                let raw = out.as_mut();
+                let wu = w as usize;
+                for y in 0..h as usize {
+                    let row_off = y * wu * 4;
+                    for x in 0..wu {
+                        let t = (x + y) as f32 / denom;
+                        let i = row_off + x * 4;
+                        raw[i] = (r0 + (r1 - r0) * t).round() as u8;
+                        raw[i + 1] = (g0 + (g1 - g0) * t).round() as u8;
+                        raw[i + 2] = (b0 + (b1 - b0) * t).round() as u8;
+                        raw[i + 3] = 255;
+                    }
+                }
+            }
+            qs_doc::BgVariant::Color => {
+                for p in out.as_mut().as_chunks_mut::<4>().0.iter_mut() {
+                    *p = [r0 as u8, g0 as u8, b0 as u8, 255];
+                }
+            }
+            qs_doc::BgVariant::Wallpaper => {
+                wallpaper(&mut out, r0, g0, b0, rgb(bg.color_b));
+            }
+            qs_doc::BgVariant::Blur => {
+                blurred_backdrop(&frame, &mut out, scale);
             }
         }
     }
