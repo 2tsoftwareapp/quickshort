@@ -37,29 +37,55 @@ impl Default for RecOpts {
     }
 }
 
-/// Frames → mp4 in `dir` until `stop` flips. Returns (first cropped
-/// frame, path, wall-clock seconds) so the UI can badge the thumb.
-pub fn run(
-    sel: Rect,
-    dir: &Path,
-    stop: Arc<AtomicBool>,
-    opts: RecOpts,
-) -> Result<(RgbaImage, PathBuf, u64)> {
+/// The three flags the floating control bar drives (#124): `stop`
+/// finalizes, `pause` freezes the timeline, `cancel` discards the file.
+#[derive(Clone)]
+pub struct RecCtl {
+    pub stop: Arc<AtomicBool>,
+    pub pause: Arc<AtomicBool>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl RecCtl {
+    pub fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// How a recording ended — `Done` carries (first cropped frame, mp4 path,
+/// wall-clock seconds); `Cancelled` means the user threw the take away.
+pub enum RecOutcome {
+    Done(RgbaImage, PathBuf, u64),
+    Cancelled,
+}
+
+/// Frames → mp4 in `dir` until `stop` or `cancel` flips. While `pause` is
+/// set, captured frames are drained but not written — wallclock pts then
+/// freeze-stretches the last frame, so the mp4 keeps honest duration and
+/// shows a still during the pause.
+pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutcome> {
     let t0 = std::time::Instant::now();
     let live = qs_capture::record_start(sel)?;
     let crop = crop_px(sel, live.logical, live.scale);
-    let enc = Encoder::spawn(dir, crop.2, crop.3, opts)?;
+    let enc = Encoder::spawn(dir, crop.2, crop.3, opts, ctl.cancel.clone())?;
     let rx = live.frames();
 
     let mut first = None;
     let mut last = None::<RgbaImage>;
-    while !stop.load(Ordering::Relaxed) {
+    while !ctl.stop.load(Ordering::Relaxed) && !ctl.cancel.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(1000 / opts.fps.max(1)));
         // drain the queue so only the newest frame counts — stale frames
         // are worse than a repeat
         let mut newest = None;
         while let Ok(img) = rx.try_recv() {
             newest = Some(img);
+        }
+        if ctl.pause.load(Ordering::Relaxed) {
+            continue;
         }
         let frame = match newest {
             Some(img) => {
@@ -93,22 +119,24 @@ pub fn run(
         }
     }
     drop(live); // stops the producer and joins its thread before encode-wrap
-    let path = enc.finish()?;
-    match first {
-        Some(f) => Ok((f, path, t0.elapsed().as_secs().max(1))),
-        None => bail!("no frames captured before stop"),
+    match enc.finish()? {
+        Some(path) => match first {
+            Some(f) => Ok(RecOutcome::Done(f, path, t0.elapsed().as_secs().max(1))),
+            None => bail!("no frames captured before stop"),
+        },
+        None => Ok(RecOutcome::Cancelled),
     }
 }
 
 /// The GIF a finished recording asked for: `None` when GIFs are off or the
-/// recording itself failed.
+/// recording itself failed or was cancelled.
 pub type GifResult = Option<Result<PathBuf, String>>;
 
 /// Convert `rec`'s mp4 when `want` is set. Runs on the recording worker so
 /// the UI thread never waits on ffmpeg.
-pub fn gif_for(rec: &Result<(RgbaImage, PathBuf, u64), String>, want: bool) -> GifResult {
+pub fn gif_for(rec: &Result<RecOutcome, String>, want: bool) -> GifResult {
     match rec {
-        Ok((_, mp4, _)) if want => Some(qs_core::video::gif(mp4, None)),
+        Ok(RecOutcome::Done(_, mp4, _)) if want => Some(qs_core::video::gif(mp4, None)),
         _ => None,
     }
 }
@@ -154,7 +182,8 @@ fn crop_frame(img: &RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) -> RgbaImage 
 /// the mp4's duration honest regardless.
 struct Encoder {
     tx: SyncSender<RgbaImage>,
-    worker: JoinHandle<Result<PathBuf>>,
+    /// `Some(path)` = saved, `None` = the take was cancelled and deleted.
+    worker: JoinHandle<Result<Option<PathBuf>>>,
 }
 
 /// A hardware h264 encode path that proved itself on a test encode.
@@ -349,7 +378,13 @@ fn hw_h264() -> Option<Hw> {
 }
 
 impl Encoder {
-    fn spawn(dir: &Path, w: u32, h: u32, opts: RecOpts) -> Result<Self> {
+    fn spawn(
+        dir: &Path,
+        w: u32,
+        h: u32,
+        opts: RecOpts,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(format!(
             "quickshort-{}.mp4",
@@ -372,18 +407,29 @@ impl Encoder {
         let worker = thread::spawn(move || {
             let mut stdin = child.stdin.take().context("ffmpeg stdin")?;
             while let Ok(frame) = rx.recv() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 stdin
                     .write_all(frame.as_raw())
                     .context("write frame to ffmpeg — encoder died?")?;
             }
-            drop(stdin); // EOF -> ffmpeg finalizes the mp4
+            drop(stdin);
+            // A cancelled take skips the mp4 finalize entirely — kill the
+            // encoder and drop the partial file instead of EOF-ing it.
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&path);
+                return Ok(None);
+            }
             let st = child.wait().context("wait ffmpeg")?;
             if !st.success() {
                 let _ = std::fs::remove_file(&path);
                 bail!("ffmpeg exited with {st}");
             }
             log::info!("recorded {}", path.display());
-            Ok(path)
+            Ok(Some(path))
         });
         Ok(Self { tx, worker })
     }
@@ -399,8 +445,9 @@ impl Encoder {
         }
     }
 
-    /// Close the queue (worker EOFs ffmpeg), then take the worker's result.
-    fn finish(self) -> Result<PathBuf> {
+    /// Close the queue (worker EOFs ffmpeg, or kills it when cancelled),
+    /// then take the worker's result — `None` = discarded take.
+    fn finish(self) -> Result<Option<PathBuf>> {
         let Self { tx, worker } = self;
         drop(tx);
         worker
@@ -470,8 +517,14 @@ mod tests {
 
     #[test]
     fn no_gif_is_made_when_off_or_when_the_recording_failed() {
-        let ok = Ok((RgbaImage::new(1, 1), PathBuf::from("/nonexistent/a.mp4"), 1));
+        let ok: Result<RecOutcome, String> = Ok(RecOutcome::Done(
+            RgbaImage::new(1, 1),
+            PathBuf::from("/nonexistent/a.mp4"),
+            1,
+        ));
         assert!(gif_for(&ok, false).is_none());
+        let cancelled: Result<RecOutcome, String> = Ok(RecOutcome::Cancelled);
+        assert!(gif_for(&cancelled, true).is_none());
         assert!(gif_for(&Err("no frames".into()), true).is_none());
     }
 
@@ -489,8 +542,8 @@ mod tests {
             .remove(0)
             .geometry
             .logical_rect();
-        let stop = Arc::new(AtomicBool::new(false));
-        let s2 = stop.clone();
+        let ctl = RecCtl::new();
+        let s2 = ctl.stop.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
             s2.store(true, Ordering::Relaxed);
@@ -500,8 +553,11 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(15);
-        let (_thumb, path, dur) =
-            run(mon, Path::new("/tmp"), stop, RecOpts { fps, ..RecOpts::default() }).unwrap();
+        let RecOutcome::Done(_thumb, path, dur) =
+            run(mon, Path::new("/tmp"), ctl, RecOpts { fps, ..RecOpts::default() }).unwrap()
+        else {
+            panic!("recording was cancelled")
+        };
         assert!(dur >= 2);
         let out = std::process::Command::new("ffprobe")
             .args([
