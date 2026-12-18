@@ -33,6 +33,9 @@ pub use toolbar::{Action, Item, Tool};
 const MIN_SELECT: u32 = 3;
 /// Drawing tool armed last, re-armed on the next capture.
 static LAST_TOOL: std::sync::Mutex<Option<Tool>> = std::sync::Mutex::new(None);
+/// (w, h) of the last finished capture — the size bar offers it as a
+/// one-click preset, same memory-of-last-choice as LAST_TOOL.
+static LAST_SIZE: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 /// Shown until the first drag, so the dimmed screen explains itself.
 /// Hint shown before a selection; names the copy key, which also copies the
 /// colour under the pointer at that point.
@@ -437,6 +440,11 @@ struct Session {
     cursor: Point,         // virtual coords (inside the grabbing window)
     sel: Option<Rect>,     // confirmed selection (toolbar phase)
     toolbar: Option<toolbar::Toolbar>,
+    /// preset/exact-size pill docked above the selection
+    sizebar: Option<toolbar::SizeBar>,
+    /// exact W×H type-in in progress: (width digits, height digits,
+    /// editing height) — owns the keyboard while live
+    size_input: Option<(String, String, bool)>,
     tool: Option<Tool>,         // armed drawing tool
     annots: Vec<Annotation>,    // committed strokes
     active: Option<Annotation>, // stroke in progress
@@ -496,6 +504,8 @@ impl Session {
             cursor: Point::default(),
             sel: None,
             toolbar: None,
+            sizebar: None,
+            size_input: None,
             tool: None,
             annots: Vec::new(),
             active: None,
@@ -554,7 +564,75 @@ impl Session {
             tb.layout(sel, mr, true);
         }
         self.toolbar = Some(tb);
+        self.relayout_sizebar();
         self.dirty = true;
+    }
+
+    /// Rebuild the size bar for the current selection — after enter,
+    /// resize, nudge, or the type-in opening/closing.
+    fn relayout_sizebar(&mut self) {
+        // anchor: the selection, or a zero-size rect at the cursor when
+        // typing the size before the first drag
+        let anchor = self.sel.or_else(|| {
+            self.size_input
+                .as_ref()
+                .map(|_| Rect::new(self.cursor.x, self.cursor.y, 1, 1))
+        });
+        self.sizebar = anchor.map(|a| {
+            let mr = self.sel_monitor(a);
+            let last = *LAST_SIZE.lock().unwrap();
+            toolbar::SizeBar::layout(a, mr, self.size_input.as_ref(), last)
+        });
+    }
+
+    /// Move/resize the confirmed selection and re-anchor both bars.
+    fn set_sel(&mut self, ns: Rect) {
+        self.sel = Some(ns);
+        let mr = self.sel_monitor(ns);
+        let armed = self.tool.is_some();
+        if let Some(tb) = &mut self.toolbar {
+            tb.layout(ns, mr, armed);
+            tb.hover = None;
+        }
+        self.relayout_sizebar();
+        self.dirty = true;
+    }
+
+    /// Apply an exact size (preset, last-size, or typed W×H), centered on
+    /// the current selection — or on the cursor when typing before the
+    /// first drag, which also confirms a selection.
+    fn apply_size(&mut self, w: i32, h: i32) {
+        let center = self
+            .sel
+            .map(|s| Point::new(s.x + s.w as i32 / 2, s.y + s.h as i32 / 2))
+            .unwrap_or(self.cursor);
+        let ns = toolbar::fit_size(center, w, h, self.bounds);
+        if self.sel.is_some() {
+            self.set_sel(ns);
+        } else {
+            self.enter_selection(ns);
+        }
+    }
+
+    /// Arrow-key nudge: move the selection by (dx, dy), or resize it
+    /// (bottom-right edge) when `resize` — clamped inside the canvas.
+    fn nudge_sel(&mut self, dx: i32, dy: i32, resize: bool) {
+        let Some(sel) = self.sel else { return };
+        let b = self.bounds;
+        let ns = if resize {
+            let w = (sel.w as i32 + dx).clamp(8, b.w as i32);
+            let h = (sel.h as i32 + dy).clamp(8, b.h as i32);
+            let x = sel.x.clamp(b.x, (b.right() - w).max(b.x));
+            let y = sel.y.clamp(b.y, (b.bottom() - h).max(b.y));
+            Rect::new(x, y, w as u32, h as u32)
+        } else {
+            let x = (sel.x + dx).clamp(b.x, (b.right() - sel.w as i32).max(b.x));
+            let y = (sel.y + dy).clamp(b.y, (b.bottom() - sel.h as i32).max(b.y));
+            Rect::new(x, y, sel.w, sel.h)
+        };
+        if ns != sel {
+            self.set_sel(ns);
+        }
     }
 
     /// The composite canvas viewed as a monitor: logical origin `bounds`,
@@ -582,6 +660,11 @@ impl Session {
     }
 
     fn finish(&mut self, action: Option<Action>) {
+        if action.is_some() {
+            if let Some(s) = self.sel {
+                *LAST_SIZE.lock().unwrap() = Some((s.w as i32, s.h as i32));
+            }
+        }
         self.result =
             action.and_then(|a| self.sel.map(|s| (s, a, std::mem::take(&mut self.annots))));
         self.done = true;
@@ -1389,6 +1472,9 @@ impl Session {
         if let Some(tb) = &self.toolbar {
             tb.paint(&mut buf, sw, sh, wctx.vrect, scale);
         }
+        if let Some(sb) = &self.sizebar {
+            sb.paint(&mut buf, sw, sh, wctx.vrect, scale);
+        }
         // Loupe + colour readout while placing the selection's corners, and
         // the output size while dragging. Only the monitor under the pointer
         // draws them.
@@ -1571,6 +1657,17 @@ impl Session {
                         tb.hover = h;
                         self.dirty = true;
                     }
+                    let sh = self
+                        .sizebar
+                        .as_ref()
+                        .and_then(|sb| sb.seg_at(self.cursor))
+                        .filter(|_| self.size_input.is_none());
+                    if let Some(sb) = &mut self.sizebar {
+                        if sh != sb.hover {
+                            sb.hover = sh;
+                            self.dirty = true;
+                        }
+                    }
                     let icon = self.cursor_icon();
                     self.wins[i].win.set_cursor(icon);
                 }
@@ -1581,6 +1678,34 @@ impl Session {
                 ..
             } => match state {
                 ElementState::Pressed => {
+                    // the size bar sits above the toolbar in z-order
+                    let sb_seg = self.sizebar.as_ref().and_then(|sb| sb.hit(self.cursor));
+                    if let Some(seg) = sb_seg {
+                        match seg {
+                            toolbar::SegKind::Size(w, h) => self.apply_size(w, h),
+                            toolbar::SegKind::Custom => {
+                                self.size_input = Some((String::new(), String::new(), false));
+                                self.relayout_sizebar();
+                                self.dirty = true;
+                            }
+                            toolbar::SegKind::Current => {}
+                        }
+                        return;
+                    }
+                    // clicks while the type-in is live: on the bar do nothing,
+                    // anywhere else cancel it, then fall through normally
+                    if self.size_input.is_some() {
+                        if self.sizebar.as_ref().is_some_and(|sb| sb.contains(self.cursor)) {
+                            return;
+                        }
+                        self.size_input = None;
+                        self.relayout_sizebar();
+                        self.dirty = true;
+                    }
+                    if self.sizebar.as_ref().is_some_and(|sb| sb.contains(self.cursor)) {
+                        // padding inside the pill but off every segment
+                        return;
+                    }
                     // resolve the toolbar hit first so the borrows below are
                     // free to mutate the whole App
                     let hit_item = self
@@ -1849,6 +1974,95 @@ impl Session {
                     }
                     self.dirty = true;
                     return;
+                }
+                // exact-size type-in owns the keyboard while live: digits
+                // fill W then H, X/Tab hops fields, Enter applies, Esc drops
+                if self.size_input.is_some() {
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            self.size_input = None;
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            // incomplete input stays open rather than
+                            // vanishing — losing typed digits is worse
+                            let parsed = self
+                                .size_input
+                                .as_ref()
+                                .and_then(|(w, h, _)| toolbar::parse_size(w, h));
+                            if let Some((w, h)) = parsed {
+                                self.size_input = None;
+                                self.apply_size(w, h);
+                            }
+                        }
+                        Key::Named(NamedKey::Backspace) => {
+                            if let Some((w, h, on_h)) = &mut self.size_input {
+                                if *on_h {
+                                    if h.pop().is_none() {
+                                        *on_h = false;
+                                    }
+                                } else {
+                                    w.pop();
+                                }
+                            }
+                        }
+                        Key::Named(NamedKey::Tab) => {
+                            if let Some((w, _, on_h)) = &mut self.size_input {
+                                if !w.is_empty() {
+                                    *on_h = true;
+                                }
+                            }
+                        }
+                        Key::Character(c) if !self.mods.super_key() && !self.mods.control_key() => {
+                            if let Some((w, h, on_h)) = &mut self.size_input {
+                                for ch in c.chars() {
+                                    if ch.is_ascii_digit() {
+                                        let f = if *on_h { &mut *h } else { &mut *w };
+                                        // 5 digits is past any real screen
+                                        if f.len() < 5 {
+                                            f.push(ch);
+                                        }
+                                    } else if matches!(ch, 'x' | 'X' | '\u{d7}' | '*' | ' ')
+                                        && !w.is_empty()
+                                    {
+                                        *on_h = true;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.relayout_sizebar();
+                    self.dirty = true;
+                    return;
+                }
+                // arrows nudge the selection 1px (Shift = 10px); Alt+arrows
+                // resize it at the bottom-right edge instead of moving it
+                if self.sel.is_some() && !self.mods.super_key() && !self.mods.control_key() {
+                    let step = if self.mods.shift_key() { 10 } else { 1 };
+                    let resize = self.mods.alt_key();
+                    let delta = match &event.logical_key {
+                        Key::Named(NamedKey::ArrowLeft) => Some((-step, 0)),
+                        Key::Named(NamedKey::ArrowRight) => Some((step, 0)),
+                        Key::Named(NamedKey::ArrowUp) => Some((0, -step)),
+                        Key::Named(NamedKey::ArrowDown) => Some((0, step)),
+                        _ => None,
+                    };
+                    if let Some((dx, dy)) = delta {
+                        self.nudge_sel(dx, dy, resize);
+                        return;
+                    }
+                }
+                // a digit starts the exact-size type-in (digits are free of
+                // every tool and action binding)
+                if !self.mods.super_key() && !self.mods.control_key() && !self.mods.alt_key() {
+                    if let Key::Character(c) = &event.logical_key {
+                        if c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty() {
+                            self.size_input = Some((c.to_string(), String::new(), false));
+                            self.relayout_sizebar();
+                            self.dirty = true;
+                            return;
+                        }
+                    }
                 }
                 // Esc mid-grab: cancel the move, keep the annotation
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape))
