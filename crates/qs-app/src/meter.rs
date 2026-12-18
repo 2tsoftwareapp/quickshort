@@ -46,7 +46,7 @@ impl Meter {
         }
         if opts.sysaudio {
             if let Some(i) = crate::record::sysaudio_input_args() {
-                inputs.push(i.iter().map(|s| s.to_string()).collect());
+                inputs.push(i);
             }
         }
         for input in inputs {

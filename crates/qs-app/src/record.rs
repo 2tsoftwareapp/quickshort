@@ -260,10 +260,15 @@ fn mic_input_args_for(device: &str) -> Option<Vec<String>> {
 /// macOS has no ffmpeg-visible system source — it gets one through the
 /// SCK→TCP tap in `sysaudio_source()` instead. Windows needs a
 /// WASAPI-loopback-capable ffmpeg — unsupported for now.
-pub(crate) fn sysaudio_input_args() -> Option<Vec<&'static str>> {
+pub(crate) fn sysaudio_input_args() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
-        Some(vec!["-f", "pulse", "-i", "default.monitor"])
+        Some(
+            vec!["-f", "pulse", "-i", "default.monitor"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
