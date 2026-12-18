@@ -23,6 +23,7 @@ mod ipc_linux;
 mod linux_notify;
 mod oneshot;
 mod mcp;
+mod dest;
 mod meter;
 mod pin;
 mod quick_access;
