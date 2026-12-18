@@ -1262,8 +1262,8 @@ impl Session {
                 .map(|r| r.translated(-wctx.vrect.x, -wctx.vrect.y))
             {
                 // selection rect is logical; scale to physical px for drawing
-                let x0 = (local.x as f64 * scale).max(0.0) as usize;
-                let y0 = (local.y as f64 * scale).max(0.0) as usize;
+                let x0 = ((local.x as f64 * scale).max(0.0) as usize).min(sw);
+                let y0 = ((local.y as f64 * scale).max(0.0) as usize).min(sh);
                 let x1 = ((local.right() as f64 * scale) as usize).min(sw);
                 let y1 = ((local.bottom() as f64 * scale) as usize).min(sh);
                 // same trick: expand the canvas slice once per canvas row
