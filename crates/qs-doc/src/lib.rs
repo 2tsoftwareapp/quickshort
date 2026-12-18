@@ -17,7 +17,8 @@ mod tool;
 
 pub use effects::{
     Anchor, BackgroundEffect, BorderEffect, ColorAdjustEffect, ColorFilter, ColorizeEffect,
-    EdgeEffect, EffectLayout, Effects, PageCurlEffect, ReflectionEffect, ShadowEffect,
+    BgVariant, EdgeEffect, EffectLayout, Effects, PageCurlEffect, ReflectionEffect,
+    ShadowEffect,
     WatermarkEffect,
 };
 pub use geom::{PointF, RectF, SizeF};

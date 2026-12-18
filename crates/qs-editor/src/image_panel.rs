@@ -149,6 +149,24 @@ const BG_PRESETS: &[(&str, u32, u32)] = &[
     ("Amber", 0xFBBF24, 0xF97316),  // allow-hex: document data
 ];
 
+/// Solid fills for the `color` backdrop variant (#129).
+const SOLID_PRESETS: &[(&str, u32)] = &[
+    ("White", 0xF8FAFC),     // allow-hex: document data
+    ("Paper", 0xF1F5F9),     // allow-hex: document data
+    ("Ink", 0x0F172A),       // allow-hex: document data
+    ("Charcoal", 0x27272A),  // allow-hex: document data
+    ("Blush", 0xFEE2E2),     // allow-hex: document data
+    ("Sage", 0xDCFCE7),      // allow-hex: document data
+];
+
+/// The backdrop styles Beautify offers — maps to `BgVariant`.
+const BG_VARIANTS: &[(&str, qs_doc::BgVariant)] = &[
+    ("Gradient", qs_doc::BgVariant::Gradient),
+    ("Color", qs_doc::BgVariant::Color),
+    ("Wallpaper", qs_doc::BgVariant::Wallpaper),
+    ("Blur", qs_doc::BgVariant::Blur),
+];
+
 /// `.sw` chip outline — inner white hairline at rest; selected gets the
 /// `--fg-dim` ring offset by a 2px surface gap (mockup `.sw.on`).
 fn chip_ring(painter: &egui::Painter, r: egui::Rect, sel: bool) {
@@ -205,7 +223,8 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         }
 
         for &(name, ca, cb) in BG_PRESETS {
-            let sel = active_bg.is_some_and(|b| b.color_a == ca && b.color_b == cb);
+            let cur = active_bg.map(|b| (b.color_a, b.color_b, b.variant));
+            let sel = matches!(cur, Some((a, b2, qs_doc::BgVariant::Gradient | qs_doc::BgVariant::Wallpaper)) if a == ca && b2 == cb);
             let (r, resp) =
                 ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
             let c1 = egui::Color32::from_rgb((ca >> 16) as u8, (ca >> 8) as u8, ca as u8);
@@ -216,11 +235,19 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.on_hover_text(format!("{name} gradient")).clicked() {
-                let pad = effects.background.map_or(48.0, |b| b.padding);
+                let (pad, variant) = effects.background.map_or((48.0, qs_doc::BgVariant::Gradient), |b| {
+                    // a wallpaper stays wallpaper when the color pair changes
+                    if matches!(b.variant, qs_doc::BgVariant::Color | qs_doc::BgVariant::Blur) {
+                        (b.padding, qs_doc::BgVariant::Gradient)
+                    } else {
+                        (b.padding, b.variant)
+                    }
+                });
                 effects.background = Some(qs_doc::BackgroundEffect {
                     padding: pad,
                     color_a: ca,
                     color_b: cb,
+                    variant,
                 });
                 // Auto-apply clean rounded corners & soft shadow if not set yet.
                 if effects.border.is_none() {
@@ -242,6 +269,60 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             }
         }
     });
+
+    if let Some(bg) = &mut effects.background {
+        ui.add_space(space::XS as f32);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
+            for &(name, variant) in BG_VARIANTS {
+                let sel = bg.variant == variant;
+                let label = egui::RichText::new(name).color(if sel {
+                    theme::text_primary()
+                } else {
+                    theme::text_tertiary()
+                });
+                let resp = ui.add(
+                    egui::Button::new(label)
+                        .fill(if sel {
+                            theme::bg_btn_secondary_hover_top()
+                        } else {
+                            theme::bg_card()
+                        })
+                        .corner_radius(10.0),
+                );
+                if resp.on_hover_text(match variant {
+                    qs_doc::BgVariant::Gradient => "Two-color diagonal gradient",
+                    qs_doc::BgVariant::Color => "Flat color fill",
+                    qs_doc::BgVariant::Wallpaper => "Soft color blobs over a base color",
+                    qs_doc::BgVariant::Blur => "The screenshot, scaled up and blurred",
+                }).clicked() {
+                    bg.variant = variant;
+                }
+            }
+        });
+
+        // solid swatches only matter to the flat-color variant
+        if bg.variant == qs_doc::BgVariant::Color {
+            ui.add_space(space::XS as f32);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
+                for &(name, c) in SOLID_PRESETS {
+                    let sel = bg.color_a == c;
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+                    let cc = egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+                    theme::paint_grad_chip(ui.painter(), r, 6.0, theme::bg_card(), cc, cc);
+                    chip_ring(ui.painter(), r, sel);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.on_hover_text(name).clicked() {
+                        bg.color_a = c;
+                    }
+                }
+            });
+        }
+    }
 
     if let Some(bg) = &mut effects.background {
         ui.add_space(space::XS as f32);
