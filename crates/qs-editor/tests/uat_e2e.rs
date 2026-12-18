@@ -195,6 +195,80 @@ fn uat_library_browses_a_real_folder_across_viewports_and_themes() {
 }
 
 #[test]
+fn uat_beautify_variants_and_frame_presets() {
+    // #129: every backdrop variant renders in the inspector panel and the
+    // frame presets grow the canvas to the ratio without cropping content.
+    let tmp = std::env::temp_dir().join(format!("qs_uat_bg_{}.png", std::process::id()));
+    image::RgbaImage::from_pixel(64, 64, Rgba([12, 160, 90, 255]))
+        .save(&tmp)
+        .unwrap();
+
+    let mut ed = Editor::new(Document::new(400, 200, 1.0));
+    let mut prefs = AppPrefs::default();
+    let ctx = egui::Context::default();
+    theme::sync_egui_visuals(&ctx);
+
+    for (variant, name) in [
+        (qs_doc::BgVariant::Gradient, "gradient"),
+        (qs_doc::BgVariant::Color, "color"),
+        (qs_doc::BgVariant::Wallpaper, "wallpaper"),
+        (qs_doc::BgVariant::Blur, "blur"),
+        (qs_doc::BgVariant::Image, "image"),
+    ] {
+        let mut fx = ed.doc().effects.clone();
+        fx.background = Some(qs_doc::BackgroundEffect {
+            padding: 24.0,
+            color_a: 0x3B82F6,
+            color_b: 0x8B5CF6,
+            variant,
+            image: (variant == qs_doc::BgVariant::Image)
+                .then(|| tmp.display().to_string()),
+            image_blur: 8.0,
+            aspect: 1.0,
+        });
+        assert!(ed.preview_effects(fx.clone()), "{name} preview rejected");
+        ed.finish_effects();
+
+        // the inspector Beautify section renders without panic in a real frame
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::right("uat_beautify")
+                    .exact_size(244.0)
+                    .show(ui, |ui| {
+                        let _ = image_panel::render(ui, &mut ed, &mut prefs);
+                    });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(!out.shapes.is_empty(), "{name}: panel drew nothing");
+
+        // export render: square canvas, content uncropped
+        let base = sample_ui_image(400, 200);
+        let rendered = qs_render::render(ed.doc(), &base);
+        assert_eq!(rendered.dimensions(), qs_render::output_size(ed.doc()));
+        let (w, h) = rendered.dimensions();
+        assert!(((w as f32 / h as f32) - 1.0).abs() < 0.02, "{name}: {w}x{h}");
+
+        // serialized doc round-trips the new fields
+        let json = ed.doc().to_json().unwrap();
+        let back = Document::from_json(&json).unwrap();
+        let bg = back.effects.background.unwrap();
+        assert_eq!((bg.variant, bg.aspect), (variant, 1.0));
+        if variant == qs_doc::BgVariant::Image {
+            assert_eq!(bg.image.as_deref(), Some(tmp.to_str().unwrap()));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
 fn uat_find_window_and_highlights_across_viewports_and_themes() {
     for &theme_name in &["dark", "light"] {
         qs_theme::set_theme(theme_name);
