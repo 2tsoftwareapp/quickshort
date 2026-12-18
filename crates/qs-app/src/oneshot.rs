@@ -568,6 +568,14 @@ impl Run {
                 actions::copy_image(c.image(), true);
                 c.notify("Copied to clipboard");
             }
+            QaAction::CopyFile => {
+                if let Some(p) = c.saved_path() {
+                    actions::copy_file(&p, true);
+                    c.notify("Video copied to clipboard");
+                } else {
+                    c.notify("No saved video yet");
+                }
+            }
             QaAction::SaveNow => match actions::save_to_dir(c.image(), &self.save_dir) {
                 Ok(p) => {
                     c.set_saved(p);
