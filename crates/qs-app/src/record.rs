@@ -157,24 +157,41 @@ struct Encoder {
     worker: JoinHandle<Result<PathBuf>>,
 }
 
+/// A hardware h264 encode path that proved itself on a test encode.
+enum Hw {
+    /// Drop-in replacement for the libx264 position (videotoolbox /
+    /// nvenc / qsv) — same socket input, quality as a bitrate.
+    Simple(&'static str),
+    /// Linux VAAPI render node. Needs the device up front and a hwupload
+    /// at the end of the filter chain; quality as -qp because the iHD
+    /// generations commonly found on desktops (e.g. Comet Lake) only
+    /// implement the CQP rate-control mode, and CQP is the one mode the
+    /// VA-API spec mandates everywhere — a bitrate would fail the probe
+    /// on exactly the machines VAAPI is the fallback for.
+    Vaapi(PathBuf),
+}
+
 /// ffmpeg argv for the encode pipe, split out so tests can read it without
-/// a live capture. `hw` is a probed hardware h264 encoder name.
+/// a live capture.
 ///
 /// No input -r: wallclock pts stamps each packet when ffmpeg reads it, so
 /// mp4 duration tracks real time no matter the feed rate; `fps=N` resamples
 /// to CFR for a normal container.
-fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&str>) -> Vec<String> {
+fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&Hw>) -> Vec<String> {
     let mut vf = format!("fps={}", opts.fps);
     if let Some(max) = opts.max_h.filter(|&max| h > max) {
         // -2 = width follows the aspect ratio, rounded to even (yuv420p
         // needs even dimensions); only scales down, never up
         vf.push_str(&format!(",scale=-2:{max}"));
     }
-    let mut a: Vec<String> = [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Some(Hw::Vaapi(node)) = hw {
+        a.extend(["-vaapi_device".into(), node.display().to_string()]);
+    }
+    for s in [
         "-use_wallclock_as_timestamps",
         "1",
         "-f",
@@ -182,17 +199,21 @@ fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&str>) -> 
         "-pix_fmt",
         "rgba",
         "-s",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    ] {
+        a.push(s.into());
+    }
     a.push(format!("{w}x{h}"));
+    if matches!(hw, Some(Hw::Vaapi(_))) {
+        // scale in software while the frames are still in system memory,
+        // then upload — same result as scale_vaapi without the extra caps
+        vf.push_str(",format=nv12,hwupload");
+    }
     a.extend(["-i".into(), "pipe:0".into(), "-vf".into(), vf]);
     match hw {
-        Some(enc) => {
-            // hw encoders speak bitrate, not crf — derive one from the
-            // quality ladder: crf 18/23/28 ≈ 0.2/0.1/0.05 bits per pixel
-            // per frame, floor at 1 Mbps so tiny regions stay legible
+        Some(Hw::Simple(enc)) => {
+            // these hw encoders speak bitrate, not crf — derive one from
+            // the quality ladder: crf 18/23/28 ≈ 0.2/0.1/0.05 bits per
+            // pixel per frame, floor at 1 Mbps so tiny regions stay legible
             let bpp = if opts.crf <= 20 {
                 0.2
             } else if opts.crf <= 25 {
@@ -206,6 +227,14 @@ fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&str>) -> 
                 a.push(s.into());
             }
             a.push(format!("{kbps}k"));
+        }
+        Some(Hw::Vaapi(_)) => {
+            // crf and qp are the same 0-51 logarithmic ladder, so the
+            // quality setting carries over unchanged
+            for s in ["-c:v", "h264_vaapi", "-qp"] {
+                a.push(s.into());
+            }
+            a.push(opts.crf.to_string());
         }
         None => {
             for s in ["-c:v", "libx264", "-preset", "veryfast", "-crf"] {
@@ -221,46 +250,102 @@ fn encode_args(path: &Path, w: u32, h: u32, opts: RecOpts, hw: Option<&str>) -> 
     a
 }
 
+/// One two-frame test encode — the exact production arg shape, because an
+/// encoder that only works with different flags is worse than none.
+fn probe_encode(args: &[String]) -> bool {
+    background_command("ffmpeg")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
+fn probe_input() -> Vec<String> {
+    [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=64x64:rate=15:duration=0.2",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// A working hardware h264 encoder, probed once per process. The encoder
 /// list ffmpeg prints is compile-time, not hardware reality — h264_nvenc
 /// shows up on machines with no NVIDIA GPU — so every candidate has to
 /// prove itself on a two-frame test encode.
-fn hw_h264() -> Option<&'static str> {
+fn hw_h264() -> Option<Hw> {
     use std::sync::OnceLock;
-    static PROBED: OnceLock<Option<&'static str>> = OnceLock::new();
-    *PROBED.get_or_init(|| {
-        // videotoolbox first on macOS (always present there), then the
-        // GPU vendors in rough install-base order
-        for enc in ["h264_videotoolbox", "h264_nvenc", "h264_qsv"] {
-            let ok = background_command("ffmpeg")
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "testsrc=size=64x64:rate=15:duration=0.2",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:v",
-                    enc,
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|st| st.success())
-                .unwrap_or(false);
-            if ok {
-                log::info!("record: using hardware encoder {enc}");
-                return Some(enc);
+    static PROBED: OnceLock<Option<Hw>> = OnceLock::new();
+    PROBED
+        .get_or_init(|| {
+            // videotoolbox first on macOS (always present there), then the
+            // GPU vendors in rough install-base order
+            for enc in ["h264_videotoolbox", "h264_nvenc", "h264_qsv"] {
+                let mut a = probe_input();
+                for s in ["-c:v", enc, "-f", "null", "-"] {
+                    a.push(s.into());
+                }
+                if probe_encode(&a) {
+                    log::info!("record: using hardware encoder {enc}");
+                    return Some(Hw::Simple(enc));
+                }
             }
-        }
-        None
-    })
+            // VAAPI: walk the render nodes — the numbered one depends on
+            // which GPU the machine boots with
+            let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.file_name()
+                                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            nodes.sort();
+            for node in nodes {
+                let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                a.extend(["-vaapi_device".into(), node.display().to_string()]);
+                a.extend(probe_input().into_iter().skip(3));
+                // hw frames come out of hwupload, not the raw testsrc —
+                // mirror the production filter chain exactly
+                a.extend([
+                    "-vf".into(),
+                    "fps=15,format=nv12,hwupload".into(),
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-qp".into(),
+                    "23".into(),
+                    "-f".into(),
+                    "null".into(),
+                    "-".into(),
+                ]);
+                if probe_encode(&a) {
+                    log::info!("record: using hardware encoder h264_vaapi on {}", node.display());
+                    return Some(Hw::Vaapi(node));
+                }
+            }
+            None
+        })
+        .as_ref()
+        .map(|hw| match hw {
+            Hw::Simple(enc) => Hw::Simple(enc),
+            Hw::Vaapi(node) => Hw::Vaapi(node.clone()),
+        })
 }
 
 impl Encoder {
@@ -275,7 +360,7 @@ impl Encoder {
         // 60fps on veryfast libx264 pegs a core per 1080p stream — prefer
         // hardware when it can actually encode on this machine
         let hw = if opts.fps >= 60 { hw_h264() } else { None };
-        let args = encode_args(&path, w, h, opts, hw);
+        let args = encode_args(&path, w, h, opts, hw.as_ref());
         let mut child = background_command("ffmpeg")
             .args(&args)
             .stdin(Stdio::piped())
@@ -352,15 +437,28 @@ mod tests {
     #[test]
     fn hw_encoder_gets_a_bitrate_derived_from_quality() {
         let opts = RecOpts { fps: 60, crf: 23, max_h: None };
-        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some("h264_nvenc"));
+        let nvenc = Hw::Simple("h264_nvenc");
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&nvenc));
         let s = a.join(" ");
         // 1920·1080·60 px/s · 0.1 bpp ≈ 12.4 Mbps
         assert!(s.contains("-c:v h264_nvenc -b:v 12442k"), "{s}");
         assert!(!s.contains("-crf"), "{s}");
 
         // tiny regions never drop below the 1 Mbps legibility floor
-        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some("h264_nvenc"));
+        let a = encode_args(Path::new("out.mp4"), 100, 100, opts, Some(&nvenc));
         assert!(a.join(" ").contains("-b:v 1000k"), "{}", a.join(" "));
+    }
+
+    #[test]
+    fn vaapi_uploads_after_scaling_and_carries_crf_as_qp() {
+        let opts = RecOpts { fps: 60, crf: 18, max_h: Some(720) };
+        let vaapi = Hw::Vaapi(PathBuf::from("/dev/dri/renderD128"));
+        let a = encode_args(Path::new("out.mp4"), 1920, 1080, opts, Some(&vaapi));
+        let s = a.join(" ");
+        assert!(s.contains("-vaapi_device /dev/dri/renderD128"), "{s}");
+        assert!(s.contains("fps=60,scale=-2:720,format=nv12,hwupload"), "{s}");
+        assert!(s.contains("-c:v h264_vaapi -qp 18"), "{s}");
+        assert!(!s.contains("-b:v"), "{s}");
     }
 
     #[test]
@@ -397,7 +495,13 @@ mod tests {
             std::thread::sleep(Duration::from_secs(3));
             s2.store(true, Ordering::Relaxed);
         });
-        let (_thumb, path, dur) = run(mon, Path::new("/tmp"), stop, RecOpts::default()).unwrap();
+        // QS_TEST_FPS=60 exercises the hw-encoder probe + high-rate tick
+        let fps = std::env::var("QS_TEST_FPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15);
+        let (_thumb, path, dur) =
+            run(mon, Path::new("/tmp"), stop, RecOpts { fps, ..RecOpts::default() }).unwrap();
         assert!(dur >= 2);
         let out = std::process::Command::new("ffprobe")
             .args([
