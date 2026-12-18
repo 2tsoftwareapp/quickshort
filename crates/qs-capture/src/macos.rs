@@ -63,11 +63,17 @@ fn grab(display: &SCDisplay, shows_cursor: bool, exclude: &[SCWindow]) -> Result
             (display.width(), display.height())
         }
     };
-    let config = SCStreamConfiguration::new()
+    let mut config = SCStreamConfiguration::new()
         .with_width(pw)
         .with_height(ph)
         .with_shows_cursor(shows_cursor)
         .with_pixel_format(PixelFormat::BGRA);
+    // #127 — SCK draws a ring at each click while recording. macOS 15+
+    // only; on older systems the setter errors and the clip records as
+    // before rather than failing.
+    if shows_cursor && crate::show_clicks() {
+        let _ = config.set_shows_mouse_clicks(true);
+    }
     let image =
         SCScreenshotManager::capture_image(&filter, &config).context("screenshot capture")?;
 

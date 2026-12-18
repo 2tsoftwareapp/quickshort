@@ -36,6 +36,21 @@ pub(crate) fn end_excluding_own() {
     windows::apply_display_affinity(false);
 }
 
+/// Whether the running recording wants click highlights drawn (#127).
+/// macOS reads it per grab (SCK `showsMouseClicks`, 15.0+); other
+/// platforms don't have a native equivalent yet and ignore it.
+static SHOW_CLICKS: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn show_clicks() -> bool {
+    SHOW_CLICKS.load(Ordering::Acquire)
+}
+
+/// Recording streams set/clear this around their lifetime.
+pub fn set_show_clicks(on: bool) {
+    SHOW_CLICKS.store(on, Ordering::Release);
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

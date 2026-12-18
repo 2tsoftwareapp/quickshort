@@ -28,6 +28,8 @@ pub struct RecOpts {
     /// Record microphone audio into the mp4 (macOS/Linux; needs the
     /// OS's mic permission for the ffmpeg child).
     pub mic: bool,
+    /// Draw a ring at each click (macOS 15+; other platforms ignore it).
+    pub clicks: bool,
 }
 
 impl Default for RecOpts {
@@ -37,6 +39,7 @@ impl Default for RecOpts {
             crf: 23,
             max_h: None,
             mic: false,
+            clicks: true,
         }
     }
 }
@@ -73,6 +76,7 @@ pub enum RecOutcome {
 /// shows a still during the pause.
 pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutcome> {
     let t0 = std::time::Instant::now();
+    qs_capture::set_show_clicks(opts.clicks);
     let live = qs_capture::record_start(sel)?;
     let crop = crop_px(sel, live.logical, live.scale);
     let enc = Encoder::spawn(dir, crop.2, crop.3, opts, ctl.cancel.clone())?;
