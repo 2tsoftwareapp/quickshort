@@ -176,21 +176,8 @@ fn capture(args: &[String]) -> Result<()> {
         .context("--region: expected X,Y,W,H")?;
     anyhow::ensure!(n.len() == 4 && n[2] > 0 && n[3] > 0, "--region: expected X,Y,W,H");
     let sel = qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32);
-
-    let backend = qs_capture::backend()?;
-    let frame = backend.capture_monitor(sel).context("capture failed")?;
-    let geo = frame.geometry;
-    let lr = geo.logical_rect();
-    let inter = sel
-        .intersection(&lr)
-        .context("--region is outside every monitor")?;
-    let s = geo.scale;
-    let (x, y) = (
-        ((inter.x - lr.x) as f64 * s) as u32,
-        ((inter.y - lr.y) as f64 * s) as u32,
-    );
-    let (w, h) = (((inter.w as f64) * s) as u32, ((inter.h as f64) * s) as u32);
-    let img = image::imageops::crop_imm(&frame.pixels, x, y, w, h).to_image();
+    let img = capture_region(sel)?;
+    let (w, h) = (img.width(), img.height());
 
     match flag(args, "--out").as_deref() {
         Some("-") | None if !wants_json(args) => {
@@ -217,6 +204,25 @@ fn capture(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// One-shot region grab shared by `capture` and the MCP `capture` tool:
+/// virtual logical rect → physical crop of the captured monitor frame.
+pub(crate) fn capture_region(sel: qs_core::Rect) -> Result<RgbaImage> {
+    let backend = qs_capture::backend()?;
+    let frame = backend.capture_monitor(sel).context("capture failed")?;
+    let geo = frame.geometry;
+    let lr = geo.logical_rect();
+    let inter = sel
+        .intersection(&lr)
+        .context("region is outside every monitor")?;
+    let s = geo.scale;
+    let (x, y) = (
+        ((inter.x - lr.x) as f64 * s) as u32,
+        ((inter.y - lr.y) as f64 * s) as u32,
+    );
+    let (w, h) = (((inter.w as f64) * s) as u32, ((inter.h as f64) * s) as u32);
+    Ok(image::imageops::crop_imm(&frame.pixels, x, y, w, h).to_image())
 }
 
 #[cfg(test)]

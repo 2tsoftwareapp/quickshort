@@ -22,6 +22,7 @@ mod ipc_linux;
 #[cfg(target_os = "linux")]
 mod linux_notify;
 mod oneshot;
+mod mcp;
 mod meter;
 mod pin;
 mod quick_access;
@@ -103,8 +104,11 @@ fn main() -> Result<()> {
         return report::run(&argv[2..]);
     }
     // Headless automation subcommands (#86) — still before platform_init:
-    // they never open a window.
+    // they never open a window. `mcp` is a long-running stdio server.
     if let Some(cmd) = argv.get(1) {
+        if cmd == "mcp" {
+            return mcp::run();
+        }
         if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff") {
             return cli::run(cmd, &argv[2..]);
         }
