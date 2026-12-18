@@ -46,6 +46,8 @@ pub enum QaAction {
     Pin,
     /// thumbnail click — open the shot in Quickshort Editor
     Edit,
+    /// recordings only: put the clip file itself on the clipboard
+    CopyFile,
     Close,
 }
 
@@ -57,6 +59,8 @@ enum Btn {
     Pin,
     /// recordings only: open the clip in the editor's trim view
     Trim,
+    /// recordings only: copy the clip file to the clipboard
+    CopyFile,
 }
 
 impl Btn {
@@ -68,6 +72,7 @@ impl Btn {
             Btn::Beautify => (296.0, 66.0, 68.0, 26.0),
             Btn::Pin => (372.0, 66.0, 44.0, 26.0),
             Btn::Trim => (104.0, 66.0, 56.0, 26.0),
+            Btn::CopyFile => (232.0, 66.0, 56.0, 26.0),
         }
     }
     fn label(&self, saved: bool, shared: bool) -> &'static str {
@@ -90,6 +95,7 @@ impl Btn {
             Btn::Beautify => "Beautify",
             Btn::Pin => "Pin",
             Btn::Trim => "Trim",
+            Btn::CopyFile => "Copy",
         }
     }
     fn action(&self, saved: bool, shared: bool) -> QaAction {
@@ -112,6 +118,7 @@ impl Btn {
             Btn::Beautify => QaAction::Beautify,
             Btn::Pin => QaAction::Pin,
             Btn::Trim => QaAction::Edit,
+            Btn::CopyFile => QaAction::CopyFile,
         }
     }
 }
@@ -126,8 +133,9 @@ const BTNS_PIN: &[Btn] = &[
 /// one-shot mode: no Pin — the process exits and the window would die
 const BTNS: &[Btn] = &[Btn::Copy, Btn::SaveOrReveal, Btn::Share, Btn::Beautify];
 /// A recording: Copy/Share/Beautify/Pin would act on the thumbnail frame as
-/// if it were the capture, so a video card only trims or opens the clip.
-const BTNS_VIDEO: &[Btn] = &[Btn::Trim, Btn::SaveOrReveal];
+/// if it were the capture — the video card trims, opens, or copies the
+/// clip file itself.
+const BTNS_VIDEO: &[Btn] = &[Btn::Trim, Btn::SaveOrReveal, Btn::CopyFile];
 const CLOSE: (f64, f64, f64) = (W - 26.0, 14.0, 9.0); // cx, cy, r
 
 /// Everything `render` needs — kept apart from the window/surface so
@@ -525,6 +533,14 @@ pub fn standalone(
                 QaAction::Copy => {
                     crate::actions::copy_image(c.image(), self.wait);
                     c.notify("Copied to clipboard");
+                }
+                QaAction::CopyFile => {
+                    if let Some(p) = c.saved_path() {
+                        crate::actions::copy_file(&p, self.wait);
+                        c.notify("Video copied to clipboard");
+                    } else {
+                        c.notify("No saved video yet");
+                    }
                 }
                 QaAction::SaveNow => match crate::actions::save_to_dir(c.image(), &self.save_dir) {
                     Ok(p) => {

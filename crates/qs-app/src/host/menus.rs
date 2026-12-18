@@ -130,6 +130,14 @@ impl Host {
                     actions::copy_image(c.image(), false);
                     c.notify("Copied to clipboard");
                 }
+                QaAction::CopyFile => {
+                    if let Some(p) = c.saved_path() {
+                        actions::copy_file(&p, false);
+                        c.notify("Video copied to clipboard");
+                    } else {
+                        c.notify("No saved video yet");
+                    }
+                }
                 QaAction::SaveNow => {
                     let dir = self.cfg.save_dir();
                     match actions::save_to_dir(c.image(), &dir) {

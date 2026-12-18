@@ -578,6 +578,86 @@ fn wl_copy(mime: &str, data: &[u8]) -> bool {
 
 /// On Wayland the clipboard dies with the owning process — `set().wait()`
 /// keeps us alive serving paste requests until another app takes over.
+/// Put a file itself (not its pixels, not its text path) on the
+/// clipboard (#130) — a recording pastes straight into a chat as an
+/// attachment. Falls back to copying the path as text when the platform
+/// can't carry a file object.
+pub fn copy_file(path: &Path, wait: bool) {
+    copy_file_to_clipboard(path, wait)
+}
+
+fn copy_file_to_clipboard(path: &Path, wait: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let p = path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let ok = qs_core::process::background_command("osascript")
+            .args(["-e", &format!("set the clipboard to POSIX file \"{p}\"")])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            log::info!("copied file {} to clipboard", path.display());
+            return;
+        }
+        log::warn!("osascript clipboard failed — copying the path as text");
+        copy_text_to_clipboard(&path.display().to_string(), wait);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let p = path.display().to_string().replace('\'', "''");
+        let ok = qs_core::process::background_command("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("Set-Clipboard -LiteralPath '{p}'"),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            log::info!("copied file {} to clipboard", path.display());
+            return;
+        }
+        log::warn!("powershell Set-Clipboard failed — copying the path as text");
+        copy_text_to_clipboard(&path.display().to_string(), wait);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // text/uri-list is what file managers read for file drops
+        let uri = format!("file://{}\n", path.display());
+        if wl_copy("text/uri-list", uri.as_bytes()) {
+            log::info!("copied file {} to clipboard via wl-copy", path.display());
+            return;
+        }
+        // X11: xclip reads the uri list on stdin
+        let ok = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "text/uri-list"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin
+                    .as_mut()
+                    .context("xclip stdin")?
+                    .write_all(uri.as_bytes())
+                    .and_then(|()| c.wait())
+            })
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            log::info!("copied file {} to clipboard via xclip", path.display());
+            return;
+        }
+        log::warn!("no file-clipboard tool — copying the path as text");
+        copy_text_to_clipboard(&path.display().to_string(), wait);
+    }
+}
+
 /// Clipboard copies still being served by a holder thread (see
 /// `copy_image_to_clipboard`); a short-lived process stays up while any are.
 #[cfg(target_os = "linux")]

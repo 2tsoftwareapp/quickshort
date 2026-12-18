@@ -15,6 +15,20 @@ use std::time::Duration;
 const PREVIEW_MAX: (u32, u32) = (1280, 720);
 /// Shortest range worth saving: below one frame at 15fps there is nothing.
 const MIN_LEN: f64 = 0.1;
+/// Bytes per pixel per frame a screen-recording GIF lands at after
+/// palette+dither — the estimate is deliberately rounded.
+const GIF_BPP: f64 = 0.3;
+
+/// "~184 MB"-style estimate label.
+fn fmt_est(bytes: f64) -> String {
+    if bytes >= 1e9 {
+        format!("~{:.1} GB", bytes / 1e9)
+    } else if bytes >= 1e6 {
+        format!("~{:.0} MB", bytes / 1e6)
+    } else {
+        format!("~{:.0} KB", (bytes / 1e3).max(1.0))
+    }
+}
 
 /// The file extensions the editor opens in the trim view.
 pub fn is_video(path: &Path) -> bool {
@@ -155,6 +169,25 @@ impl TrimApp {
         self.save_rx = Some((job, rx));
     }
 
+    /// Rough output-size hint for the selected range (#130): the mp4
+    /// estimate scales the source file by duration share; the GIF one
+    /// applies its real downscale (GIF_MAX_W / GIF_FPS) at ~0.3 bytes
+    /// per pixel-frame, which is where screen recordings land.
+    fn estimate_line(&self) -> Option<String> {
+        let d = self.duration?;
+        let len = (self.range.end - self.range.start).max(0.0);
+        let src = std::fs::metadata(&self.path).ok()?.len() as f64;
+        let mut s = format!("est. mp4 {}", fmt_est(src * (len / d)));
+        if let Some(tex) = &self.preview {
+            let [w, h] = tex.resolution();
+            let scale = (video::GIF_MAX_W as f64 / w as f64).min(1.0);
+            let px = w as f64 * scale * (h as f64 * scale);
+            let frames = len * video::GIF_FPS as f64;
+            s.push_str(&format!("  ·  gif {}", fmt_est(px * frames * GIF_BPP)));
+        }
+        Some(s)
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui, d: f64) {
         let before = self.range;
         ui.spacing_mut().slider_width = (ui.available_width() - 140.0).max(160.0);
@@ -230,6 +263,10 @@ impl eframe::App for TrimApp {
                     ui.label(RichText::new(msg).color(color));
                 }
             });
+            // #130 — an upfront size hint beats a surprise 200 MB GIF
+            if let Some(est) = self.estimate_line() {
+                ui.label(RichText::new(est).small().color(crate::theme::text_secondary()));
+            }
             ui.add_space(8.0);
         });
         egui::Frame::NONE.inner_margin(16.0).show(ui, |ui| {
