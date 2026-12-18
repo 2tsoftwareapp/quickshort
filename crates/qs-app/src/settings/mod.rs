@@ -103,6 +103,8 @@ enum Sw {
     AutoUpd,
     CopySave,
     RecordGif,
+    /// Storage page: OCR text index ("search inside captures")
+    IndexText,
 }
 
 impl Sw {
@@ -112,6 +114,7 @@ impl Sw {
             Sw::AutoUpd => 1,
             Sw::CopySave => 2,
             Sw::RecordGif => 3,
+            Sw::IndexText => 4,
         }
     }
 }
@@ -141,6 +144,7 @@ enum Hit {
     ResetKeys,
     ResetAll,
     Clean,
+    ClearIndex,
     Link(usize),
     Close,
 }
@@ -193,7 +197,7 @@ pub struct Settings {
     update_ver: Option<String>,
     last_pos: (f64, f64),
     /// switch knob positions 0..1, eased toward the config values
-    sw_t: [f64; 4],
+    sw_t: [f64; 5],
     /// recording pulse phase (advanced per frame)
     pulse: f64,
     /// a bare key was pressed while recording — hint a modifier is required
@@ -212,6 +216,10 @@ pub struct Settings {
     install: Option<Arc<Mutex<InstallState>>>,
     /// last install's outcome line, shown until the next action
     install_msg: Option<String>,
+    /// indexed files in the Library's OCR index (Storage page)
+    index_count: i64,
+    /// outcome of the last "Clear index" run
+    index_msg: Option<String>,
     dirty: bool,
     closed: bool,
 }
@@ -292,7 +300,10 @@ impl Settings {
                 cfg.auto_update as u8 as f64,
                 cfg.copy_after_save as u8 as f64,
                 cfg.record_gif as u8 as f64,
+                cfg.index_text as u8 as f64,
             ],
+            index_count: index_count(),
+            index_msg: None,
             pulse: 0.0,
             want_mod: false,
             rec_denied: None,
@@ -373,6 +384,7 @@ impl Settings {
             cfg.auto_update as u8 as f64,
             cfg.copy_after_save as u8 as f64,
             cfg.record_gif as u8 as f64,
+            cfg.index_text as u8 as f64,
         ];
         let mut animating = self.recording.is_some();
         for (t, &want) in self.sw_t.iter_mut().zip(&targets) {
@@ -413,6 +425,8 @@ impl Settings {
             confirm: self.confirm,
             sw_t: self.sw_t,
             stats: self.stats,
+            index_count: self.index_count,
+            index_msg: self.index_msg.as_deref(),
             disk: self.disk,
             update_ver: self.update_ver.as_deref(),
             recents: &self.recents,
@@ -651,8 +665,10 @@ struct View<'a> {
     rec_denied: Option<&'static str>,
     drop_open: Option<Drop>,
     confirm: Option<Hit>,
-    sw_t: [f64; 4],
+    sw_t: [f64; 5],
     stats: (usize, u64),
+    index_count: i64,
+    index_msg: Option<&'a str>,
     disk: Option<(u64, u64)>,
     update_ver: Option<&'a str>,
     recents: &'a [PathBuf],
@@ -753,4 +769,12 @@ pub fn standalone() -> Result<()> {
     };
     el.run_app(&mut run)?;
     Ok(())
+}
+
+/// Files in the Library's full-text index — 0 when there's no index or
+/// it can't be opened (first launch, cleared, corrupt).
+fn index_count() -> i64 {
+    qs_library::memory::Memory::open_default()
+        .and_then(|m| m.count())
+        .unwrap_or(0)
 }

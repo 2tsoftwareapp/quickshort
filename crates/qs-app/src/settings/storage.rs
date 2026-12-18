@@ -6,7 +6,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     p.text(cv, CX, 52.0, 24.0, "Storage", pal().fg);
     p.text(cv, CX, 76.0, 12.5, "Manage captured files.", pal().fg_dim);
     section_title(p, cv, 112.0, "Location", "Where screenshots live.");
-    let c = card(CX, 146.0, 2);
+    let c = card(CX, 146.0, 3);
     p.card(cv, c);
     row_label(
         p,
@@ -44,14 +44,45 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         );
     }
 
+    // third row: "Search inside captures" — the OCR text index the
+    // Library search field also queries (#80); Clear wipes it so a
+    // stale/large index can be rebuilt.
+    p.line(cv, c.0 + 14.0, c.1 + 2.0 * ROW, c.0 + c.2 - 14.0);
+    let r = (c.0, c.1 + 2.0 * ROW, c.2, ROW);
+    row_label(
+        p,
+        cv,
+        r,
+        Glyph::Text,
+        "Search inside captures",
+        &format!("{} files indexed", v.index_count),
+    );
+    // switch sits right of the Clear button; both live in the same row
+    let sw_r = (r.0 + r.2 - 14.0 - 44.0, r.1 + 13.0, 44.0, 26.0);
+    p.switch(cv, sw_r, v.sw_t[Sw::IndexText.idx()]);
+    hits.push((r, Hit::Sw(Sw::IndexText)));
+    let cb = (sw_r.0 - 14.0 - 70.0, r.1 + (ROW - 30.0) / 2.0, 70.0, 30.0);
+    ghost(
+        p,
+        cv,
+        cb,
+        "Clear",
+        v.hover == Some(Hit::ClearIndex),
+        v.confirm == Some(Hit::ClearIndex),
+    );
+    hits.push((cb, Hit::ClearIndex));
+    if let Some(m) = v.index_msg {
+        p.text(cv, CX + 8.0, c.1 + c.3 + 14.0, 11.5, m, pal().fg_dim);
+    }
+
     section_title(
         p,
         cv,
-        280.0,
+        332.0,
         "Retention",
         "Automatically delete old captures.",
     );
-    let c = card(CX, 314.0, 2);
+    let c = card(CX, 366.0, 2);
     p.card(cv, c);
     let r = (c.0, c.1, c.2, ROW);
     row_label(
@@ -117,12 +148,12 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
 
     // recent captures — moved from the Capture page, which made room for
     // the Recording section; they are files on disk, so they live here
-    p.text(cv, CX, 486.0, 14.0, "Recent captures", pal().fg);
-    let va = (CX + CW - 84.0, 474.0, 84.0, 24.0);
+    p.text(cv, CX, 538.0, 14.0, "Recent captures", pal().fg);
+    let va = (CX + CW - 84.0, 526.0, 84.0, 24.0);
     p.text(
         cv,
         va.0 + (va.2 - p.text_w("Open folder ›", 11.5)) / 2.0,
-        487.0,
+        539.0,
         11.5,
         "Open folder ›",
         if v.hover == Some(Hit::ViewAll) {
@@ -136,7 +167,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         p.text(
             cv,
             CX,
-            532.0,
+            584.0,
             12.0,
             "No captures yet — your latest shots will show up here.",
             pal().fg_dim,
@@ -144,7 +175,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     }
     for (i, path) in v.recents.iter().enumerate() {
         let x = CX + i as f64 * (THUMB_W + 14.0);
-        let tr = (x, 508.0, THUMB_W, THUMB_H);
+        let tr = (x, 560.0, THUMB_W, THUMB_H);
         if v.hover == Some(Hit::Recent(i)) {
             p.fill(
                 cv,

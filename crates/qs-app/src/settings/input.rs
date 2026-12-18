@@ -320,6 +320,7 @@ impl Settings {
                     Sw::AutoUpd => cfg.auto_update = !cfg.auto_update,
                     Sw::CopySave => cfg.copy_after_save = !cfg.copy_after_save,
                     Sw::RecordGif => cfg.record_gif = !cfg.record_gif,
+                    Sw::IndexText => cfg.index_text = !cfg.index_text,
                 }
                 self.dirty = true;
                 return Some(SettingsEvent::Changed);
@@ -391,6 +392,23 @@ impl Settings {
                     return Some(SettingsEvent::Changed);
                 }
                 self.confirm = Some(Hit::Clean);
+                self.dirty = true;
+            }
+            Some(Hit::ClearIndex) => {
+                if armed == Some(Hit::ClearIndex) {
+                    self.index_msg = Some(
+                        match qs_library::memory::Memory::open_default()
+                            .and_then(|m| m.clear())
+                        {
+                            Ok(()) => "Index cleared — it rebuilds as you browse.".to_string(),
+                            Err(e) => format!("Couldn't clear the index: {e}"),
+                        },
+                    );
+                    self.index_count = index_count();
+                    self.dirty = true;
+                    return Some(SettingsEvent::Changed);
+                }
+                self.confirm = Some(Hit::ClearIndex);
                 self.dirty = true;
             }
             Some(Hit::Link(i)) => {
