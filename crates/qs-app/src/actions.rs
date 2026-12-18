@@ -643,7 +643,7 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
                 use std::io::Write;
                 c.stdin
                     .as_mut()
-                    .context("xclip stdin")?
+                    .ok_or_else(|| std::io::Error::other("xclip stdin closed"))?
                     .write_all(uri.as_bytes())
                     .and_then(|()| c.wait())
             })
