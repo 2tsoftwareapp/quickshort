@@ -63,14 +63,15 @@ mod imp {
 
     pub fn window_at(x: f64, y: f64) -> Option<Rect> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let mut cands = Vec::new();
-        if desktop.contains("Hyprland") || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-            cands = hyprland()?;
+        let cands = if desktop.contains("Hyprland")
+            || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        {
+            hyprland()?
         } else if desktop.contains("sway") || std::env::var_os("SWAYSOCK").is_some() {
-            cands = sway()?;
+            sway()?
         } else {
             return None; // no known IPC source — pixel fallback
-        }
+        };
         // Smallest rect containing the point ≈ the deepest window.
         cands
             .into_iter()
@@ -124,7 +125,7 @@ mod imp {
         Some(out)
     }
 
-    fn walk(node: &serde_json::Value, out: &mut Vec<Rect>) {
+    pub(super) fn walk(node: &serde_json::Value, out: &mut Vec<Rect>) {
         let has_kids = node
             .get("nodes")
             .and_then(|n| n.as_array())
@@ -192,8 +193,8 @@ mod tests {
                 Some(Rect::new(
                     at[0].as_i64()? as i32,
                     at[1].as_i64()? as i32,
-                    size[0].as_i64()? as i32,
-                    size[1].as_i64()? as i32,
+                    size[0].as_i64()? as u32,
+                    size[1].as_i64()? as u32,
                 ))
             })
             .collect();
