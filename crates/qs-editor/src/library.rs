@@ -194,6 +194,59 @@ pub struct Library {
     index_enabled: bool,
     /// Query the `search_hits` set was built for; re-queried when it changes.
     hits_query: String,
+    /// In-flight bulk export, if any: progress so far, total, cancel flag,
+    /// worker result channel.
+    export: Option<ExportState>,
+    /// Draft export options shown in the footer row.
+    export_format: qs_library::export::ExportFormat,
+    export_quality: u8,
+}
+
+/// Shared state of one bulk export running on a worker thread.
+struct ExportState {
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    total: usize,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: Receiver<qs_library::export::ExportOutcome>,
+}
+
+impl ExportState {
+    fn start(
+        files: Vec<PathBuf>,
+        out_dir: PathBuf,
+        format: qs_library::export::ExportFormat,
+        quality: u8,
+    ) -> Self {
+        let total = files.len();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let cancel_worker = cancel.clone();
+        let progress_worker = progress.clone();
+        std::thread::spawn(move || {
+            let outcome = qs_library::export::export_batch(
+                &files,
+                &out_dir,
+                format,
+                quality,
+                &cancel_worker,
+                |done, _| {
+                    progress_worker.store(done, std::sync::atomic::Ordering::Relaxed);
+                },
+            );
+            let _ = tx.send(outcome);
+        });
+        Self {
+            progress,
+            total,
+            cancel,
+            rx,
+        }
+    }
+
+    fn done(&self) -> usize {
+        self.progress.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl Default for Library {
@@ -219,6 +272,9 @@ impl Default for Library {
             indexer: Indexer::start(),
             index_enabled: crate::prefs::AppPrefs::load().index_text,
             hits_query: String::new(),
+            export: None,
+            export_format: qs_library::export::ExportFormat::Png,
+            export_quality: 90,
         }
     }
 }
@@ -550,15 +606,22 @@ impl Library {
         // are blocked. Typing in the search or tag field takes precedence.
         let mut action = action;
         if ui.memory(|m| m.focused().is_none()) {
-            let (down, up, enter, esc, delete) = ui.input(|i| {
+            let (down, up, enter, esc, delete, select_all) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowDown),
                     i.key_pressed(egui::Key::ArrowUp),
                     i.key_pressed(egui::Key::Enter),
                     i.key_pressed(egui::Key::Escape),
                     i.modifiers.command && i.key_pressed(egui::Key::Backspace),
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
                 )
             });
+            if select_all {
+                // Select-all is scoped to what the filter shows, so a searched
+                // batch ("all of tag:client-x") is one keystroke away.
+                self.selected = names.iter().cloned().collect();
+                self.anchor = names.first().cloned();
+            }
             if esc {
                 self.open = false;
             }
@@ -1062,6 +1125,9 @@ impl Library {
         let read_only = self.read_only;
         let mut add_tag = false;
         let mut drop_tag: Option<String> = None;
+        let mut copy_paths = false;
+        let mut export_row = false;
+        let mut bulk_tag = false;
 
         ui.horizontal_wrapped(|ui| {
             if sole.is_some() {
@@ -1094,6 +1160,15 @@ impl Library {
                         .size(qs_theme::font::SMALL as f32)
                         .color(theme::text_secondary()),
                 );
+                ui.add_enabled(
+                    !read_only,
+                    egui::TextEdit::singleline(&mut self.tag_draft)
+                        .hint_text("tag all")
+                        .desired_width(96.0),
+                );
+                bulk_tag = (!read_only && components::pill_button(ui, "Tag", "Attach this tag to every selected capture"))
+                    || (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !self.tag_draft.trim().is_empty());
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1113,9 +1188,24 @@ impl Library {
                     {
                         action = sole_path.clone().map(LibraryAction::Reveal);
                     }
+                    if components::pill_button(
+                        ui,
+                        "Copy paths",
+                        "Copy the selected file paths to the clipboard, one per line",
+                    ) {
+                        copy_paths = true;
+                    }
                 }
             });
         });
+
+        // Second footer row: batch export with format conversion. It lives in
+        // the footer rather than the toolbar because it only makes sense with
+        // a non-empty selection, and the conversion runs on a worker thread
+        // with a cancel button — never on the UI thread.
+        if count > 0 {
+            export_row = true;
+        }
 
         if add_tag {
             if let Some(target) = sole.clone() {
@@ -1124,12 +1214,163 @@ impl Library {
                 self.tag_draft.clear();
             }
         }
+        if bulk_tag {
+            let typed = self.tag_draft.trim().to_string();
+            if !typed.is_empty() {
+                let names: Vec<String> = self.selected.iter().cloned().collect();
+                let mut changed = 0usize;
+                for name in &names {
+                    let typed = typed.clone();
+                    let already = self
+                        .entries
+                        .iter()
+                        .find(|e| &e.file_name == name)
+                        .map(|e| e.has_tag(&typed))
+                        .unwrap_or(true);
+                    if !already {
+                        self.update_entry(name, |e| e.add_tag(&typed));
+                        changed += 1;
+                    }
+                }
+                self.tag_draft.clear();
+                if changed > 0 {
+                    self.notice = Some(format!(
+                        "Tagged {changed} capture{}.",
+                        if changed == 1 { "" } else { "s" }
+                    ));
+                }
+            }
+        }
         if let Some(tag) = drop_tag {
             if let Some(target) = sole.clone() {
                 self.update_entry(&target, |e| e.remove_tag(&tag));
             }
         }
+        if copy_paths {
+            let paths: Vec<String> = self
+                .selected
+                .iter()
+                .map(|name| self.dir.join(name).display().to_string())
+                .collect();
+            let joined = paths.join("\n");
+            match crate::clipboard::copy_text(&joined) {
+                Ok(()) => {
+                    self.notice = Some(format!(
+                        "Copied {} path{} to the clipboard.",
+                        paths.len(),
+                        if paths.len() == 1 { "" } else { "s" }
+                    ));
+                }
+                Err(e) => {
+                    self.write_error = Some(format!("Could not copy paths: {e}"));
+                }
+            }
+        }
+        if export_row {
+            self.export_ui(ui);
+        }
         action
+    }
+
+    /// Batch-export controls and progress, shown below the footer tag row.
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
+        use qs_library::export::ExportFormat;
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Export as")
+                    .size(qs_theme::font::SMALL as f32)
+                    .color(theme::text_secondary()),
+            );
+            for format in ExportFormat::ALL {
+                let selected = self.export_format == format;
+                let label = if selected {
+                    egui::RichText::new(format.label()).strong()
+                } else {
+                    egui::RichText::new(format.label())
+                };
+                if ui
+                    .add(egui::Button::new(label.size(qs_theme::font::SMALL as f32)).frame(false))
+                    .clicked()
+                {
+                    self.export_format = format;
+                }
+            }
+            if self.export_format.takes_quality() {
+                ui.add(
+                    egui::Slider::new(&mut self.export_quality, 50..=100)
+                        .text("quality")
+                        .max_decimals(0),
+                );
+            }
+
+            let exporting = self.export.is_some();
+            ui.add_enabled_ui(!exporting, |ui| {
+                if components::pill_button(
+                    ui,
+                    "Export…",
+                    "Pick a folder and convert the selected captures",
+                ) {
+                    if let Some(out_dir) = rfd::FileDialog::new().pick_folder() {
+                        let files: Vec<PathBuf> = self
+                            .selected
+                            .iter()
+                            .map(|name| self.dir.join(name))
+                            .collect();
+                        self.export = Some(ExportState::start(
+                            files,
+                            out_dir,
+                            self.export_format,
+                            self.export_quality,
+                        ));
+                    }
+                }
+            });
+
+            if let Some(state) = &self.export {
+                let done = state.done();
+                let total = state.total.max(1);
+                ui.add(
+                    egui::ProgressBar::new(done as f32 / total as f32)
+                        .desired_width(120.0)
+                        .text(format!("{done}/{total}")),
+                );
+                if components::pill_button(ui, "Cancel", "Stop after the current file") {
+                    state
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui.ctx().request_repaint();
+            }
+        });
+
+        // Collect the worker once it finishes.
+        let mut finished = None;
+        if let Some(state) = &self.export {
+            if let Ok(outcome) = state.rx.try_recv() {
+                finished = Some(outcome);
+            }
+        }
+        if let Some(outcome) = finished {
+            self.export = None;
+            let written = outcome.written.len();
+            let failed = outcome.failed.len();
+            if outcome.cancelled {
+                self.notice = Some(format!(
+                    "Export cancelled after {written} file{}.",
+                    if written == 1 { "" } else { "s" }
+                ));
+            } else if failed == 0 {
+                self.notice = Some(format!(
+                    "Exported {written} file{}.",
+                    if written == 1 { "" } else { "s" }
+                ));
+            } else {
+                self.write_error = Some(format!(
+                    "Exported {written}, but {failed} file{} could not be converted.",
+                    if failed == 1 { "" } else { "s" }
+                ));
+            }
+        }
     }
 
     /// Moves the selection to the system trash right away: the OS trash is
@@ -1156,6 +1397,11 @@ impl Library {
                 self.entries.retain(|e| e.file_name != name);
                 if let Some(index) = &mut self.index {
                     index.entries.remove(name);
+                }
+                // The OCR full-text index must drop the same file in the same
+                // pass, otherwise search hits point at trashed files.
+                if let Some(memory) = &mut self.memory {
+                    let _ = memory.remove(&outcome.path);
                 }
             }
         }
