@@ -771,6 +771,27 @@ impl ApplicationHandler<HostEvent> for Host {
                 let gen = r.gen;
                 let want_gif = self.cfg.record_gif;
                 let opts = self.cfg.record_opts();
+                // Surface audio degradation before the capture starts —
+                // the alternative is discovering a silent mp4 after the
+                // fact (#123 criterion: missing permission/device must be
+                // a visible notice, not just a log line).
+                let missing: Vec<&str> = [
+                    (opts.mic && !crate::record::probe_mic()).then_some("microphone"),
+                    (opts.sysaudio && !crate::record::probe_sysaudio()).then_some("system audio"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if !missing.is_empty() {
+                    let msg = format!(
+                        "{} unavailable — recording video only",
+                        missing.join(" and ")
+                    );
+                    match crate::toast::Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+                        Ok(t) => self.toast = Some(t),
+                        Err(e) => log::warn!("audio warning toast: {e:#}"),
+                    }
+                }
                 std::thread::spawn(move || {
                     let res = crate::record::run(sel, &dir, ctl, opts).map_err(|e| e.to_string());
                     let gif = crate::record::gif_for(&res, want_gif);

@@ -240,10 +240,32 @@ enum Hw {
 /// The mic as an ffmpeg input, per platform (#123). macOS captures it
 /// through avfoundation's audio device index, Linux through a PulseAudio/
 /// pipewire-pulse source; `record_mic_device` selects a non-default
-/// device (ids come from `quickshort devices`). Windows dshow needs a
-/// device *name*, which we can't enumerate here — unsupported for now.
+/// device (ids come from `quickshort devices`). Windows captures
+/// through dshow, which needs the device *name* — the empty/default
+/// case resolves to the first enumerated input.
 pub(crate) fn mic_input_args() -> Option<Vec<String>> {
-    mic_input_args_for(&crate::config::Config::load().record_mic_device)
+    let dev = crate::config::Config::load().record_mic_device;
+    #[cfg(target_os = "windows")]
+    let dev = if dev.is_empty() {
+        // dshow has no "default input" alias — use the first
+        // enumerated capture device as the platform default.
+        windows_audio_devices()
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
+    } else {
+        dev
+    };
+    mic_input_args_for(&dev)
+}
+
+/// dshow audio devices, enumerated once per session — listing spawns
+/// ffmpeg, and both the probe and the per-recording meter setup ask.
+#[cfg(target_os = "windows")]
+fn windows_audio_devices() -> &'static [crate::audiodev::MicDevice] {
+    use std::sync::OnceLock;
+    static DEVS: OnceLock<Vec<crate::audiodev::MicDevice>> = OnceLock::new();
+    DEVS.get_or_init(|| crate::audiodev::list_mics().unwrap_or_default())
 }
 
 /// argv for a specific mic id — split out so tests don't touch Config.
@@ -259,7 +281,19 @@ fn mic_input_args_for(device: &str) -> Option<Vec<String>> {
         let src = if device.is_empty() { "default" } else { device };
         Some(owned(vec!["-f", "pulse", "-i", src]))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        // dshow capture — the only stock-ffmpeg input device on
+        // Windows. It matches devices by friendly name, so ids here
+        // are the names from `quickshort devices`. Empty means the
+        // caller couldn't resolve a default: no mic input.
+        if device.is_empty() {
+            None
+        } else {
+            Some(owned(vec!["-f", "dshow", "-i", &format!("audio={device}")]))
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         None
     }
@@ -269,8 +303,12 @@ fn mic_input_args_for(device: &str) -> Option<Vec<String>> {
 /// sink's monitor source — PulseAudio has always exposed one and
 /// pipewire-pulse keeps the same convention, so both servers work.
 /// macOS has no ffmpeg-visible system source — it gets one through the
-/// SCK→TCP tap in `sysaudio_source()` instead. Windows needs a
-/// WASAPI-loopback-capable ffmpeg — unsupported for now.
+/// SCK→TCP tap in `sysaudio_source()` instead. Windows is the weak
+/// spot: ffmpeg upstream never merged a WASAPI input device, so true
+/// loopback capture is impossible with stock ffmpeg. The fallback is
+/// the driver's own loopback capture device — "Stereo Mix" — when the
+/// machine exposes one (often disabled or absent); otherwise system
+/// audio degrades off and the user gets a toast.
 pub(crate) fn sysaudio_input_args() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
@@ -281,7 +319,21 @@ pub(crate) fn sysaudio_input_args() -> Option<Vec<String>> {
                 .collect(),
         )
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        // No WASAPI loopback in stock ffmpeg — use "Stereo Mix" if the
+        // driver publishes it as a dshow capture device.
+        let mix = windows_audio_devices()
+            .iter()
+            .find(|m| m.label.to_ascii_lowercase().contains("stereo mix"))?;
+        Some(vec![
+            "-f".to_string(),
+            "dshow".to_string(),
+            "-i".to_string(),
+            format!("audio={}", mix.id),
+        ])
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         None
     }
@@ -336,13 +388,13 @@ fn probe_audio(input: Option<Vec<String>>) -> bool {
     }
 }
 
-fn probe_mic() -> bool {
+pub(crate) fn probe_mic() -> bool {
     use std::sync::OnceLock;
     static PROBED: OnceLock<bool> = OnceLock::new();
     PROBED.get_or_init(|| probe_audio(mic_input_args())).to_owned()
 }
 
-fn probe_sysaudio() -> bool {
+pub(crate) fn probe_sysaudio() -> bool {
     use std::sync::OnceLock;
     static PROBED: OnceLock<bool> = OnceLock::new();
     PROBED
@@ -783,8 +835,14 @@ mod tests {
         }
         #[cfg(target_os = "windows")]
         {
-            assert!(mic_input_args().is_none());
-            assert!(sysaudio_input_args().is_none());
+            // Pure-fn shape: empty device never resolves on its own
+            // (the impure wrapper substitutes the first enumerated
+            // input); a concrete name becomes a dshow input.
+            assert!(mic_input_args_for("").is_none());
+            assert_eq!(
+                mic_input_args_for("Microphone (Realtek)").unwrap(),
+                vec!["-f", "dshow", "-i", "audio=Microphone (Realtek)"]
+            );
         }
     }
 
