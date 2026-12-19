@@ -229,7 +229,9 @@ pub mod linux_tray {
             }
             let built = tray_icon::TrayIcon::builder()
                 .with_tooltip("Quickshort — region screenshot")
-                .with_menu(Box::new(build_menu(&cfg, &recents, None, None, &shares)))
+                .with_menu(Box::new(build_menu(
+                    &cfg, &recents, None, None, &shares, None,
+                )))
                 .with_icon(tray_icon(44))
                 .build();
             match built {

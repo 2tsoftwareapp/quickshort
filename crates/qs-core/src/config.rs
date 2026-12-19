@@ -8,6 +8,11 @@ use std::{
 };
 use toml_edit::DocumentMut;
 
+/// Current config schema version. Version 0 = every config written before
+/// versioning existed (no `schema_version` key). Bump when a migration is
+/// added to [`migrate`].
+pub const SCHEMA_VERSION: u32 = 1;
+
 pub fn path() -> PathBuf {
     dirs::config_dir()
         .or_else(dirs::home_dir)
@@ -88,6 +93,75 @@ fn edit(path: &Path, update: impl FnOnce(&mut DocumentMut)) -> io::Result<()> {
     result
 }
 
+/// Migrate `path` to [`SCHEMA_VERSION`], backing up first.
+///
+/// Returns `Ok(Some(backup))` when a migration ran, `Ok(None)` when the
+/// file was already current or does not exist yet. A malformed file is a
+/// hard error — it is preserved byte-for-byte and **never** rewritten,
+/// because overwriting it would destroy the user's settings along with
+/// the typo. The error message carries the line/column from the TOML
+/// parser so the user can fix the exact spot.
+pub fn migrate(path: &Path) -> io::Result<Option<PathBuf>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| {
+        io::Error::other(format!(
+            "config.toml is not valid TOML — fix or delete it (nothing was overwritten): {e}"
+        ))
+    })?;
+    let version = doc
+        .get("schema_version")
+        .and_then(|v| v.as_integer())
+        .unwrap_or(0) as u32;
+    if version > SCHEMA_VERSION {
+        return Err(io::Error::other(format!(
+            "config.toml schema_version {version} is newer than this build understands              ({SCHEMA_VERSION}) — upgrade quickshort instead of rewriting the file"
+        )));
+    }
+    if version == SCHEMA_VERSION {
+        return Ok(None);
+    }
+
+    // Back up before touching anything: `config.toml.bak.0` for a v0
+    // legacy file. Never overwrite an earlier backup — the first backup
+    // is the closest to what the user actually wrote.
+    let backup = path.with_extension(format!("toml.bak.{version}"));
+    if !backup.exists() {
+        fs::copy(path, &backup)?;
+    }
+
+    // v0 → v1: versioning is the only change so far; future migrations
+    // chain here (v1 → v2, …) before the stamp.
+    doc["schema_version"] = toml_edit::value(SCHEMA_VERSION as i64);
+    let updated = doc.to_string();
+    let tmp = path.with_extension("toml.mig.tmp");
+    fs::write(&tmp, updated).and_then(|()| fs::rename(&tmp, path))?;
+    Ok(Some(backup))
+}
+
+/// Keys present in the file but absent from `known` (a serialized default
+/// of the app's config struct). Read-only inspection — the caller decides
+/// how to surface them.
+pub fn unknown_keys(path: &Path, known: &impl Serialize) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return Vec::new(); // malformed — the parse-error path covers this
+    };
+    let Ok(known) = document(known) else {
+        return Vec::new();
+    };
+    doc.iter()
+        .filter(|(key, _)| *key != "schema_version")
+        .filter(|(key, _)| !known.contains_key(key))
+        .map(|(key, _)| key.to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +200,54 @@ mod tests {
             Some("Default")
         );
         assert!(raw.contains("# user settings"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_stamps_legacy_config_and_backs_up() {
+        let dir = std::env::temp_dir().join(format!("qs-config-mig-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "theme = \"dark\"\n").unwrap();
+
+        let backup = migrate(&path).unwrap().expect("migration should run");
+        assert_eq!(backup, path.with_extension("toml.bak.0"));
+        // The backup holds the byte-identical pre-migration file.
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "theme = \"dark\"\n");
+        // The migrated file is stamped and keeps every user key.
+        let migrated = fs::read_to_string(&path).unwrap();
+        assert!(migrated.contains("schema_version"), "{migrated}");
+        assert!(migrated.contains("theme = \"dark\""), "{migrated}");
+        // Second run is a no-op and does not overwrite the first backup.
+        assert!(migrate(&path).unwrap().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_preserves_malformed_config_with_actionable_error() {
+        let dir = std::env::temp_dir().join(format!("qs-config-migbad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let broken = "theme = [\n";
+        fs::write(&path, broken).unwrap();
+
+        let err = migrate(&path).unwrap_err().to_string();
+        assert!(err.contains("not valid TOML"), "{err}");
+        assert!(err.contains("nothing was overwritten"), "{err}");
+        assert!(err.contains("line"), "error should locate the problem: {err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_refuses_newer_schema() {
+        let dir = std::env::temp_dir().join(format!("qs-config-mignew-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let future = "schema_version = 999\n";
+        fs::write(&path, future).unwrap();
+        assert!(migrate(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
         fs::remove_dir_all(dir).unwrap();
     }
 
