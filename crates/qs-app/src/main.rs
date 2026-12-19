@@ -12,6 +12,7 @@ mod audiodev;
 mod cli;
 mod frontmost;
 mod config;
+mod diag;
 mod evidence;
 mod gdrive;
 mod host;

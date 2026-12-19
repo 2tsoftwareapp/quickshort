@@ -38,6 +38,27 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     p.ghost_button(cv, ub, &label, v.hover == Some(Hit::Update));
     hits.push((ub, Hit::Update));
 
+    // Diagnostics export: the button a support reply points at. The bundle
+    // is scrubbed before writing (see diag.rs), so the label can promise it.
+    let db = (mid - 110.0, 262.0, 220.0, 28.0);
+    p.ghost_button(
+        cv,
+        db,
+        "Export Diagnostics…",
+        v.hover == Some(Hit::ExportDiagnostics),
+    );
+    hits.push((db, Hit::ExportDiagnostics));
+    if let Some(status) = v.diag_status {
+        p.text(
+            cv,
+            mid - p.text_w(status, 10.5) / 2.0,
+            298.0,
+            10.5,
+            status,
+            pal().fg_dim,
+        );
+    }
+
     // links
     let lw: f64 = LINKS
         .iter()
@@ -50,7 +71,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         p.text(
             cv,
             lx,
-            292.0,
+            322.0,
             12.0,
             t,
             if v.hover == Some(Hit::Link(i)) {
@@ -60,9 +81,9 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
             },
         );
         if v.hover == Some(Hit::Link(i)) {
-            p.seg(cv, (lx, 298.0), (lx + tw, 298.0), 1.0, pal().fg);
+            p.seg(cv, (lx, 328.0), (lx + tw, 328.0), 1.0, pal().fg);
         }
-        hits.push(((lx, 282.0, tw, 20.0), Hit::Link(i)));
+        hits.push(((lx, 312.0, tw, 20.0), Hit::Link(i)));
         lx += tw + 28.0;
     }
 

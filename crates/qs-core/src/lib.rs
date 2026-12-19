@@ -19,6 +19,7 @@ pub use beautify::{beautify, beautify_opts, Beautify};
 
 pub mod config;
 pub mod fs;
+pub mod logredact;
 pub mod paths;
 pub mod process;
 pub mod video;
@@ -237,7 +238,7 @@ pub fn stitch(frames: &[CapturedFrame], selection: Rect) -> Option<(RgbaImage, f
 struct StderrLog;
 static LOGGER: StderrLog = StderrLog;
 
-/// Log file is rotated at 1 MB; one previous file (`.log.1`) is kept.
+/// Log file is rotated at 1 MB; seven previous generations are kept.
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 struct LogFile {
@@ -269,9 +270,19 @@ fn open_log_file(path: &std::path::Path) -> Option<LogFile> {
     Some(LogFile { file, bytes })
 }
 
-/// Move the log to `.log.1` (replacing the older one) and reopen a fresh file.
+/// Shift the log through 7 generations (`.log.1` … `.log.7`, the oldest
+/// dropped) and reopen a fresh file. 7 generations at the 1 MB cap means
+/// a busy week of logs fits in ~7 MB — bounded, but deep enough that a
+/// failure report usually still covers the session it happened in.
 fn rotate_log(slot: &mut Option<LogFile>, path: &std::path::Path) {
     *slot = None;
+    for gen in (1..7).rev() {
+        let older = path.with_extension(format!("log.{gen}"));
+        let newer = path.with_extension(format!("log.{}", gen + 1));
+        if older.exists() {
+            let _ = std::fs::rename(&older, &newer);
+        }
+    }
     let _ = std::fs::rename(path, path.with_extension("log.1"));
     *slot = open_log_file(path);
 }
@@ -296,7 +307,12 @@ impl log::Log for StderrLog {
         if !self.enabled(r.metadata()) {
             return;
         }
-        let line = format!("{}[{}] {}\n", r.target(), r.level(), r.args());
+        let line = crate::logredact::redact(&format!(
+            "{}[{}] {}\n",
+            r.target(),
+            r.level(),
+            r.args()
+        ));
         eprint!("{line}");
         if let Ok(mut slot) = LOG_FILE.lock() {
             let path = log_path();
