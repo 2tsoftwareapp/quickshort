@@ -4286,6 +4286,7 @@ dependencies = [
  "image",
  "log",
  "serde",
+ "serde_json",
  "toml_edit 0.25.15+spec-1.1.0",
 ]
 

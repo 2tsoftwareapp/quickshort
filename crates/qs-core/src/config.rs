@@ -145,6 +145,11 @@ pub fn migrate(path: &Path) -> io::Result<Option<PathBuf>> {
 /// Keys present in the file but absent from `known` (a serialized default
 /// of the app's config struct). Read-only inspection — the caller decides
 /// how to surface them.
+///
+/// The reference keys are enumerated through JSON, not TOML: TOML
+/// serialization drops `None` fields entirely, so every optional setting
+/// (`save_dir` and friends) would false-positive as an unknown key. JSON
+/// keeps them as explicit nulls and the key survives.
 pub fn unknown_keys(path: &Path, known: &impl Serialize) -> Vec<String> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
@@ -152,12 +157,12 @@ pub fn unknown_keys(path: &Path, known: &impl Serialize) -> Vec<String> {
     let Ok(doc) = text.parse::<DocumentMut>() else {
         return Vec::new(); // malformed — the parse-error path covers this
     };
-    let Ok(known) = document(known) else {
+    let serde_json::Value::Object(known) = serde_json::to_value(known).unwrap_or_default() else {
         return Vec::new();
     };
     doc.iter()
         .filter(|(key, _)| *key != "schema_version")
-        .filter(|(key, _)| !known.contains_key(key))
+        .filter(|(key, _)| !known.contains_key(*key))
         .map(|(key, _)| key.to_string())
         .collect()
 }
@@ -166,6 +171,31 @@ pub fn unknown_keys(path: &Path, known: &impl Serialize) -> Vec<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn unknown_keys_tolerates_none_valued_option_fields() {
+        // Regression: TOML serialization drops None fields, so a config
+        // struct with `save_dir: Option<PathBuf> = None` produced a
+        // reference document *without* save_dir — and every user who had
+        // it set got a bogus unknown-key warning at startup.
+        #[derive(serde::Serialize)]
+        struct Cfg {
+            real_key: String,
+            opt_key: Option<String>,
+        }
+        let dir = std::env::temp_dir().join(format!("qs-unk-keys-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "real_key = \"x\"\nopt_key = \"y\"\nrecrod_fps = 15\n").unwrap();
+        let unknown = unknown_keys(
+            &path,
+            &Cfg {
+                real_key: "x".into(),
+                opt_key: None,
+            },
+        );
+        assert_eq!(unknown, vec!["recrod_fps".to_string()]);
+    }
 
     #[test]
     fn stale_settings_writes_preserve_newer_theme_and_unowned_fields() {
