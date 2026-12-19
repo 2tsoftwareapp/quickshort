@@ -82,7 +82,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         "Retention",
         "Automatically delete old captures.",
     );
-    let c = card(CX, 366.0, 2);
+    let c = card(CX, 366.0, 3);
     p.card(cv, c);
     let r = (c.0, c.1, c.2, ROW);
     row_label(
@@ -145,6 +145,43 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     if let Some(m) = v.clean_msg {
         p.text(cv, CX + 8.0, c.1 + c.3 + 26.0, 11.5, m, pal().fg_dim);
     }
+
+    // third row of the retention card: regenerable caches + temp — with the
+    // media and index rows above, the page now accounts for every byte
+    // quickshort keeps on disk (#165).
+    p.line(cv, c.0 + 14.0, c.1 + 2.0 * ROW, c.0 + c.2 - 14.0);
+    let r = (c.0, c.1 + 2.0 * ROW, c.2, ROW);
+    row_label(
+        p,
+        cv,
+        r,
+        Glyph::Folder,
+        "Cache & temp",
+        "Thumbnails rebuild on demand; recovery copies expire",
+    );
+    let size = format!(
+        "{} cache · {} recovery",
+        human_bytes(v.caches.thumbs),
+        human_bytes(v.caches.recovery)
+    );
+    p.text(
+        cv,
+        r.0 + r.2 - 14.0 - 110.0 - p.text_w(&size, 10.5),
+        r.1 + 32.0,
+        10.5,
+        &size,
+        pal().fg_dim,
+    );
+    let cb = (r.0 + r.2 - 14.0 - 100.0, r.1 + (ROW - 30.0) / 2.0, 100.0, 30.0);
+    ghost(
+        p,
+        cv,
+        cb,
+        "Clean Cache",
+        v.hover == Some(Hit::CleanCache),
+        v.confirm == Some(Hit::CleanCache),
+    );
+    hits.push((cb, Hit::CleanCache));
 
     // recent captures — moved from the Capture page, which made room for
     // the Recording section; they are files on disk, so they live here
