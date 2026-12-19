@@ -86,10 +86,76 @@ impl ShareManager {
     /// upload — the caller runs this on a worker thread.
     pub fn share(&self, img: &RgbaImage) -> Result<SharedLink> {
         let cfg = crate::config::Config::load();
+        // Custom destination wins over every built-in path (#155) —
+        // the user explicitly pointed Share at their own storage.
+        if let Some(dest) = crate::dest::Dest::from_config(&cfg.share_dest)? {
+            return self.share_to_dest(img, &dest);
+        }
         if crate::gdrive::available() && cfg.share_to_drive {
             return crate::gdrive::share(img);
         }
         self.share_with(img, &crate::share_crypto::ShareOptions::from_config(&cfg))
+    }
+
+    /// Upload to the user's own S3 bucket or webhook. The returned URL
+    /// is what lands on the clipboard — webhook configs extract it from
+    /// the response via `url_field`; S3 constructs it from the endpoint.
+    fn share_to_dest(&self, img: &RgbaImage, dest: &crate::dest::Dest) -> Result<SharedLink> {
+        let webp = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
+            .encode(WEBP_QUALITY)
+            .to_vec();
+        anyhow::ensure!(webp.len() <= MAX_UPLOAD_BYTES, "capture too large to upload");
+        let name = format!(
+            "share-{}.webp",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        let dest = match dest {
+            // `{name}` in the configured key templates the upload name
+            crate::dest::Dest::S3 { bucket, key } => crate::dest::Dest::S3 {
+                bucket: bucket.clone(),
+                key: key.replace("{name}", &name),
+            },
+            other => other.clone(),
+        };
+        let r = crate::dest::upload(&dest, &name, &webp, "image/webp")?;
+        anyhow::ensure!(
+            (200..300).contains(&r.status),
+            "destination {} returned http {}", r.dest, r.status
+        );
+        let url = match r.url.clone() {
+            Some(u) => u,
+            None => match &dest {
+                crate::dest::Dest::S3 { bucket, key } => {
+                    let region =
+                        std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into());
+                    let base = std::env::var("AWS_ENDPOINT").unwrap_or_else(|_| {
+                        format!("https://{bucket}.s3.{region}.amazonaws.com")
+                    });
+                    format!("{}/{key}", base.trim_end_matches('/'))
+                }
+                crate::dest::Dest::Webhook(w) => {
+                    if w.url_field.is_empty() {
+                        w.url.clone() // PUT-style endpoint IS the location
+                    } else {
+                        anyhow::bail!(
+                            "webhook returned no '{}' field — set share_dest.url_field to the JSON key carrying the public URL",
+                            w.url_field
+                        );
+                    }
+                }
+            },
+        };
+        Ok(SharedLink {
+            url,
+            delete_key: String::new(), // custom storage — no revoke token
+            expires_s: 0,
+            hard_expires_at: None,
+            ext: "webp".into(),
+            burn_once: false,
+        })
     }
 
     /// `share` plus the E2EE options the caller asked for. The URL's

@@ -25,6 +25,7 @@ mod linux_notify;
 mod oneshot;
 mod mcp;
 mod dest;
+mod destsecret;
 mod meter;
 mod pin;
 mod quick_access;
@@ -111,7 +112,7 @@ fn main() -> Result<()> {
         if cmd == "mcp" {
             return mcp::run();
         }
-        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices") {
+        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices" | "dest") {
             return cli::run(cmd, &argv[2..]);
         }
     }

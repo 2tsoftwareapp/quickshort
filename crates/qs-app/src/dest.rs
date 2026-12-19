@@ -1,9 +1,13 @@
-//! Upload destinations for `quickshort share --dest …` (#86):
-//!   webhook=<https-url>   → POST multipart/form-data, field name `file`
-//!   s3://<bucket>/<key>   → PUT with AWS SigV4 (env AWS_ACCESS_KEY_ID,
-//!                           AWS_SECRET_ACCESS_KEY, AWS_REGION (default
-//!                           us-east-1), AWS_ENDPOINT for S3-compatible
-//!                           hosts like R2/MinIO)
+//! Upload destinations for `quickshort share --dest …` and the
+//! `[share_dest]` config block (#86 CLI, #155 share workflow):
+//!
+//!   webhook=<https-url>   → POST multipart/form-data, field `file`
+//!   s3://<bucket>/<key>   → PUT with AWS SigV4
+//!
+//! The configured form adds: PUT mode, arbitrary headers whose values
+//! are secrets resolved from the OS keychain (or `QS_SECRET_<ALIAS>`
+//! env overrides — never config.toml), and a JSON `url_field` that
+//! extracts the public URL from the response body.
 //!
 //! Every destination retries transient failures (5xx, network) with
 //! backoff and fails loudly: 4xx is a permanent error, never retried,
@@ -13,17 +17,41 @@ use anyhow::{Context, Result, bail};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct WebhookSpec {
+    pub url: String,
+    /// "post" = multipart field `file`; "put" = raw body PUT.
+    pub method: String,
+    /// header name → secret alias, resolved via `destsecret` at send
+    /// time so plaintext keys never sit in config.toml.
+    pub headers: Vec<(String, String)>,
+    /// Dotted JSON field to read the public URL from, e.g. "link" or
+    /// "data.url". Empty = none.
+    pub url_field: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Dest {
-    Webhook(String),
+    Webhook(WebhookSpec),
     S3 { bucket: String, key: String },
+}
+
+impl WebhookSpec {
+    pub fn simple(url: &str) -> Result<Self> {
+        anyhow::ensure!(url.starts_with("https://"), "webhook url must be https://");
+        Ok(Self {
+            url: url.to_string(),
+            method: "post".into(),
+            headers: Vec::new(),
+            url_field: String::new(),
+        })
+    }
 }
 
 impl Dest {
     /// `--dest webhook=<url>` or `--dest s3://<bucket>/<key>`.
     pub fn parse(spec: &str) -> Result<Self> {
         if let Some(url) = spec.strip_prefix("webhook=") {
-            anyhow::ensure!(url.starts_with("https://"), "webhook url must be https://");
-            return Ok(Self::Webhook(url.to_string()));
+            return Ok(Self::Webhook(WebhookSpec::simple(url)?));
         }
         if let Some(rest) = spec.strip_prefix("s3://") {
             let (bucket, key) = rest
@@ -37,6 +65,53 @@ impl Dest {
         }
         bail!("unknown --dest '{spec}' (want webhook=<https-url> or s3://<bucket>/<key>)")
     }
+
+    /// The configured `[share_dest]` block → a `Dest`, or `None` when
+    /// sharing should keep its default target.
+    pub fn from_config(cfg: &crate::config::ShareDest) -> Result<Option<Self>> {
+        match cfg.kind.as_str() {
+            "" | "default" => Ok(None),
+            "webhook" => {
+                anyhow::ensure!(
+                    cfg.url.starts_with("https://"),
+                    "share_dest.url must be https://"
+                );
+                anyhow::ensure!(
+                    matches!(cfg.method.as_str(), "post" | "put"),
+                    "share_dest.method must be post or put"
+                );
+                let headers = parse_headers(&cfg.headers)?;
+                Ok(Some(Self::Webhook(WebhookSpec {
+                    url: cfg.url.clone(),
+                    method: cfg.method.clone(),
+                    headers,
+                    url_field: cfg.url_field.clone(),
+                })))
+            }
+            "s3" => Ok(Some(Self::S3 {
+                bucket: cfg.bucket.clone(),
+                key: cfg.key.clone(),
+            })),
+            other => bail!("unknown share_dest.kind '{other}'"),
+        }
+    }
+}
+
+/// `headers` config string: comma-separated `Name:$alias` pairs. The
+/// `$`-prefixed alias names a secret held in the OS keychain (or the
+/// `QS_SECRET_<ALIAS>` env override); a value without `$` is literal —
+/// handy for non-secret headers like `Content-Type`.
+fn parse_headers(spec: &str) -> Result<Vec<(String, String)>> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|pair| {
+            let (name, value) = pair
+                .split_once(':')
+                .with_context(|| format!("header '{pair}' needs Name:value form"))?;
+            Ok((name.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -44,24 +119,29 @@ pub struct DestResult {
     pub dest: String,
     pub status: u16,
     pub bytes: u64,
+    /// Public URL extracted via `url_field` — what share puts on the
+    /// clipboard when a custom destination is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Send `body` to the destination with bounded retries on transient
 /// errors. The returned value is what `share --dest … --json` prints.
 pub fn upload(dest: &Dest, name: &str, body: &[u8], mime: &str) -> Result<DestResult> {
     let label = match dest {
-        Dest::Webhook(u) => u.clone(),
+        Dest::Webhook(w) => w.url.clone(),
         Dest::S3 { bucket, key } => format!("s3://{bucket}/{key}"),
     };
     let mut wait = Duration::from_millis(400);
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 1..=3 {
         match attempt_upload(dest, name, body, mime) {
-            Ok(status) => {
+            Ok((status, url)) => {
                 return Ok(DestResult {
                     dest: label,
                     status,
                     bytes: body.len() as u64,
+                    url,
                 });
             }
             Err(e) => {
@@ -80,40 +160,84 @@ pub fn upload(dest: &Dest, name: &str, body: &[u8], mime: &str) -> Result<DestRe
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("upload failed")))
 }
 
-fn attempt_upload(dest: &Dest, name: &str, body: &[u8], mime: &str) -> Result<u16> {
+/// (status, extracted public url)
+fn attempt_upload(dest: &Dest, name: &str, body: &[u8], mime: &str) -> Result<(u16, Option<String>)> {
     match dest {
-        Dest::Webhook(url) => webhook_put(url, name, body, mime),
-        Dest::S3 { bucket, key } => s3_put(bucket, key, body, mime),
+        Dest::Webhook(w) => webhook_send(w, name, body, mime),
+        Dest::S3 { bucket, key } => s3_put(bucket, key, body, mime).map(|s| (s, None)),
     }
 }
 
-fn webhook_put(url: &str, name: &str, body: &[u8], mime: &str) -> Result<u16> {
-    let boundary = format!("qs{:016x}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0));
-    let mut payload = Vec::with_capacity(body.len() + 256);
-    payload.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+fn webhook_send(
+    w: &WebhookSpec,
+    name: &str,
+    body: &[u8],
+    mime: &str,
+) -> Result<(u16, Option<String>)> {
+    let agent = crate::http::agent();
+    let (mut req, payload) = if w.method == "put" {
+        (
+            agent.put(&w.url).header("Content-Type", mime),
+            body.to_vec(),
         )
-        .as_bytes(),
-    );
-    payload.extend_from_slice(body);
-    payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let resp = crate::http::agent()
-        .post(url)
-        .content_type(format!("multipart/form-data; boundary={boundary}"))
-        .send(&payload[..])
-        .map_err(s3_err)?;
-    Ok(resp.status().as_u16())
+    } else {
+        let boundary = format!("qs{:016x}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0));
+        let mut payload = Vec::with_capacity(body.len() + 256);
+        payload.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(body);
+        payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        (
+            agent
+                .post(&w.url)
+                .header("Content-Type", &format!("multipart/form-data; boundary={boundary}")),
+            payload,
+        )
+    };
+    // Header values are secret aliases — resolved at send time.
+    for (name, alias) in &w.headers {
+        let value = if let Some(a) = alias.strip_prefix('$') {
+            crate::destsecret::get(a)
+                .with_context(|| format!("secret '{a}' not found (keychain or QS_SECRET_{})", a.to_uppercase()))?
+        } else {
+            alias.clone()
+        };
+        req = req.header(name, &value);
+    }
+    let mut resp = req.send(&payload[..])?;
+    let status = resp.status().as_u16();
+    let url = if w.url_field.is_empty() {
+        None
+    } else {
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| json_field(&v, &w.url_field).and_then(|f| f.as_str().map(String::from)))
+    };
+    Ok((status, url))
+}
+
+/// Read a dotted field path ("link", "data.url") from a JSON value.
+fn json_field<'v>(v: &'v serde_json::Value, path: &str) -> Option<&'v serde_json::Value> {
+    let mut cur = v;
+    for key in path.split('.') {
+        cur = cur.get(key)?;
+    }
+    Some(cur)
 }
 
 // ---- S3 SigV4 ----
 
 fn s3_put(bucket: &str, key: &str, body: &[u8], mime: &str) -> Result<u16> {
-    let access = env("AWS_ACCESS_KEY_ID")?;
-    let secret = env("AWS_SECRET_ACCESS_KEY")?;
+    let access = env_or_secret("AWS_ACCESS_KEY_ID", "aws_access_key_id")?;
+    let secret = env_or_secret("AWS_SECRET_ACCESS_KEY", "aws_secret_access_key")?;
     let region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into());
     let endpoint = std::env::var("AWS_ENDPOINT").unwrap_or_else(|_| {
         format!("https://{bucket}.s3.{region}.amazonaws.com")
@@ -161,6 +285,16 @@ fn s3_put(bucket: &str, key: &str, body: &[u8], mime: &str) -> Result<u16> {
     Ok(resp.status().as_u16())
 }
 
+/// Env var first (dev-friendly), OS keychain as the persistent store —
+/// the criterion "never plaintext in config.toml" applies to both.
+fn env_or_secret(env: &str, alias: &str) -> Result<String> {
+    if let Ok(v) = std::env::var(env) {
+        return Ok(v);
+    }
+    crate::destsecret::get(alias)
+        .with_context(|| format!("{env} env or keychain secret '{alias}' is required"))
+}
+
 /// Surface the response body of HTTP errors — "visible errors" for #86.
 fn s3_err(e: ureq::Error) -> anyhow::Error {
     match e {
@@ -187,10 +321,6 @@ fn amz_date_now() -> String {
     let (day, month) = (doy - (153 * mp + 2) / 5 + 1, mp + 3 - 12 * (mp / 10));
     let year = y + (month <= 2) as i64;
     format!("{year:04}{month:02}{day:02}T{hh:02}{mm:02}{ss:02}Z")
-}
-
-fn env(k: &str) -> Result<String> {
-    std::env::var(k).with_context(|| format!("{k} is required for --dest s3://…"))
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -241,6 +371,25 @@ mod tests {
         assert!(Dest::parse("webhook=http://x").is_err()); // https only
         assert!(Dest::parse("s3://bucket-only").is_err());
         assert!(Dest::parse("ftp://x").is_err());
+    }
+
+    #[test]
+    fn headers_parse_name_value_pairs() {
+        let h = parse_headers("X-Api-Key:$api, X-Team: blue ").unwrap();
+        assert_eq!(h, vec![
+            ("X-Api-Key".to_string(), "$api".to_string()),
+            ("X-Team".to_string(), "blue".to_string()),
+        ]);
+        assert!(parse_headers("NoColon").is_err());
+    }
+
+    #[test]
+    fn json_field_reads_dotted_paths() {
+        let v = serde_json::json!({"link": "https://x/y", "data": {"url": "https://z"}});
+        assert_eq!(json_field(&v, "link").unwrap().as_str().unwrap(), "https://x/y");
+        assert_eq!(json_field(&v, "data.url").unwrap().as_str().unwrap(), "https://z");
+        assert!(json_field(&v, "missing").is_none());
+        assert!(json_field(&v, "data.deeper.nope").is_none());
     }
 
     #[test]
