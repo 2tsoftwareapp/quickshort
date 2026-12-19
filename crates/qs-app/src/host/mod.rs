@@ -452,6 +452,17 @@ impl ApplicationHandler<HostEvent> for Host {
         if gone > 0 {
             log::info!("retention sweep removed {gone} old captures");
         }
+        // caches and recovery copies sweep themselves once a day (#165) —
+        // everything removed here is regenerable or expired by definition
+        if let Some(report) = crate::sweep::maybe_sweep() {
+            if report.thumbs + report.recovery > 0 {
+                log::info!(
+                    "cache sweep: {} stale thumbnails, {} expired recovery copies",
+                    report.thumbs,
+                    report.recovery
+                );
+            }
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())

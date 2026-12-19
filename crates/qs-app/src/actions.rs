@@ -347,6 +347,20 @@ pub fn cleanup_captures(dir: &Path, keep_days: u32) -> usize {
         return 0;
     }
     let cutoff = std::time::Duration::from_secs(keep_days as u64 * 86_400);
+    // Favorites and tagged captures survive retention: a star or a tag is
+    // the user saying "this one matters", and an automatic sweep must never
+    // override that (#165). The protection set comes from the same library
+    // index the Library view edits.
+    let protected: std::collections::HashSet<String> =
+        match qs_library::index::load(dir) {
+            qs_library::index::IndexState::Ready(idx) => idx
+                .entries
+                .values()
+                .filter(|e| e.favorite || !e.tags.is_empty())
+                .map(|e| e.file_name.clone())
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        };
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -356,6 +370,10 @@ pub fn cleanup_captures(dir: &Path, keep_days: u32) -> usize {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with("quickshort-")))
             {
+                continue;
+            }
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if protected.contains(name) {
                 continue;
             }
             let too_old = std::fs::metadata(&p)
@@ -851,6 +869,52 @@ fn warn_editor_unavailable(p: &Path, reason: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// Retention must never delete captures the user marked: a favorite
+    /// star or any tag means "keep this", and the sweep honors it (#165).
+    #[test]
+    fn retention_spares_favorites_and_tagged_captures() {
+        let dir = std::env::temp_dir().join(format!("qs-ret-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Three old captures: plain, favorited, tagged.
+        let mut idx = qs_library::index::LibraryIndex::default();
+        for (name, favorite, tags) in [
+            ("quickshort-old-plain.png", false, vec![]),
+            ("quickshort-old-star.png", true, vec![]),
+            ("quickshort-old-tag.png", false, vec!["client-x".to_string()]),
+        ] {
+            std::fs::write(dir.join(name), b"png").unwrap();
+            let mut entry = qs_library::scan::entry_for(&dir.join(name)).unwrap();
+            entry.favorite = favorite;
+            entry.tags = tags;
+            idx.entries.insert(name.to_string(), entry);
+        }
+        qs_library::index::save(&dir, &idx).unwrap();
+        // Backdate all three well past any retention window.
+        let ancient = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_000_000_000);
+        for name in [
+            "quickshort-old-plain.png",
+            "quickshort-old-star.png",
+            "quickshort-old-tag.png",
+        ] {
+            let times = std::fs::FileTimes::new().set_modified(ancient);
+            std::fs::set_times(dir.join(name), times).unwrap();
+        }
+
+        let gone = cleanup_captures(&dir, 1);
+        assert_eq!(gone, 1, "only the plain capture is fair game");
+        assert!(!dir.join("quickshort-old-plain.png").exists());
+        assert!(
+            dir.join("quickshort-old-star.png").exists(),
+            "favorite survives"
+        );
+        assert!(
+            dir.join("quickshort-old-tag.png").exists(),
+            "tagged survives"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::*;
 
     #[test]

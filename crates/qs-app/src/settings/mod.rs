@@ -148,6 +148,7 @@ enum Hit {
     ResetKeys,
     ResetAll,
     Clean,
+    CleanCache,
     ClearIndex,
     /// Share page: run a live upload through [share_dest]
     DestTest,
@@ -201,6 +202,7 @@ pub struct Settings {
     thumbs: Vec<Option<image::RgbaImage>>,
     /// (count, bytes) of captures in the save dir
     stats: (usize, u64),
+    caches: crate::sweep::Breakdown,
     /// (total, free) bytes of the save dir's volume, for the usage chart
     disk: Option<(u64, u64)>,
     /// pending release version the About page can offer to install
@@ -301,6 +303,7 @@ impl Settings {
             hits: Vec::new(),
             mods: ModifiersState::empty(),
             stats: actions::storage_stats(&cfg.save_dir()),
+            caches: crate::sweep::breakdown(&cfg.save_dir()),
             disk: actions::disk_stats(&cfg.save_dir()),
             recents,
             thumbs,
@@ -436,6 +439,7 @@ impl Settings {
             confirm: self.confirm,
             sw_t: self.sw_t,
             stats: self.stats,
+            caches: self.caches,
             index_count: self.index_count,
             index_msg: self.index_msg.as_deref(),
             disk: self.disk,
@@ -680,6 +684,7 @@ struct View<'a> {
     confirm: Option<Hit>,
     sw_t: [f64; 5],
     stats: (usize, u64),
+    caches: crate::sweep::Breakdown,
     index_count: i64,
     index_msg: Option<&'a str>,
     disk: Option<(u64, u64)>,

@@ -36,6 +36,7 @@ mod recstop;
 mod report;
 mod scroll;
 mod settings;
+mod sweep;
 mod share;
 mod share_crypto;
 mod to_doc;

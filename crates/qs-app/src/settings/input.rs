@@ -397,6 +397,20 @@ impl Settings {
                 self.confirm = Some(Hit::Clean);
                 self.dirty = true;
             }
+            Some(Hit::CleanCache) => {
+                if armed == Some(Hit::CleanCache) {
+                    let freed = crate::sweep::clear_caches();
+                    self.caches = crate::sweep::breakdown(&cfg.save_dir());
+                    self.clean_msg = Some(format!(
+                        "Cache cleared — {:.1} MB freed; thumbnails rebuild on demand.",
+                        freed as f64 / 1e6
+                    ));
+                    self.dirty = true;
+                    return Some(SettingsEvent::Changed);
+                }
+                self.confirm = Some(Hit::CleanCache);
+                self.dirty = true;
+            }
             Some(Hit::ClearIndex) => {
                 if armed == Some(Hit::ClearIndex) {
                     self.index_msg = Some(
