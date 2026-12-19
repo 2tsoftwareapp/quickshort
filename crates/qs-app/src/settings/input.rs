@@ -433,6 +433,29 @@ impl Settings {
             Some(Hit::OpenConfig) => {
                 actions::open_path(&crate::config::Config::path());
             }
+            Some(Hit::ExportDiagnostics) => {
+                let name = format!(
+                    "quickshort-diagnostics-{}.zip",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                );
+                self.diag_status = Some(match rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .save_file()
+                {
+                    Some(dest) => match crate::diag::export(&dest) {
+                        Ok(()) => format!("saved to {}", dest.display()),
+                        Err(e) => format!("export failed: {e:#}"),
+                    },
+                    None => self.diag_status.clone().unwrap_or_default(),
+                });
+                if self.diag_status.as_deref() == Some("") {
+                    self.diag_status = None;
+                }
+                self.dirty = true;
+            }
             Some(Hit::Link(i)) => {
                 if i == 1 {
                     // Report an issue — bundle diagnostics into the body

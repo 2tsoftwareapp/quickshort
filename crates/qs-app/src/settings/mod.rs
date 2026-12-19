@@ -151,6 +151,8 @@ enum Hit {
     ClearIndex,
     /// Share page: run a live upload through [share_dest]
     DestTest,
+    /// About page: write the redacted diagnostics bundle
+    ExportDiagnostics,
     /// Share page: reveal config.toml for endpoint/credential editing
     OpenConfig,
     Link(usize),
@@ -193,6 +195,7 @@ pub struct Settings {
     clean_msg: Option<String>,
     /// outcome of the last Share "Test…" upload
     dest_test: Option<String>,
+    diag_status: Option<String>,
     /// clickable rects registered during the last draw — hit() scans them
     /// topmost-first, so popups drawn last naturally win
     hits: Vec<(LRect, Hit)>,
@@ -298,6 +301,7 @@ impl Settings {
             focus_visible: false,
             clean_msg: None,
             dest_test: None,
+            diag_status: None,
             hits: Vec::new(),
             mods: ModifiersState::empty(),
             stats: actions::storage_stats(&cfg.save_dir()),
@@ -448,6 +452,7 @@ impl Settings {
             install_msg: self.install_msg.as_deref(),
             clean_msg: self.clean_msg.as_deref(),
             dest_test: self.dest_test.as_deref(),
+            diag_status: self.diag_status.as_deref(),
         };
         let Ok(mut buf) = self.surf.buffer_mut() else {
             return;
@@ -697,6 +702,7 @@ struct View<'a> {
     clean_msg: Option<&'a str>,
     /// outcome of the last Share "Test…" upload
     dest_test: Option<&'a str>,
+    diag_status: Option<&'a str>,
 }
 
 // layout helpers ------------------------------------------------------------
