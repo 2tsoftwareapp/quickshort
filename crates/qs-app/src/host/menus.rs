@@ -66,6 +66,15 @@ impl Host {
                 crate::gdrive::disconnect();
                 self.rebuild_menu();
             }
+            tray::ID_PINS_THRU => {
+                // click-through pins can't take the click that would
+                // turn them back — toggling here is the unlock path
+                let on = self.pins.iter().any(|p| !p.click_through());
+                for p in &mut self.pins {
+                    p.set_click_through(on);
+                }
+                self.rebuild_menu();
+            }
             tray::ID_LOGIN => {
                 let before = self.cfg.clone();
                 self.cfg.launch_at_login = !self.cfg.launch_at_login;

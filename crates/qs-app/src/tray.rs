@@ -29,6 +29,7 @@ pub const ID_GDRIVE_DISCONNECT: &str = "gdrive_disconnect";
 pub const ID_EVIDENCE_START: &str = "evidence_start";
 pub const ID_EVIDENCE_NEXT: &str = "evidence_next";
 pub const ID_EVIDENCE_END: &str = "evidence_end";
+pub const ID_PINS_THRU: &str = "pins_thru";
 
 /// Render a `global-hotkey` chord for people, not parsers:
 /// "CmdOrCtrl+Shift+S" -> "Ctrl+Shift+S" (or "⌘⇧S" on macOS).
@@ -57,6 +58,9 @@ pub fn build_menu(
     pending_update: Option<&str>,
     evidence: Option<&str>,
     shares: &[(String, String)],
+    // `Some(state)` when at least one pin floats — the item is the
+    // external unlock for click-through (#159). `None` hides it.
+    pins_thru: Option<bool>,
 ) -> Menu {
     let menu = Menu::new();
     let capture = MenuItem::with_id(
@@ -94,6 +98,14 @@ pub fn build_menu(
     let login =
         CheckMenuItem::with_id(ID_LOGIN, "Launch at Login", true, cfg.launch_at_login, None);
     let settings = MenuItem::with_id(ID_SETTINGS, "Settings…", true, None);
+    // click-through pins take no clicks — this is the way back (#159)
+    let pins_thru = CheckMenuItem::with_id(
+        ID_PINS_THRU,
+        "Pinned windows click-through",
+        pins_thru.is_some(),
+        pins_thru.unwrap_or(false),
+        None,
+    );
     let drive = CheckMenuItem::with_id(
         ID_GDRIVE,
         "Share Links via Google Drive",
@@ -141,6 +153,7 @@ pub fn build_menu(
         &PredefinedMenuItem::separator(),
         &open,
         &settings,
+        &pins_thru,
         &drive,
         &drive_off,
         &login,
@@ -184,6 +197,7 @@ pub mod linux_tray {
             update: Option<String>,
             evidence: Option<String>,
             shares: Vec<(String, String)>,
+            pins_thru: Option<bool>,
         },
         Quit,
     }
@@ -249,6 +263,7 @@ pub mod linux_tray {
                         update,
                         evidence,
                         shares,
+                        pins_thru,
                     } => TRAY.with(|t| {
                         if let Some(t) = t.borrow().as_ref() {
                             t.set_menu(Some(Box::new(build_menu(
@@ -257,6 +272,7 @@ pub mod linux_tray {
                                 update.as_deref(),
                                 evidence.as_deref(),
                                 &shares,
+                                pins_thru,
                             ))));
                         }
                     }),
@@ -293,6 +309,7 @@ pub mod linux_tray {
             update: Option<String>,
             evidence: Option<String>,
             shares: Vec<(String, String)>,
+            pins_thru: Option<bool>,
         ) {
             let _ = self.tx.send(TrayMsg::Menu {
                 cfg,
@@ -300,6 +317,7 @@ pub mod linux_tray {
                 update,
                 evidence,
                 shares,
+                pins_thru,
             });
             wake();
         }

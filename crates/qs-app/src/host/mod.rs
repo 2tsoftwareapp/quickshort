@@ -45,6 +45,9 @@ pub(crate) enum HostEvent {
     /// A revoke finished — Ok carries the share URL so the ledger +
     /// the shot's ↗ chip can both drop it.
     RevokeDone(Result<(), String>, crate::share::ShareEntry),
+    /// A pin's OCR button finished — the extracted text for the
+    /// clipboard, or the extraction error (#159).
+    PinOcr(Result<String, String>),
     /// Scroll-capture worker finished — the stitched tall image or error,
     /// plus the selection for the fly-in origin.
     ScrollDone(Result<image::RgbaImage, String>, qs_core::Rect),
@@ -210,9 +213,11 @@ impl Host {
         let recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
         let update = self.pending_update.as_ref().map(|r| r.version.clone());
         let evidence = self.evidence.as_ref().map(|s| s.label());
+        let pins_thru =
+            (!self.pins.is_empty()).then(|| self.pins.iter().any(|p| p.click_through()));
         #[cfg(target_os = "linux")]
         if let Some(t) = &self.tray {
-            t.set_menu(self.cfg.clone(), recents, update, evidence, shares);
+            t.set_menu(self.cfg.clone(), recents, update, evidence, shares, pins_thru);
         }
         #[cfg(not(target_os = "linux"))]
         if let Some(t) = &self.tray {
@@ -222,6 +227,7 @@ impl Host {
                 update.as_deref(),
                 evidence.as_deref(),
                 &shares,
+                pins_thru,
             ))));
         }
     }
@@ -369,6 +375,7 @@ impl ApplicationHandler<HostEvent> for Host {
                     None,
                     None,
                     &self.revocable_links(),
+                    None,
                 )))
                 .with_icon(tray::tray_icon(44));
             match builder.build() {
@@ -464,13 +471,36 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
             HostEvent::ShareGate(img, hits) => self.on_share_gate(img, hits),
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
+            HostEvent::PinOcr(res) => match res {
+                Ok(t) => {
+                    crate::actions::copy_text(&t, false);
+                    self.toast_done(el, format!("{} characters copied", t.len()), true);
+                }
+                Err(e) => self.toast_done(el, format!("OCR failed: {e}"), false),
+            },
         }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(i) = self.pins.iter().position(|p| p.win_id() == id) {
-            if self.pins[i].window_event(event) {
-                self.pins.remove(i);
+            match self.pins[i].window_event(event) {
+                Some(crate::pin::PinOut::Close) => {
+                    self.pins.remove(i);
+                }
+                Some(crate::pin::PinOut::CopyImage) => {
+                    crate::actions::copy_image(self.pins[i].image(), false);
+                }
+                Some(crate::pin::PinOut::OcrText) => {
+                    let img = self.pins[i].image().clone();
+                    let lang = self.cfg.ocr_lang.clone();
+                    let px = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let res = qs_ocr::extract_text(&img, &lang)
+                            .map_err(|e| e.to_string());
+                        let _ = px.send_event(HostEvent::PinOcr(res));
+                    });
+                }
+                None => {}
             }
             return;
         }
