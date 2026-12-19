@@ -320,13 +320,7 @@ fn dest_cmd(args: &[String]) -> Result<()> {
             let cfg = crate::config::Config::load();
             let dest = crate::dest::Dest::from_config(&cfg.share_dest)?
                 .context("no share_dest configured in config.toml")?;
-            // A 1x1 transparent PNG exercises auth+upload without real
-            // content leaving the machine.
-            let px = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
-            let mut png = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(px)
-                .write_to(&mut png, image::ImageFormat::Png)?;
-            let r = crate::dest::upload(&dest, "quickshort-dest-test.png", &png.into_inner(), "image/png")?;
+            let r = crate::dest::test_upload(&dest)?;
             if wants_json(args) {
                 println!("{}", serde_json::to_string(&r)?);
             } else {

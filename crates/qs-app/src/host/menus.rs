@@ -106,6 +106,7 @@ impl Host {
             self.cfg.accent_rgb(),
             true,
             &self.cfg.popup_pos,
+            crate::dest::config_label(&self.cfg.share_dest).map(str::to_string),
         ) {
             Ok(c) => self.card = Some(c),
             Err(e) => {
@@ -179,7 +180,8 @@ impl Host {
                         actions::open_editor(&p);
                     }
                 }
-                QaAction::Share => {
+                QaAction::Share | QaAction::ShareBuiltin => {
+                    let builtin = matches!(act, QaAction::ShareBuiltin);
                     let sm = self
                         .share
                         .get_or_insert_with(crate::share::ShareManager::new)
@@ -191,7 +193,12 @@ impl Host {
                     std::thread::spawn(move || {
                         let hits = crate::safe_share::scan(&img, &lang);
                         if hits.is_empty() {
-                            let res = sm.share(&img).map_err(|e| e.to_string());
+                            let res = if builtin {
+                                sm.share_builtin(&img)
+                            } else {
+                                sm.share(&img)
+                            }
+                            .map_err(|e| e.to_string());
                             let _ = px.send_event(HostEvent::QuickShare(res));
                         } else {
                             let _ = px.send_event(HostEvent::ShareGate(img, hits));

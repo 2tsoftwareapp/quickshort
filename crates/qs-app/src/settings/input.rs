@@ -221,6 +221,9 @@ impl Settings {
                     if d == Drop::KeepDays {
                         self.clean_msg = None;
                     }
+                    if d == Drop::DestKind {
+                        self.dest_test = None;
+                    }
                     // the chosen row vanishes with the popup — park focus
                     // back on the button that owns it
                     self.focus = Some(Hit::Drop(d));
@@ -410,6 +413,25 @@ impl Settings {
                 }
                 self.confirm = Some(Hit::ClearIndex);
                 self.dirty = true;
+            }
+            Some(Hit::DestTest) => {
+                self.dest_test = Some(match crate::dest::Dest::from_config(&cfg.share_dest) {
+                    Ok(Some(dest)) => match crate::dest::test_upload(&dest) {
+                        Ok(r) => format!(
+                            "ok — http {} ({} B){}",
+                            r.status,
+                            r.bytes,
+                            r.url.map(|u| format!(" url={u}")).unwrap_or_default()
+                        ),
+                        Err(e) => format!("failed: {e:#}"),
+                    },
+                    Ok(None) => "pick Webhook or S3 / R2 first".to_string(),
+                    Err(e) => format!("config: {e:#}"),
+                });
+                self.dirty = true;
+            }
+            Some(Hit::OpenConfig) => {
+                actions::open_path(&crate::config::Config::path());
             }
             Some(Hit::Link(i)) => {
                 if i == 1 {

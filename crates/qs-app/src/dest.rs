@@ -97,6 +97,42 @@ impl Dest {
     }
 }
 
+/// Short label for the configured `[share_dest]` — the quick-access
+/// Share menu and Settings page show this ("Webhook", "S3").
+pub fn config_label(cfg: &crate::config::ShareDest) -> Option<&'static str> {
+    match cfg.kind.as_str() {
+        "webhook" => Some("Webhook"),
+        "s3" => Some("S3"),
+        _ => None,
+    }
+}
+
+/// A 1x1 transparent PNG exercises auth + upload without real content
+/// leaving the machine — the `dest test` CLI and the Settings "Test"
+/// button both run this.
+pub fn test_upload(dest: &Dest) -> Result<DestResult> {
+    let px = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(px).write_to(&mut png, image::ImageFormat::Png)?;
+    upload(dest, "quickshort-dest-test.png", &png.into_inner(), "image/png")
+}
+
+/// One-line summary of a `[share_dest]` block for display — secrets and
+/// header values stay masked as `$alias` names, never resolved.
+pub fn describe(cfg: &crate::config::ShareDest) -> String {
+    match cfg.kind.as_str() {
+        "webhook" => {
+            let mut s = format!("{} {}", cfg.method.to_uppercase(), cfg.url);
+            if !cfg.url_field.is_empty() {
+                s.push_str(&format!(" → ${}", cfg.url_field));
+            }
+            s
+        }
+        "s3" => format!("s3://{}/{}", cfg.bucket, cfg.key),
+        _ => String::new(),
+    }
+}
+
 /// `headers` config string: comma-separated `Name:$alias` pairs. The
 /// `$`-prefixed alias names a secret held in the OS keychain (or the
 /// `QS_SECRET_<ALIAS>` env override); a value without `$` is literal —
@@ -390,6 +426,31 @@ mod tests {
         assert_eq!(json_field(&v, "data.url").unwrap().as_str().unwrap(), "https://z");
         assert!(json_field(&v, "missing").is_none());
         assert!(json_field(&v, "data.deeper.nope").is_none());
+    }
+
+    #[test]
+    fn config_label_and_describe_cover_the_kinds() {
+        let mut c = crate::config::ShareDest::default();
+        assert_eq!(config_label(&c), None);
+        assert_eq!(describe(&c), "");
+        c.kind = "webhook".into();
+        c.url = "https://hooks.example/x".into();
+        c.method = "put".into();
+        c.url_field = "data.url".into();
+        assert_eq!(config_label(&c), Some("Webhook"));
+        assert_eq!(
+            describe(&c),
+            "PUT https://hooks.example/x → $data.url"
+        );
+        c.kind = "s3".into();
+        c.bucket = "bkt".into();
+        c.key = "shots/{name}".into();
+        assert_eq!(config_label(&c), Some("S3"));
+        assert_eq!(describe(&c), "s3://bkt/shots/{name}");
+        // describe never resolves $alias header values — the alias name
+        // is what shows, not the secret behind it
+        c.headers = "Authorization:$tok".into();
+        assert!(!describe(&c).contains("secret"));
     }
 
     #[test]

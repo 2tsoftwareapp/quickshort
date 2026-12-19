@@ -38,6 +38,9 @@ pub enum QaAction {
     /// card shows Open (image is already on disk)
     Reveal,
     Share,
+    /// force the built-in quick link even when `[share_dest]` is set —
+    /// the right-click alternative on the Share pill
+    ShareBuiltin,
     /// kill the link Share just minted — same pill, flipped label
     Revoke,
     /// pad + gradient + shadow — mutates the image the card holds
@@ -153,7 +156,12 @@ struct CardState {
     deadline: Instant,
     /// which pills to show — Pin only exists where the host outlives it
     btns: &'static [Btn],
-    hover: Option<usize>, // index into btns; 99 = close button
+    hover: Option<usize>, // index into btns; 99 = close, 98 = thumb, 90/91 = share menu
+    /// configured `[share_dest]` label — Share right-click pops a menu
+    /// to pick between it and the built-in quick link
+    alt_dest: Option<String>,
+    /// the Share destination popup is open
+    share_menu: bool,
 }
 
 pub struct QuickAccess {
@@ -166,7 +174,10 @@ pub struct QuickAccess {
 impl QuickAccess {
     /// Card docked at `pos` (a `config::POPUP_POS` key) on the primary
     /// monitor. `pin` enables the Pin pill — only the resident host can
-    /// keep a pinned window alive.
+    /// keep a pinned window alive. `alt_dest` labels the configured
+    /// `[share_dest]` — when set, right-clicking Share pops a
+    /// destination picker.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         el: &ActiveEventLoop,
         img: RgbaImage,
@@ -175,6 +186,7 @@ impl QuickAccess {
         accent: u32,
         pin: bool,
         pos: &str,
+        alt_dest: Option<String>,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
@@ -200,6 +212,8 @@ impl QuickAccess {
                 deadline: Instant::now() + TTL,
                 btns: if pin { BTNS_PIN } else { BTNS },
                 hover: None,
+                alt_dest,
+                share_menu: false,
             },
             img,
             win,
@@ -288,15 +302,64 @@ impl QuickAccess {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                // right-click Share pops the destination picker — only
+                // when a [share_dest] is configured is there a choice
+                if self.st.alt_dest.is_some()
+                    && self
+                        .st
+                        .hover
+                        .is_some_and(|i| matches!(self.st.btns.get(i), Some(Btn::Share)))
+                {
+                    self.st.share_menu = !self.st.share_menu;
+                    self.win.request_redraw();
+                }
+                None
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => match self.st.hover {
                 Some(99) => Some(QaAction::Close),
                 Some(98) => Some(QaAction::Edit),
+                // share-menu rows: 90 = configured dest, 91 = builtin link
+                Some(90) => {
+                    self.st.share_menu = false;
+                    self.win.request_redraw();
+                    if self.st.sharing || self.st.shared {
+                        None
+                    } else {
+                        Some(QaAction::Share)
+                    }
+                }
+                Some(91) => {
+                    self.st.share_menu = false;
+                    self.win.request_redraw();
+                    if self.st.sharing || self.st.shared {
+                        None
+                    } else {
+                        Some(QaAction::ShareBuiltin)
+                    }
+                }
                 // a share already in flight must not spawn a second upload
                 Some(i) if matches!(self.st.btns[i], Btn::Share) && self.st.sharing => None,
-                Some(i) => Some(self.st.btns[i].action(self.st.saved.is_some(), self.st.shared)),
-                None => None,
+                Some(i) => {
+                    if self.st.share_menu {
+                        self.st.share_menu = false;
+                        self.win.request_redraw();
+                    }
+                    Some(self.st.btns[i].action(self.st.saved.is_some(), self.st.shared))
+                }
+                None => {
+                    if self.st.share_menu {
+                        self.st.share_menu = false;
+                        self.win.request_redraw();
+                    }
+                    None
+                }
             },
             _ => None,
         }
@@ -324,10 +387,27 @@ impl QuickAccess {
 
 impl CardState {
     /// Hit-test logical coords; 99 marks the close circle.
+    /// Where the destination popup sits — over the message area; the
+    /// card is too short for a below-the-pill flyout.
+    fn share_menu_rect() -> (f64, f64, f64, f64) {
+        (104.0, 30.0, 176.0, 60.0)
+    }
+
     fn hit(&self, x: f64, y: f64) -> Option<usize> {
         let (cx, cy, r) = CLOSE;
         if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
             return Some(99);
+        }
+        if self.share_menu {
+            let (mx, my, mw, _) = Self::share_menu_rect();
+            if x >= mx && x <= mx + mw {
+                for i in 0..2usize {
+                    let ry = my + 2.0 + i as f64 * 28.0;
+                    if y >= ry && y <= ry + 28.0 {
+                        return Some(90 + i);
+                    }
+                }
+            }
         }
         let ty = (H - THUMB as f64) / 2.0;
         if x >= 12.0 && x <= 12.0 + THUMB as f64 && y >= ty && y <= ty + THUMB as f64 {
@@ -442,6 +522,38 @@ impl CardState {
             );
         }
 
+        // share-destination popup — floats over the message area; ids
+        // 90/91 in `hit` give each row its action
+        if self.share_menu {
+            if let Some(alt) = &self.alt_dest {
+                let (mx, my, mw, mh) = Self::share_menu_rect();
+                pill(&mut cv, (mx, my, mw, mh), 8.0, qs_theme::pal().control, qs_theme::pal().popover_border, 1.0);
+                for (i, (label, tick)) in [
+                    (format!("→ {alt}"), true),
+                    ("→ Quickshort link".to_string(), false),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let ry = my + 2.0 + i as f64 * 28.0;
+                    if self.hover == Some(90 + i) {
+                        pill(
+                            &mut cv,
+                            (mx + 2.0, ry, mw - 4.0, 28.0),
+                            6.0,
+                            qs_theme::pal().control_hot,
+                            qs_theme::pal().control_hot,
+                            1.0,
+                        );
+                    }
+                    t.draw(&mut cv, mx + 12.0, ry + 19.0, 12.0, label, qs_theme::pal().fg);
+                    if *tick {
+                        t.draw(&mut cv, mx + mw - 24.0, ry + 19.0, 12.0, "✓", qs_theme::pal().fg);
+                    }
+                }
+            }
+        }
+
         // close: small circle with an ×
         let (cx, cy, r) = CLOSE;
         let hot = self.hover == Some(99);
@@ -509,6 +621,8 @@ pub fn standalone(
                 self.accent,
                 false,
                 "top-right",
+                crate::dest::config_label(&crate::config::Config::load().share_dest)
+                    .map(str::to_string),
             ) {
                 Ok(c) => self.card = Some(c),
                 Err(e) => {
@@ -565,13 +679,19 @@ pub fn standalone(
                         crate::actions::open_editor(&p);
                     }
                 }
-                QaAction::Share | QaAction::Revoke => {
+                QaAction::Share | QaAction::ShareBuiltin | QaAction::Revoke => {
                     // one-shot keeps no revoke ledger — Share is all it
                     // offers; Revoke can't be produced (shared stays false)
+                    let builtin = matches!(act, QaAction::ShareBuiltin);
                     let (sm, img, px) = (self.sm.clone(), c.image().clone(), self.proxy.clone());
                     c.set_sharing(true);
                     std::thread::spawn(move || {
-                        let res = sm.share(&img).map_err(|e| e.to_string());
+                        let res = if builtin {
+                            sm.share_builtin(&img)
+                        } else {
+                            sm.share(&img)
+                        }
+                        .map_err(|e| e.to_string());
                         let _ = px.send_event(Ev::ShareDone(res));
                     });
                 }
@@ -660,6 +780,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(6),
             btns: BTNS_PIN,
             hover: Some(0),
+            alt_dest: None,
+            share_menu: false,
         };
         let (w, h) = (W as usize, H as usize);
         let mut buf = vec![0u32; w * h];
