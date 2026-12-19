@@ -162,6 +162,14 @@ pub struct Config {
     /// Bubble shape: "rounded" (default), "circle" or "squircle".
     #[serde(default)]
     pub record_cam_shape: String,
+    /// Bake a keystroke HUD into recordings (#158): pills fade bottom-
+    /// center showing shortcut combos. macOS only for now.
+    #[serde(default)]
+    pub record_keyhud: bool,
+    /// Label every keystroke instead of only ⌘/⌃/⌥ combos — off by
+    /// default so plain typing (and passwords) never reach the video.
+    #[serde(default)]
+    pub record_keyhud_all: bool,
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
@@ -246,6 +254,8 @@ impl Default for Config {
             record_cam: false,
             record_cam_corner: String::new(),
             record_cam_shape: String::new(),
+            record_keyhud: false,
+            record_keyhud_all: false,
             share_to_drive: false,
             share_dest: ShareDest::default(),
             share_e2ee: false,
@@ -358,6 +368,8 @@ impl Config {
             sysaudio: self.record_sysaudio,
             clicks: self.record_clicks,
             cam,
+            keyhud: self.record_keyhud,
+            keyhud_all: self.record_keyhud_all,
         }
     }
 
@@ -533,7 +545,7 @@ mod tests {
     fn recording_defaults_reproduce_the_original_fixed_behaviour() {
         let cfg = Config::default();
         let opts = cfg.record_opts();
-        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, sysaudio: false, clicks: true, cam: None });
+        assert_eq!(opts, crate::record::RecOpts { fps: 15, crf: 23, max_h: None, mic: false, sysaudio: false, clicks: true, cam: None, keyhud: false, keyhud_all: false });
 
         // a config written before the keys existed parses to the same defaults
         let cfg: Config = toml_edit::de::from_str("theme = \"light\"\n").unwrap();
@@ -550,7 +562,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.record_opts(),
-            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, sysaudio: false, clicks: true, cam: None }
+            crate::record::RecOpts { fps: 60, crf: 18, max_h: Some(720), mic: false, sysaudio: false, clicks: true, cam: None, keyhud: false, keyhud_all: false }
         );
 
         // out-of-range fps and unknown keys degrade instead of failing
