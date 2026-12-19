@@ -6,6 +6,7 @@
 //! `qs-app` and `qs-editor` can use it without dragging in a windowing stack.
 
 pub mod entry;
+pub mod export;
 pub mod index;
 pub mod memory;
 pub mod query;
