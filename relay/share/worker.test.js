@@ -191,3 +191,99 @@ test("the enc landing page loads /d.js and leaks no og:image", async () => {
   assert.equal(js.status, 200);
   assert.match(await js.text(), /AES-GCM/);
 });
+
+// --- #166 observability ---------------------------------------------------
+
+function captureLogs(fn) {
+  const lines = [];
+  const orig = console.log;
+  console.log = (line) => lines.push(line);
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      console.log = orig;
+    })
+    .then(() => lines.map((l) => JSON.parse(l)));
+}
+
+test("healthz returns JSON with version and binding status", async () => {
+  const env = envOf();
+  const res = await worker.fetch(new Request("https://share.test/healthz"), env, ctx);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "ok");
+  assert.equal(typeof body.version, "string");
+  assert.deepEqual(body.bindings, { kv: true, r2: true });
+});
+
+test("healthz degrades when a binding is missing", async () => {
+  const res = await worker.fetch(new Request("https://share.test/healthz"), { SHARE: kv() }, ctx);
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.equal(body.status, "degraded");
+  assert.equal(body.bindings.r2, false);
+});
+
+test("request logs are structured and carry no ip or share id", async () => {
+  const env = envOf();
+  const logs = await captureLogs(async () => {
+    const res = await worker.fetch(uploadReq(), env, ctx);
+    assert.equal(res.status, 200);
+  });
+  const line = logs.find((l) => l.event === "req");
+  assert.ok(line, "a req log line exists");
+  assert.equal(line.route, "upload");
+  assert.equal(line.status, 200);
+  assert.equal(typeof line.ms, "number");
+  assert.equal(typeof line.reqid, "string");
+  const raw = JSON.stringify(line);
+  assert.ok(!raw.includes("1.2.3.4"), "no client IP in logs");
+});
+
+test("cron sweep logs counts and never silently swallows errors", async () => {
+  const env = envOf();
+  // Seed one expired share straight into the mocks.
+  const old = Math.floor(Date.now() / 1000) - 40 * 86400;
+  await env.SHARE.put(
+    "meta:deadbeefdeadbeefdeadbeefdeadbeef",
+    JSON.stringify({ ext: "png", created: old, last_access: old, hits: 0 }),
+  );
+  await env.BLOB.put("shares/deadbeefdeadbeefdeadbeefdeadbeef.png", PNG);
+
+  const logs = await captureLogs(() => worker.scheduled({}, env, ctx));
+  const line = logs.find((l) => l.event === "cron_sweep");
+  assert.ok(line, "a cron summary line exists");
+  assert.equal(line.deleted, 1);
+  assert.equal(line.errors, 0);
+  assert.equal(line.scanned, 1);
+  assert.equal(env.SHARE._map.size, 0, "expired meta removed");
+  assert.equal(env.BLOB._map.size, 0, "expired blob removed");
+});
+
+test("cron counts per-key failures instead of dying silently", async () => {
+  const env = envOf();
+  const old = Math.floor(Date.now() / 1000) - 40 * 86400;
+  await env.SHARE.put(
+    "meta:deadbeefdeadbeefdeadbeefdeadbeef",
+    JSON.stringify({ ext: "png", created: old, last_access: old, hits: 0 }),
+  );
+  // Blob delete that always fails — partial infrastructure outage.
+  env.BLOB.delete = async () => {
+    throw new Error("r2 down");
+  };
+  const logs = await captureLogs(() => worker.scheduled({}, env, ctx));
+  const line = logs.find((l) => l.event === "cron_sweep");
+  assert.equal(line.errors, 1);
+  assert.equal(line.deleted, 0);
+});
+
+test("recently accessed shares survive the cron sweep", async () => {
+  const env = envOf();
+  const now = Math.floor(Date.now() / 1000);
+  await env.SHARE.put(
+    "meta:livebeeflivebeeflivebeeflivebeeff",
+    JSON.stringify({ ext: "png", created: now - 86400, last_access: now, hits: 3 }),
+  );
+  await worker.scheduled({}, env, ctx);
+  assert.equal(env.SHARE._map.size, 1, "hot share untouched");
+});

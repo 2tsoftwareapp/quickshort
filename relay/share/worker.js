@@ -68,37 +68,58 @@ function hex16() {
 const ADS_ENABLED = false;
 const AD_SNIPPET = "";
 
+// Bump on every deploy that changes behavior — /healthz reports it, so
+// a smoke test can confirm the live worker is the one CI just deployed.
+const VERSION = "2026.12.1";
+
+// Structured operational log line. Never include IPs (PII), share ids in
+// full (they are unguessable-capability tokens), delete keys, or URL
+// fragments — route names and coarse counts only.
+function oplog(event, fields) {
+  console.log(JSON.stringify({ v: 1, event, ...fields }));
+}
+
+// Cap on keys one cron run walks. Runs overlap the next day if the
+// backlog is bigger; bounding the walk keeps a run inside the cron time
+// slice instead of dying mid-cursor with no log trail.
+const CRON_KEY_BUDGET = 2000;
+
 export default {
   async fetch(req, env, ctx) {
-    const url = new URL(req.url);
-    if (req.method === "POST" && url.pathname === "/u") return upload(req, env, ctx, url);
-    if (req.method === "DELETE") {
-      const id = parseShareId(url);
-      if (id) return revoke(req, id, env, url);
-    }
-    const raw = parseRawPath(url);
-    if (raw && req.method === "GET") return serveRaw(req, raw, env, ctx);
-    if (req.method === "GET" && parsePagePath(url)) {
-      return servePage(url, env, ctx);
-    }
-    if (url.pathname === "/healthz") return new Response("ok");
-    if (req.method === "GET" && url.pathname === "/d.js") {
-      return new Response(DECRYPT_JS, {
-        headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=86400" },
-      });
-    }
-    return new Response("not found", { status: 404 });
+    const started = Date.now();
+    const reqid = crypto.randomUUID().slice(0, 8);
+    const res = await route(req, env, ctx);
+    // The route table knows the path shape; log the shape, not the id.
+    const route_name = routeName(req, new URL(req.url));
+    oplog("req", {
+      reqid,
+      route: route_name,
+      method: req.method,
+      status: res.status,
+      ms: Date.now() - started,
+      ...(res.status === 429 ? { rate_limited: true } : {}),
+    });
+    return res;
   },
 
   // Daily cron: delete shares nobody has requested in RETENTION_S,
-  // blob and meta together. KV list is cursor-paginated.
+  // blob and meta together. KV list is cursor-paginated. Per-key failures
+  // are counted, not swallowed: a run that half-fails must be visible in
+  // Workers Logs, because silent drift is how orphaned R2 blobs are born.
   async scheduled(_event, env, ctx) {
     const cutoff = Date.now() / 1000 - RETENTION_S;
+    const stats = { scanned: 0, deleted: 0, errors: 0, truncated: false };
+    const jobs = [];
     let cursor;
     do {
       const page = await env.SHARE.list({ prefix: "meta:", cursor, limit: 512 });
       for (const k of page.keys) {
-        ctx.waitUntil(
+        if (stats.scanned >= CRON_KEY_BUDGET) {
+          stats.truncated = true;
+          break;
+        }
+        stats.scanned += 1;
+        jobs.push(
           env.SHARE.get(k.name)
             .then((v) => (v ? JSON.parse(v) : null))
             .then(async (m) => {
@@ -107,14 +128,64 @@ export default {
                 env.BLOB.delete(`shares/${k.name.slice(5)}.${m.ext}`),
                 env.SHARE.delete(k.name),
               ]);
+              stats.deleted += 1;
             })
-            .catch(() => {}),
+            .catch(() => {
+              stats.errors += 1;
+            }),
         );
       }
+      if (stats.truncated) break;
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
+    // Await inline rather than ctx.waitUntil: the summary log line must
+    // carry real counts, and the key budget keeps the run inside the
+    // cron time slice anyway.
+    await Promise.all(jobs);
+    oplog("cron_sweep", stats);
   },
 };
+
+/// Fetch routing, split from the observability wrapper.
+async function route(req, env, ctx) {
+  const url = new URL(req.url);
+  if (req.method === "POST" && url.pathname === "/u") return upload(req, env, ctx, url);
+  if (req.method === "DELETE") {
+    const id = parseShareId(url);
+    if (id) return revoke(req, id, env, url);
+  }
+  const raw = parseRawPath(url);
+  if (raw && req.method === "GET") return serveRaw(req, raw, env, ctx);
+  if (req.method === "GET" && parsePagePath(url)) {
+    return servePage(url, env, ctx);
+  }
+  if (url.pathname === "/healthz") {
+    // Binding availability without internal state: a missing binding is a
+    // deploy-time misconfiguration this endpoint exists to surface.
+    const ok = Boolean(env.SHARE && env.BLOB);
+    return Response.json(
+      { status: ok ? "ok" : "degraded", version: VERSION, bindings: { kv: Boolean(env.SHARE), r2: Boolean(env.BLOB) } },
+      { status: ok ? 200 : 503 },
+    );
+  }
+  if (req.method === "GET" && url.pathname === "/d.js") {
+    return new Response(DECRYPT_JS, {
+      headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=86400" },
+    });
+  }
+  return new Response("not found", { status: 404 });
+}
+
+/// Coarse route shape for logs — never the share id itself.
+function routeName(req, url) {
+  if (url.pathname === "/u") return "upload";
+  if (url.pathname === "/healthz") return "healthz";
+  if (url.pathname === "/d.js") return "decrypt_js";
+  if (parseRawPath(url)) return req.method === "DELETE" ? "revoke" : "raw";
+  if (parseShareId(url) && req.method === "DELETE") return "revoke";
+  if (parsePagePath(url)) return "page";
+  return "other";
+}
 
 // /s/<32-hex>.<webp|png> — the raw image route
 function parseRawPath(url) {
