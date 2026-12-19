@@ -547,7 +547,17 @@ impl Run {
             self.notify(el, msg, true);
         }
         #[cfg(not(target_os = "macos"))]
-        match QuickAccess::open(el, img, msg, saved, self.accent, false, &self.popup_pos) {
+        match QuickAccess::open(
+            el,
+            img,
+            msg,
+            saved,
+            self.accent,
+            false,
+            &self.popup_pos,
+            crate::dest::config_label(&crate::config::Config::load().share_dest)
+                .map(str::to_string),
+        ) {
             Ok(c) => self.card = Some(c),
             Err(e) => {
                 log::warn!("card: {e:#}");
@@ -599,16 +609,22 @@ impl Run {
                     actions::open_editor(&p);
                 }
             }
-            QaAction::Share | QaAction::Revoke => {
+            QaAction::Share | QaAction::ShareBuiltin | QaAction::Revoke => {
                 // one-shot keeps no revoke ledger — Share is all it
                 // offers; Revoke can't be produced (shared stays false)
+                let builtin = matches!(act, QaAction::ShareBuiltin);
                 let (sm, img, px) = (self.sm.clone(), c.image().clone(), self.proxy.clone());
                 let lang = self.ocr_lang.clone();
                 c.set_sharing(true);
                 std::thread::spawn(move || {
                     let hits = crate::safe_share::scan(&img, &lang);
                     if hits.is_empty() {
-                        let res = sm.share(&img).map_err(|e| e.to_string());
+                        let res = if builtin {
+                            sm.share_builtin(&img)
+                        } else {
+                            sm.share(&img)
+                        }
+                        .map_err(|e| e.to_string());
                         let _ = px.send_event(Ev::ShareDone(res));
                     } else {
                         let _ = px.send_event(Ev::ShareGate(img, hits));

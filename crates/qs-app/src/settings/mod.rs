@@ -30,6 +30,7 @@ mod appearance;
 mod capture;
 mod general;
 mod ocr;
+mod share;
 mod shortcuts;
 mod storage;
 
@@ -66,6 +67,7 @@ const PAGES: &[(&str, Glyph)] = &[
     ("Appearance", Glyph::Drop),
     ("OCR", Glyph::Text),
     ("Storage", Glyph::Folder),
+    ("Share", Glyph::Bolt),
     ("About", Glyph::Info),
 ];
 
@@ -95,6 +97,8 @@ enum Drop {
     RecFps,
     RecQuality,
     RecSize,
+    /// Share page: [share_dest].kind
+    DestKind,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,6 +149,10 @@ enum Hit {
     ResetAll,
     Clean,
     ClearIndex,
+    /// Share page: run a live upload through [share_dest]
+    DestTest,
+    /// Share page: reveal config.toml for endpoint/credential editing
+    OpenConfig,
     Link(usize),
     Close,
 }
@@ -183,6 +191,8 @@ pub struct Settings {
     focus_visible: bool,
     /// outcome of the last "Clean up now" run
     clean_msg: Option<String>,
+    /// outcome of the last Share "Test…" upload
+    dest_test: Option<String>,
     /// clickable rects registered during the last draw — hit() scans them
     /// topmost-first, so popups drawn last naturally win
     hits: Vec<(LRect, Hit)>,
@@ -287,6 +297,7 @@ impl Settings {
             focus: None,
             focus_visible: false,
             clean_msg: None,
+            dest_test: None,
             hits: Vec::new(),
             mods: ModifiersState::empty(),
             stats: actions::storage_stats(&cfg.save_dir()),
@@ -436,6 +447,7 @@ impl Settings {
             installing: self.install.is_some(),
             install_msg: self.install_msg.as_deref(),
             clean_msg: self.clean_msg.as_deref(),
+            dest_test: self.dest_test.as_deref(),
         };
         let Ok(mut buf) = self.surf.buffer_mut() else {
             return;
@@ -539,6 +551,7 @@ impl Settings {
             3 => appearance::draw(&p, &mut cv, &v, &mut hits),
             4 => ocr::draw(&p, &mut cv, &v, &mut hits),
             5 => storage::draw(&p, &mut cv, &v, &mut hits),
+            6 => share::draw(&p, &mut cv, &v, &mut hits),
             _ => about::draw(&p, &mut cv, &v, &mut hits),
         }
 
@@ -682,6 +695,8 @@ struct View<'a> {
     install_msg: Option<&'a str>,
     /// outcome of the last manual clean-up
     clean_msg: Option<&'a str>,
+    /// outcome of the last Share "Test…" upload
+    dest_test: Option<&'a str>,
 }
 
 // layout helpers ------------------------------------------------------------

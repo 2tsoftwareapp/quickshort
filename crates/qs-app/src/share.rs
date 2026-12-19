@@ -97,6 +97,18 @@ impl ShareManager {
         self.share_with(img, &crate::share_crypto::ShareOptions::from_config(&cfg))
     }
 
+    /// Always upload through the built-in path (Google Drive or the
+    /// Quickshort worker) — the quick-access Share menu offers this as
+    /// the alternative when `[share_dest]` is configured, so the user
+    /// can still pick the quick link per capture.
+    pub fn share_builtin(&self, img: &RgbaImage) -> Result<SharedLink> {
+        let cfg = crate::config::Config::load();
+        if crate::gdrive::available() && cfg.share_to_drive {
+            return crate::gdrive::share(img);
+        }
+        self.share_with(img, &crate::share_crypto::ShareOptions::from_config(&cfg))
+    }
+
     /// Upload to the user's own S3 bucket or webhook. The returned URL
     /// is what lands on the clipboard — webhook configs extract it from
     /// the response via `url_field`; S3 constructs it from the endpoint.

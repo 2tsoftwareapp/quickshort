@@ -52,6 +52,14 @@ pub(super) fn drop_state(cfg: &Config, d: Drop) -> (Vec<&'static str>, usize) {
                 _ => 1,
             },
         ),
+        Drop::DestKind => (
+            vec!["Quickshort link", "Webhook", "S3 / R2"],
+            match cfg.share_dest.kind.as_str() {
+                "webhook" => 1,
+                "s3" => 2,
+                _ => 0,
+            },
+        ),
         Drop::RecSize => (
             vec!["Native", "1080p", "720p"],
             match cfg.record_size.as_str() {
@@ -177,6 +185,9 @@ pub(super) fn drop_apply(cfg: &mut Config, d: Drop, i: usize) {
         }
         Drop::RecSize => {
             cfg.record_size = ["native", "1080p", "720p"][i.min(2)].into();
+        }
+        Drop::DestKind => {
+            cfg.share_dest.kind = ["", "webhook", "s3"][i.min(2)].into();
         }
     }
 }
