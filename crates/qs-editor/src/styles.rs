@@ -277,7 +277,7 @@ pub fn defaults_for(tool: Tool) -> Vec<QuickStyle> {
 
 /// A saved Beautify look (#129): the backdrop plus the frame chrome it is
 /// meant to be applied with. Applying one replaces background, border and
-/// shadow in the document — other effects are left alone.
+/// shadow and watermark in the document — other effects are left alone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BeautifyPreset {
     pub name: String,
@@ -287,6 +287,10 @@ pub struct BeautifyPreset {
     pub border: Option<qs_doc::BorderEffect>,
     #[serde(default)]
     pub shadow: Option<qs_doc::ShadowEffect>,
+    /// Branding layer saved with the look — toggling a preset can also
+    /// switch a watermark/footer on or off in one click.
+    #[serde(default)]
+    pub watermark: Option<qs_doc::WatermarkEffect>,
     #[serde(default)]
     pub favorite: bool,
 }
@@ -418,6 +422,7 @@ pub fn beautify_capture(editor: &Editor, name: String) -> BeautifyPreset {
         background: fx.background.clone(),
         border: fx.border.clone(),
         shadow: fx.shadow.clone(),
+        watermark: fx.watermark.clone(),
         favorite: false,
     }
 }
@@ -429,6 +434,7 @@ pub fn beautify_apply(editor: &mut Editor, preset: &BeautifyPreset) -> bool {
     fx.background = preset.background.clone();
     fx.border = preset.border.clone();
     fx.shadow = preset.shadow.clone();
+    fx.watermark = preset.watermark.clone();
     editor.set_effects(fx)
 }
 
@@ -965,6 +971,11 @@ mod tests {
         });
         fx.border = Some(BorderEffect::default());
         fx.shadow = Some(ShadowEffect::default());
+        fx.watermark = Some(qs_doc::WatermarkEffect {
+            text: "@demo".into(),
+            opacity: 0.4,
+            ..Default::default()
+        });
         assert!(ed.set_effects(fx));
 
         let mut lib = Library::default();
@@ -981,6 +992,9 @@ mod tests {
         assert_eq!(got.background.as_ref().unwrap().variant, BgVariant::Color);
         assert_eq!(got.background.as_ref().unwrap().aspect, 1.0);
         assert!(got.border.is_some() && got.shadow.is_some());
+        // the watermark rides the preset too (#157: branding saved per look)
+        assert_eq!(got.watermark.as_ref().unwrap().text, "@demo");
+        assert_eq!(got.watermark.as_ref().unwrap().opacity, 0.4);
         assert!(ed2.undo(), "apply must be undoable");
         assert!(ed2.doc().effects.background.is_none(), "one undo reverts the whole look");
         assert!(!ed2.undo());

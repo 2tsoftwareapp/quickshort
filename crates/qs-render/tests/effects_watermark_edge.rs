@@ -60,3 +60,32 @@ fn invalid_watermark_and_edge_inputs_are_rejected() {
         j["effects"]=bad;assert!(Document::from_json(&j.to_string()).is_err());
     }
 }
+#[test]
+fn watermark_logo_stamps_and_stacks_above_text() {
+    // a real logo file on disk — opaque red square
+    let dir=std::env::temp_dir().join("qs-wm-logo");std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("logo.png");
+    image::RgbaImage::from_pixel(20,10,Rgba([200,0,0,255])).save(&path).unwrap();
+    let base=RgbaImage::from_pixel(240,150,Rgba([255,255,255,255]));
+
+    // logo only (no text) still stamps
+    let d=doc(serde_json::json!({"watermark":{"image":path.display().to_string(),"opacity":1.0,"font_scale":1.0,"anchor":"bottom_left"}}));
+    let out=render(&d,&base);
+    assert_eq!(*out.get_pixel(9,140),Rgba([200,0,0,255]),"logo pixel lands at the anchor");
+
+    // missing path just skips the logo — render never fails
+    let d=doc(serde_json::json!({"watermark":{"image":"/no/such/logo.png","text":"QS","opacity":1.0}}));
+    let out=render(&d,&base);
+    assert_ne!(out,base,"text still stamps when the logo path is stale");
+
+    // logo + text: logo band sits above the text inside the anchor block
+    let logo_only=render(&doc(serde_json::json!({"watermark":{"image":path.display().to_string(),"opacity":1.0,"anchor":"center"}})),&base);
+    let both=render(&doc(serde_json::json!({"watermark":{"image":path.display().to_string(),"text":"QS","opacity":1.0,"anchor":"center"}})),&base);
+    let b1=ink_bounds(&logo_only);let b2=ink_bounds(&both);
+    assert!(b2.3>b1.3,"text adds ink below the logo");
+
+    // round-trip: image field serializes in .qsdoc
+    let d=doc(serde_json::json!({"watermark":{"image":path.display().to_string()}}));
+    let rt=Document::from_json(&serde_json::to_string(&d).unwrap()).unwrap();
+    assert_eq!(rt.effects.watermark.unwrap().image,path.display().to_string());
+}
