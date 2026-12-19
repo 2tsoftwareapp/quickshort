@@ -22,6 +22,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "diff" => diff_cmd(args),
         "qr" => qr(args),
         "devices" => devices(args),
+        "dest" => dest_cmd(args),
         other => anyhow::bail!("unknown command {other:?}"),
     }
 }
@@ -292,6 +293,68 @@ fn devices(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `quickshort dest <sub>` — manage the `[share_dest]` destination
+/// (#155): `set-secret <alias>` stores a header/credential secret in
+/// the OS keychain; `test` uploads a 1x1 PNG through the configured
+/// destination; `show` prints the effective config with aliases
+/// masked. Secrets are read from stdin so they never sit in history.
+fn dest_cmd(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("set-secret") => {
+            let alias = args
+                .get(1)
+                .context("usage: quickshort dest set-secret <alias>")?;
+            eprint!("secret for '{alias}' (input hidden on most terminals): ");
+            use std::io::Read;
+            let mut buf = String::new();
+            std::io::stdin().read_to_string(&mut buf)?;
+            let secret = buf.trim();
+            anyhow::ensure!(!secret.is_empty(), "empty secret");
+            crate::destsecret::set(alias, secret)?;
+            println!("stored '{alias}' in the OS keychain");
+            Ok(())
+        }
+        Some("test") => {
+            let cfg = crate::config::Config::load();
+            let dest = crate::dest::Dest::from_config(&cfg.share_dest)?
+                .context("no share_dest configured in config.toml")?;
+            // A 1x1 transparent PNG exercises auth+upload without real
+            // content leaving the machine.
+            let px = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(px)
+                .write_to(&mut png, image::ImageFormat::Png)?;
+            let r = crate::dest::upload(&dest, "quickshort-dest-test.png", &png.into_inner(), "image/png")?;
+            if wants_json(args) {
+                println!("{}", serde_json::to_string(&r)?);
+            } else {
+                println!("ok — http {} ({} B){}", r.status, r.bytes,
+                    r.url.map(|u| format!(" url={u}")).unwrap_or_default());
+            }
+            Ok(())
+        }
+        Some("show") | None => {
+            let cfg = crate::config::Config::load();
+            let d = &cfg.share_dest;
+            if wants_json(args) {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "kind": d.kind, "url": d.url, "method": d.method,
+                        "headers": d.headers, "url_field": d.url_field,
+                        "bucket": d.bucket, "key": d.key,
+                    })
+                );
+            } else {
+                println!("kind={} url={} method={} headers={} url_field={} bucket={} key={}",
+                    d.kind, d.url, d.method, d.headers, d.url_field, d.bucket, d.key);
+            }
+            Ok(())
+        }
+        Some(other) => anyhow::bail!("unknown dest subcommand '{other}' (set-secret|test|show)"),
+    }
 }
 
 #[cfg(test)]

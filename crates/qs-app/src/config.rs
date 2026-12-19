@@ -73,6 +73,34 @@ pub fn default_profiles() -> Vec<CaptureProfile> {
     ]
 }
 
+/// `[share_dest]` — a custom upload destination for Share (#155).
+/// Secrets are never stored here: `headers` values are `$alias` names
+/// resolved from the OS keychain (see `destsecret`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShareDest {
+    /// "" / "default" = built-in share worker; "webhook" | "s3".
+    #[serde(default)]
+    pub kind: String,
+    /// Webhook endpoint (https) or, for S3, unused (AWS_ENDPOINT env).
+    #[serde(default)]
+    pub url: String,
+    /// Webhook verb: "post" (multipart field `file`) or "put" (raw).
+    #[serde(default)]
+    pub method: String,
+    /// "Name:$secret_alias" pairs, comma-separated.
+    #[serde(default)]
+    pub headers: String,
+    /// Dotted JSON field to extract the public URL from the response.
+    #[serde(default)]
+    pub url_field: String,
+    /// S3 bucket + object key (`{name}` = upload filename).
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub key: String,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -137,6 +165,9 @@ pub struct Config {
     /// Share uploads to the user's own Google Drive instead of the
     /// 3-day quick-link worker (needs a build with a Drive OAuth client).
     pub share_to_drive: bool,
+    /// Custom upload destination — S3-compatible or webhook (#155).
+    #[serde(default)]
+    pub share_dest: ShareDest,
     /// Encrypt share uploads end-to-end (AES-256-GCM): the worker only
     /// ever stores ciphertext and the key travels in the URL fragment.
     #[serde(default)]
@@ -216,6 +247,7 @@ impl Default for Config {
             record_cam_corner: String::new(),
             record_cam_shape: String::new(),
             share_to_drive: false,
+            share_dest: ShareDest::default(),
             share_e2ee: false,
             share_ttl_s: 0,
             share_burn: false,
