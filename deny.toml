@@ -1,0 +1,53 @@
+# cargo-deny configuration: license policy, banned/unmaintained crates and
+# duplicate-version warnings, enforced by the audit workflow in CI.
+
+[graph]
+# Scan every target the workspace builds for: Linux is the primary target,
+# macOS/Windows crates appear in the lockfile through target-gated deps.
+all-features = false
+no-default-features = false
+
+[advisories]
+# Vulnerabilities themselves are cargo-audit's job; cargo-deny flags
+# unmaintained crates and yanked versions.
+yanked = "deny"
+unmaintained = "workspace"
+
+[licenses]
+# Permissive licenses only; strong-copyleft licenses (GPL/AGPL/LGPL) are
+# denied simply by not appearing in this allow-list.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "MPL-2.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "0BSD",
+    "MIT-0",
+    # Font licenses carried by egui's bundled fonts.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    # NCSA (libfuzzer-sys via afl deps) and CDLA-Permissive (webpki-roots)
+    # are permissive licenses without copyleft.
+    "NCSA",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+# workspace-inherited versions (`dep.workspace = true`) report as wildcards
+# at the member level, so this check stays advisory-only for this repo.
+wildcards = "warn"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

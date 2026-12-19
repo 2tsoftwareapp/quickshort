@@ -8,10 +8,17 @@ on:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   push:
     branches: [main]
-    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "deny.toml", ".github/workflows/audit.yml"]
   pull_request:
-    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "deny.toml", ".github/workflows/audit.yml"]
   workflow_dispatch:
+
+# audit-check creates a check run on push/schedule events, which the default
+# read-only token may not do on this repository. Least privilege: read the
+# code, write only check results.
+permissions:
+  contents: read
+  checks: write
 
 jobs:
   cargo-audit:
@@ -21,3 +28,13 @@ jobs:
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # License policy, yanked/unmaintained crates, duplicate versions and
+  # registry-source restrictions, all configured in deny.toml.
+  cargo-deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories bans licenses sources
