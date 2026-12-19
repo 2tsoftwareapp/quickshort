@@ -39,6 +39,10 @@ pub struct RecOpts {
     /// the camera can't be opened the recording silently goes ahead
     /// without it.
     pub cam: Option<qs_capture::bubble::Bubble>,
+    /// Bake keystroke pills bottom-center (macOS; #158).
+    pub keyhud: bool,
+    /// keyhud labels every key, not just modifier combos.
+    pub keyhud_all: bool,
 }
 
 impl Default for RecOpts {
@@ -51,6 +55,8 @@ impl Default for RecOpts {
             sysaudio: false,
             clicks: true,
             cam: None,
+            keyhud: false,
+            keyhud_all: false,
         }
     }
 }
@@ -95,6 +101,8 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
     // the recording continues bubble-free instead of failing.
     let cam = opts.cam.and_then(|_| qs_capture::cam::Cam::start(None));
     let bubble = opts.cam.filter(|_| cam.is_some());
+    // Keystroke HUD (#158): a None monitor just leaves frames untouched.
+    let keyhud = opts.keyhud.then(|| crate::keyhud::start(opts.keyhud_all));
     let rx = live.frames();
 
     let mut first = None;
@@ -127,6 +135,9 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
                 }
                 if let (Some(b), Some(c)) = (bubble, cam.as_ref().and_then(|c| c.latest())) {
                     qs_capture::bubble::draw(&mut f, &c, &b);
+                }
+                if let Some(h) = &keyhud {
+                    crate::keyhud::draw(&mut f, h);
                 }
                 if first.is_none() {
                     first = Some(f.clone());

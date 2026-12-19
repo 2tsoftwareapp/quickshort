@@ -22,6 +22,7 @@ mod hotkey_linux;
 mod ipc_linux;
 #[cfg(target_os = "linux")]
 mod linux_notify;
+mod keyhud;
 mod oneshot;
 mod mcp;
 mod dest;
