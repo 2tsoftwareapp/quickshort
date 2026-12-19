@@ -139,6 +139,12 @@ fn redact_license_keys(line: &str) -> String {
         let bytes = rest.as_bytes();
         let mut found: Option<(usize, usize)> = None;
         for start in 0..bytes.len() {
+            // Byte-wise scanning can land mid-codepoint in non-ASCII text
+            // (log lines carry em-dashes and the like) — slicing there
+            // panics, and key material is pure ASCII anyway.
+            if !rest.is_char_boundary(start) {
+                continue;
+            }
             if start > 0 && is_keyish(bytes[start - 1]) {
                 continue; // inside a longer word — not a key boundary
             }
@@ -178,6 +184,20 @@ fn is_keyish(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_text_never_panics_and_survives() {
+        // Regression: byte-wise license-key scanning used to slice at
+        // non-char boundaries — any log line with an em-dash or accented
+        // text crashed the whole app inside the logger.
+        let line = "config migrated — backup at /tmp/cấu hình/config.toml ✓ done";
+        assert_eq!(redact(line), line);
+        // A real key surrounded by multibyte text is still caught.
+        let keyed = "x — ABCD1EFG2HJK3-LMN4OPQ5RST6-UVW7XYZ8ABC9 end";
+        let out = redact(keyed);
+        assert!(out.contains("<license-key>"), "{out}");
+        assert!(out.starts_with("x — "), "{out}");
+    }
 
     #[test]
     fn e2ee_fragment_is_redacted() {
