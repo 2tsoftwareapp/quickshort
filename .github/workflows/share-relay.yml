@@ -1,0 +1,57 @@
+# Share-relay worker: unit/integration tests on every change, and a
+# guarded deployment path. Deploys are manual-only (workflow_dispatch)
+# because the worker is production infrastructure shared by every
+# released client — an automatic deploy on merge would ship untested
+# abuse-control changes to all users at once.
+name: share relay
+
+on:
+  push:
+    branches: [main]
+    paths: ['relay/share/**', '.github/workflows/share-relay.yml']
+  pull_request:
+    paths: ['relay/share/**', '.github/workflows/share-relay.yml']
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy to production after tests pass'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: worker unit tests
+        working-directory: relay/share
+        run: node --version && npm test
+
+  deploy:
+    # Manual dispatch with deploy=true only. The environment carries the
+    # CLOUDFLARE_API_TOKEN secret and can carry required reviewers, so a
+    # production deploy always waits for an explicit approval.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: share-relay-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: relay/share
+          command: deploy
+      - name: smoke test live worker
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://share.2tsoftware.app/healthz)
+            if [ "$code" = "200" ]; then echo "healthz ok"; exit 0; fi
+            echo "attempt $i: HTTP $code — waiting for deploy propagation"
+            sleep 5
+          done
+          echo "worker did not become healthy after deploy" >&2
+          exit 1
