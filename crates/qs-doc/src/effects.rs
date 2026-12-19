@@ -177,11 +177,17 @@ pub enum Anchor {
     BottomRight,
 }
 
-/// Text stamped over the oriented content. `font_scale` multiplies a 24px base.
+/// Text stamped over the oriented content. `font_scale` multiplies a 24px
+/// base. `image` optionally stamps a PNG/JPEG logo instead of (or in
+/// addition to) text — scaled by `font_scale` × its natural pixel size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatermarkEffect {
     pub text: String,
+    /// Path to a logo image — never a data URL, so .qsdoc stays portable
+    /// text; a missing/stale path just skips the logo.
+    #[serde(default)]
+    pub image: String,
     pub anchor: Anchor,
     pub opacity: f32,
     pub font_scale: f32,
@@ -191,6 +197,7 @@ impl Default for WatermarkEffect {
     fn default() -> Self {
         Self {
             text: String::new(),
+            image: String::new(),
             anchor: Anchor::BottomRight,
             opacity: 0.5,
             font_scale: 1.0,

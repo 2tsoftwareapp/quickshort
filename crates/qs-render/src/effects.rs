@@ -84,17 +84,39 @@ fn tear(img: &mut RgbaImage, e: &qs_doc::EdgeEffect, scale: f32) {
 }
 
 fn stamp(img: &mut RgbaImage, wm: &qs_doc::WatermarkEffect, scale: f32) {
-    if wm.text.is_empty() || wm.opacity <= 0.0 {
+    if wm.opacity <= 0.0 {
         return;
     }
     use ab_glyph::{point, Font, ScaleFont};
     use qs_doc::Anchor::*;
-    let px = 24.0 * wm.font_scale;
-    let style = qs_doc::TextStyle { px, ..Default::default() };
-    let lay = crate::text::layout(&wm.text, &style, None);
-    let (bw, bh) = (lay.width * scale, lay.height * scale);
     let margin = 8.0 * scale;
     let (iw, ih) = (img.width() as f32, img.height() as f32);
+
+    // Optional logo block — scaled natural size × font_scale, stacked
+    // above the text line inside the same anchor.
+    let logo = if wm.image.is_empty() {
+        None
+    } else {
+        image::open(&wm.image).ok().map(|l| {
+            let w = (l.width() as f32 * wm.font_scale * scale).max(1.0).round() as u32;
+            let h = (l.height() as f32 * wm.font_scale * scale).max(1.0).round() as u32;
+            image::imageops::resize(&l.to_rgba8(), w, h, image::imageops::FilterType::Lanczos3)
+        })
+    };
+    let lay = if wm.text.is_empty() {
+        None
+    } else {
+        let px = 24.0 * wm.font_scale;
+        let style = qs_doc::TextStyle { px, ..Default::default() };
+        Some((px, crate::text::layout(&wm.text, &style, None)))
+    };
+    let (lw, lh) = logo.as_ref().map_or((0.0, 0.0), |l| (l.width() as f32, l.height() as f32));
+    let (tw, th) = lay.as_ref().map_or((0.0, 0.0), |(_, l)| (l.width * scale, l.height * scale));
+    if lw <= 0.0 && tw <= 0.0 {
+        return;
+    }
+    let gap = if lw > 0.0 && th > 0.0 { 4.0 * scale } else { 0.0 };
+    let (bw, bh) = (lw.max(tw), lh + gap + th);
     let x = match wm.anchor {
         TopLeft | Left | BottomLeft => margin,
         Top | Center | Bottom => (iw - bw) / 2.0,
@@ -105,8 +127,37 @@ fn stamp(img: &mut RgbaImage, wm: &qs_doc::WatermarkEffect, scale: f32) {
         Left | Center | Right => (ih - bh) / 2.0,
         _ => ih - bh - margin,
     };
+    if let Some(l) = &logo {
+        let lx = x + (bw - lw) / 2.0;
+        for py in 0..l.height() {
+            for px_ in 0..l.width() {
+                let (xx, yy) = (lx as i32 + px_ as i32, y as i32 + py as i32);
+                if xx < 0 || yy < 0 || xx >= img.width() as i32 || yy >= img.height() as i32 {
+                    continue;
+                }
+                let s = l.get_pixel(px_, py);
+                let a = (s[3] as f32 / 255.0 * wm.opacity).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    continue;
+                }
+                let p = img.get_pixel_mut(xx as u32, yy as u32);
+                let da = p[3] as f32 / 255.0;
+                let oa = a + da * (1.0 - a);
+                if oa <= 0.0 {
+                    continue;
+                }
+                for k in 0..3 {
+                    p[k] = ((s[k] as f32 * a + p[k] as f32 * da * (1.0 - a)) / oa).round() as u8;
+                }
+                p[3] = (oa * 255.0).round() as u8;
+            }
+        }
+    }
+    let Some((px, lay)) = lay else { return };
     let (sr, sg, sb) = ((wm.color >> 16) as u8, (wm.color >> 8) as u8, wm.color as u8);
     let strength = wm.opacity * (wm.color >> 24) as f32 / 255.0;
+    // the text block sits under the logo inside the anchored band
+    let (tx, ty) = (x + (bw - tw) / 2.0, y + lh + gap);
     crate::text::with_font(px, false, qs_doc::FontFamily::Sans, |f| {
         let sc = f.as_scaled(px);
         for l in &lay.lines {
@@ -117,7 +168,7 @@ fn stamp(img: &mut RgbaImage, wm: &qs_doc::WatermarkEffect, scale: f32) {
                 if let Some(p) = prev {
                     pen += sc.kern(p, id);
                 }
-                let at = point(x + pen * scale, y + lay.ascent * scale);
+                let at = point(tx + pen * scale, ty + lay.ascent * scale);
                 if let Some(og) = f.outline_glyph(id.with_scale_and_position(px * scale, at)) {
                     let bb = og.px_bounds();
                     og.draw(|gx, gy, cov| {

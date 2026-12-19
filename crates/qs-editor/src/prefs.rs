@@ -30,6 +30,11 @@ pub struct AppPrefs {
     pub ocr_lang: String,
     /// Saved default watermark text so toggling Watermark on pre-fills it.
     pub watermark_text: String,
+    /// Full last-used watermark config as a JSON blob — anchor, opacity,
+    /// scale, color and logo survive toggling the effect off (#157:
+    /// "toggled off in one click without losing saved settings").
+    #[serde(default)]
+    pub watermark_cfg: String,
     /// "Search inside captures" — the Library OCRs each capture in the
     /// background into a full-text index the search field also queries.
     /// Off by default: indexing a large library takes a while the first time.
@@ -47,6 +52,7 @@ impl Default for AppPrefs {
             save_dir: None,
             ocr_lang: "auto".into(),
             watermark_text: String::new(),
+            watermark_cfg: String::new(),
             index_text: false,
         }
     }
@@ -91,6 +97,32 @@ impl AppPrefs {
         qs_core::config::update(
             &qs_core::config::path(),
             &std::collections::BTreeMap::from([("watermark_text", text)]),
+        )
+    }
+
+    /// The watermark config to seed when the user toggles the effect on —
+    /// the full last-used settings when present, else a default seeded
+    /// with the legacy saved text.
+    pub fn saved_watermark(&self) -> qs_doc::WatermarkEffect {
+        if let Ok(w) = serde_json::from_str::<qs_doc::WatermarkEffect>(&self.watermark_cfg) {
+            return w;
+        }
+        qs_doc::WatermarkEffect {
+            text: self.watermark_text.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Persist the whole watermark config (as JSON under `watermark_cfg`)
+    /// so toggling the effect off loses nothing.
+    pub fn save_watermark_cfg(w: &qs_doc::WatermarkEffect) -> std::io::Result<()> {
+        let json = serde_json::to_string(w).unwrap_or_default();
+        qs_core::config::update(
+            &qs_core::config::path(),
+            &std::collections::BTreeMap::from([
+                ("watermark_cfg", json.as_str()),
+                ("watermark_text", w.text.as_str()),
+            ]),
         )
     }
 

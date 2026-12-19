@@ -740,10 +740,17 @@ fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, prefs: &mut crate::prefs::
         }
         let mut wm_on = effects.watermark.is_some();
         if components::switch_row(ui, &mut wm_on, "Watermark") {
-            effects.watermark = wm_on.then(|| qs_doc::WatermarkEffect {
-                text: prefs.watermark_text.clone(),
-                ..Default::default()
-            });
+            if wm_on {
+                // restore the full last-used config — the switch loses nothing
+                effects.watermark = Some(prefs.saved_watermark());
+            } else if let Some(w) = effects.watermark.take() {
+                if let Err(error) = crate::prefs::AppPrefs::save_watermark_cfg(&w) {
+                    log::warn!("could not save watermark settings: {error}");
+                } else {
+                    prefs.watermark_cfg = serde_json::to_string(&w).unwrap_or_default();
+                    prefs.watermark_text.clone_from(&w.text);
+                }
+            }
         }
         if let Some(w) = &mut effects.watermark {
             components::effect_group(ui, |ui| {
@@ -765,6 +772,28 @@ fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, prefs: &mut crate::prefs::
                         }
                     }
                 }
+                components::prop_row(ui, "Logo", true, |ui| {
+                    if w.image.is_empty() {
+                        ui.weak("none");
+                    } else {
+                        let name = std::path::Path::new(&w.image)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&w.image);
+                        ui.label(egui::RichText::new(name).small());
+                        if ui.small_button("×").on_hover_text("Remove logo").clicked() {
+                            w.image.clear();
+                        }
+                    }
+                    if ui.small_button("Choose…").on_hover_text("PNG or JPEG logo").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
+                            .pick_file()
+                        {
+                            w.image = p.display().to_string();
+                        }
+                    }
+                });
                 components::prop_row(ui, "Position", true, |ui| {
                     egui::ComboBox::from_id_salt("effect_watermark_pos")
                         .width(108.0)
