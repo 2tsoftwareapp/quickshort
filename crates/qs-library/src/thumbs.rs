@@ -155,6 +155,14 @@ mod tests {
         assert_eq!(fit_within((0, 0), (120, 76)), (1, 1));
     }
 
+    /// The cache tests share one env-var dir and the global DECODES
+    /// counter — running them in parallel lets one test's writes fail
+    /// the other's entry-count/decode asserts. Serialize them.
+    fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn test_cache_dir() -> &'static Path {
         use std::sync::OnceLock;
         static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -169,6 +177,7 @@ mod tests {
 
     #[test]
     fn a_thumbnail_is_written_to_disk_and_reused() {
+        let _lock = cache_lock();
         let cache = test_cache_dir();
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("shot.png");
@@ -190,6 +199,7 @@ mod tests {
 
     #[test]
     fn a_changed_source_produces_a_new_entry() {
+        let _lock = cache_lock();
         test_cache_dir();
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("shot.png");

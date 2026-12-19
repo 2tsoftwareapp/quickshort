@@ -111,8 +111,14 @@ pub struct Config {
     /// Record the microphone into the mp4 (macOS/Linux; ffmpeg needs
     /// the OS's mic permission).
     pub record_mic: bool,
+    /// Mic source: "" = platform default; otherwise an id from
+    /// `quickshort devices` (avfoundation index on macOS, pulse source
+    /// name on Linux).
+    #[serde(default)]
+    pub record_mic_device: String,
     /// Record system audio into the mp4 (Linux: PulseAudio/PipeWire
-    /// monitor of the default sink). macOS/Windows unsupported for now.
+    /// monitor of the default sink; macOS: ScreenCaptureKit audio tap;
+    /// Windows unsupported for now).
     #[serde(default)]
     pub record_sysaudio: bool,
     /// Draw a ring at each click in recordings (macOS 15+; ignored
@@ -203,6 +209,7 @@ impl Default for Config {
             record_size: "native".into(),
             index_text: false,
             record_mic: false,
+            record_mic_device: String::new(),
             record_sysaudio: false,
             record_clicks: true,
             record_cam: false,
