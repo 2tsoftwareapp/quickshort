@@ -295,12 +295,38 @@ impl Config {
     }
 
     pub fn load() -> Self {
+        Self::load_with_status().0
+    }
+
+    /// Load the config plus user-actionable startup warnings.
+    ///
+    /// Migration runs first (backing up the legacy file); a malformed
+    /// config is never overwritten — the app boots on defaults and the
+    /// warning tells the user exactly where the TOML error is. Unknown
+    /// keys are logged once: they are how a hand-edit typo like
+    /// `recrod_fps` otherwise silently does nothing.
+    pub fn load_with_status() -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        match qs_core::config::migrate(&Self::path()) {
+            Ok(Some(backup)) => {
+                log::info!("config migrated to current schema; backup at {}", backup.display());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("config migration: {error}");
+                warnings.push(format!("{error}"));
+            }
+        }
+        warn_unknown_keys();
         let cfg = Self::read().unwrap_or_else(|error| {
             log::warn!("config read: {error}");
+            warnings.push(format!(
+                "config.toml could not be parsed ({error}) — running on defaults; the file was left untouched"
+            ));
             Self::default()
         });
         cfg.apply_appearance();
-        cfg
+        (cfg, warnings)
     }
 
     pub fn apply_appearance(&self) {
@@ -512,6 +538,14 @@ fn luminance(r: f64, g: f64, b: f64) -> f64 {
         }
     }
     0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// Log every key present in config.toml that this build does not know.
+/// Deliberately warn-only: keys written by a newer build must survive.
+fn warn_unknown_keys() {
+    for key in qs_core::config::unknown_keys(&Config::path(), &Config::default()) {
+        log::warn!("config.toml: unknown key `{key}` — typo or written by a newer build?");
+    }
 }
 
 #[cfg(test)]
