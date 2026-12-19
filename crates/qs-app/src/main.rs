@@ -146,7 +146,8 @@ fn main() -> Result<()> {
         let Some(_guard) = app_lock()? else {
             return Ok(());
         };
-        return host::run(config::Config::load());
+        let (cfg, warnings) = config::Config::load_with_status();
+        return host::run(cfg, warnings);
     }
     run_one_shot(args)
 }

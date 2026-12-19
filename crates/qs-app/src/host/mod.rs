@@ -69,7 +69,7 @@ pub(crate) enum HostEvent {
 }
 
 /// Run the resident tray app. Blocks until Quit.
-pub fn run(cfg: Config) -> Result<()> {
+pub fn run(cfg: Config, startup_warnings: Vec<String>) -> Result<()> {
     let el = EventLoop::<HostEvent>::with_user_event().build()?;
     el.set_control_flow(ControlFlow::Wait);
     let proxy = el.create_proxy();
@@ -98,7 +98,7 @@ pub fn run(cfg: Config) -> Result<()> {
         }
     })));
 
-    let mut host = Host::new(cfg, proxy);
+    let mut host = Host::new(cfg, proxy, startup_warnings);
     el.run_app(&mut host)?;
     Ok(())
 }
@@ -154,6 +154,8 @@ struct Host {
     /// a card share. Loaded lazily, flushed after every mutation.
     shares: crate::share::ShareStore,
     /// The link the open card just minted — what its Revoke pill kills.
+    startup_warnings: Vec<String>,
+    startup_warnings_shown: bool,
     card_share: Option<crate::share::ShareEntry>,
 }
 
@@ -170,7 +172,7 @@ struct RecState {
 }
 
 impl Host {
-    fn new(cfg: Config, proxy: EventLoopProxy<HostEvent>) -> Self {
+    fn new(cfg: Config, proxy: EventLoopProxy<HostEvent>, startup_warnings: Vec<String>) -> Self {
         Self {
             cfg,
             proxy,
@@ -196,6 +198,8 @@ impl Host {
             share: None,
             shares: crate::share::ShareStore::load(),
             card_share: None,
+            startup_warnings,
+            startup_warnings_shown: false,
         }
     }
 
@@ -454,6 +458,28 @@ impl ApplicationHandler<HostEvent> for Host {
             .unwrap_or(0);
         if self.cfg.auto_update && now.saturating_sub(self.cfg.last_update_check) > 24 * 3600 {
             self.check_updates(_el, false);
+        }
+
+        // Config problems surfaced at load time become a visible toast now
+        // that an event loop exists — before this point there is nowhere to
+        // show them. `resumed` fires once on startup on every platform we
+        // target.
+        if !self.startup_warnings_shown && !self.startup_warnings.is_empty() {
+            self.startup_warnings_shown = true;
+            let warnings = std::mem::take(&mut self.startup_warnings);
+            let msg = if warnings.len() == 1 {
+                warnings.into_iter().next().unwrap()
+            } else {
+                format!(
+                    "{} — and {} more config warnings (see log)",
+                    warnings[0],
+                    warnings.len() - 1
+                )
+            };
+            match crate::toast::Toast::open(_el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+                Ok(t) => self.toast = Some(t),
+                Err(e) => log::warn!("config warning toast: {e:#}"),
+            }
         }
     }
 
