@@ -5,7 +5,8 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSScreen, NSScreenSaverWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSRunningApplication, NSScreen, NSScreenSaverWindowLevel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWorkspace,
 };
 use objc2_foundation::NSString;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -25,6 +26,28 @@ pub fn prepare_overlay_window(win: &Window, m: &MonitorHandle) {
         return;
     };
     let ns_win: &NSWindow = &ns_win;
+
+    // The app runs as an accessory (LSUIElement menu-bar agent), so it
+    // is never the active application when the hotkey fires — and key
+    // windows only exist for the active application. Without this the
+    // overlay renders but every keystroke (Esc, action keys, undo) is
+    // delivered to whatever app was focused before. `with_active` and
+    // user-attention requests cannot cross that line; only activating
+    // the application can. `activate` needs macOS 14 — the deployment
+    // target exactly. The frontmost app is remembered first so
+    // `yield_activation` can hand focus back when the overlay closes.
+    if let Some(mtm) = MainThreadMarker::new() {
+        // One window spawns per monitor: only the first capture is the
+        // user's app — by the second, we are already frontmost, and a
+        // None must not clobber the real capture.
+        let prev = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .filter(|app| app.bundleIdentifier().is_none_or(|id| id.to_string() != "ai.quickshort"));
+        if let Some(app) = prev {
+            *PREV_FRONTMOST.lock().unwrap() = Some(app);
+        }
+        NSApplication::sharedApplication(mtm).activate();
+    }
 
     ns_win.setLevel(NSScreenSaverWindowLevel);
     ns_win.setCollectionBehavior(
@@ -50,5 +73,23 @@ pub fn prepare_overlay_window(win: &Window, m: &MonitorHandle) {
             ns_win.setFrame_display(screen.frame(), true);
             break;
         }
+    }
+}
+
+/// The app that was frontmost when the overlay activated ours — the
+/// one the user was working in and expects keystrokes to return to.
+static PREV_FRONTMOST: std::sync::Mutex<Option<objc2::rc::Retained<NSRunningApplication>>> =
+    std::sync::Mutex::new(None);
+
+/// Hand activation back after the overlay closes — see the `activate`
+/// call in `prepare_overlay_window`. `NSApplication::deactivate` only
+/// *offers* to resign activation and keeps the windowless agent in
+/// front in practice, so the previously frontmost app is re-activated
+/// explicitly; without this every keystroke after a capture falls into
+/// the void until the user clicks their own window.
+pub fn yield_activation() {
+    let prev = PREV_FRONTMOST.lock().unwrap().take();
+    if let Some(app) = prev {
+        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
     }
 }
