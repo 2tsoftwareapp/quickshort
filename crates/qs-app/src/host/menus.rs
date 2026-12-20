@@ -116,6 +116,7 @@ impl Host {
             true,
             &self.cfg.popup_pos,
             crate::dest::config_label(&self.cfg.share_dest).map(str::to_string),
+            self.proxy.clone(),
         ) {
             Ok(c) => self.card = Some(c),
             Err(e) => {
@@ -227,7 +228,7 @@ impl Host {
         }
         if pin {
             if let Some(c) = &self.card {
-                match Pin::open(el, c.image()) {
+                match Pin::open(el, c.image(), self.proxy.clone()) {
                     Ok(p) => self.pins.push(p),
                     Err(e) => log::warn!("pin: {e:#}"),
                 }

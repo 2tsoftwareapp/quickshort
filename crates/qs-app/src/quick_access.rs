@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::settings::system_font;
@@ -169,6 +169,10 @@ pub struct QuickAccess {
     surf: Surface<Rc<Window>, Rc<Window>>,
     img: RgbaImage,
     st: CardState,
+    a11y: Option<accesskit_winit::Adapter>,
+    a11y_active: bool,
+    /// AccessKit must attach before the first show — visible on first pump
+    show_after_init: bool,
 }
 
 impl QuickAccess {
@@ -178,7 +182,7 @@ impl QuickAccess {
     /// `[share_dest]` — when set, right-clicking Share pops a
     /// destination picker.
     #[allow(clippy::too_many_arguments)]
-    pub fn open(
+    pub fn open<T: From<accesskit_winit::Event> + Send + 'static>(
         el: &ActiveEventLoop,
         img: RgbaImage,
         msg: &str,
@@ -187,14 +191,19 @@ impl QuickAccess {
         pin: bool,
         pos: &str,
         alt_dest: Option<String>,
+        proxy: EventLoopProxy<T>,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
             .with_transparent(crate::widgets::popup_transparent())
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(LogicalSize::new(W, H));
+            .with_inner_size(LogicalSize::new(W, H))
+            .with_title("Capture actions")
+            // AccessKit must attach before the window is first shown.
+            .with_visible(false);
         let win = Rc::new(el.create_window(attrs).context("card window")?);
+        let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         crate::widgets::round_window(&win, crate::widgets::popup_radius(qs_theme::radius::XL));
         crate::widgets::place_popup(&win, el, pos, W, H);
         let surf = SbContext::new(win.clone())
@@ -218,6 +227,9 @@ impl QuickAccess {
             img,
             win,
             surf,
+            a11y: Some(a11y),
+            a11y_active: false,
+            show_after_init: true,
         })
     }
 
@@ -275,6 +287,10 @@ impl QuickAccess {
 
     /// Host's `about_to_wait` hook — `None` means the card expired.
     pub fn pump(&mut self) -> Option<Instant> {
+        if self.show_after_init {
+            self.show_after_init = false;
+            self.win.set_visible(true);
+        }
         if Instant::now() >= self.st.deadline {
             return None;
         }
@@ -285,6 +301,9 @@ impl QuickAccess {
 
     /// Route a window event; `Some(action)` means the host should act on it.
     pub fn window_event(&mut self, ev: WindowEvent) -> Option<QaAction> {
+        if let Some(a11y) = &mut self.a11y {
+            a11y.process_event(&self.win, &ev);
+        }
         match ev {
             WindowEvent::CloseRequested => Some(QaAction::Close),
             WindowEvent::RedrawRequested => {
@@ -365,6 +384,116 @@ impl QuickAccess {
         }
     }
 
+    /// VoiceOver/AT actions — node ids mirror the mouse hit-test's
+    /// targets. Returns exactly what a click would have returned.
+    pub fn accesskit_event(&mut self, ev: accesskit_winit::WindowEvent) -> Option<QaAction> {
+        use crate::a11y::{classify, A11yInput};
+        match classify(ev) {
+            A11yInput::Activated => {
+                self.a11y_active = true;
+                self.win.request_redraw();
+                None
+            }
+            A11yInput::Deactivated => {
+                self.a11y_active = false;
+                None
+            }
+            A11yInput::Focus | A11yInput::Ignore => None,
+            A11yInput::Click(id) => self.a11y_click(id),
+        }
+    }
+
+    fn a11y_click(&mut self, id: accesskit::NodeId) -> Option<QaAction> {
+        match id.0 {
+            CLOSE_ID => return Some(QaAction::Close),
+            THUMB_ID => return Some(QaAction::Edit),
+            SHARE_DEST_ID => {
+                self.st.share_menu = false;
+                self.win.request_redraw();
+                if !self.st.sharing && !self.st.shared {
+                    return Some(QaAction::Share);
+                }
+            }
+            SHARE_BUILTIN_ID => {
+                self.st.share_menu = false;
+                self.win.request_redraw();
+                if !self.st.sharing && !self.st.shared {
+                    return Some(QaAction::ShareBuiltin);
+                }
+            }
+            n if (PILL_BASE..PILL_BASE + self.st.btns.len() as u64).contains(&n) => {
+                let i = (n - PILL_BASE) as usize;
+                // same double-upload guard the mouse path enforces
+                if matches!(self.st.btns[i], Btn::Share) && self.st.sharing {
+                    return None;
+                }
+                if self.st.share_menu {
+                    self.st.share_menu = false;
+                    self.win.request_redraw();
+                }
+                return Some(self.st.btns[i].action(self.st.saved.is_some(), self.st.shared));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Publish the control tree after a draw — the card repaints at ~8Hz
+    /// for its countdown strip, but AccessKit drops unchanged nodes, so
+    /// the cost is one small tree build per tick while a reader is on.
+    fn update_accessibility(&mut self) {
+        if !self.a11y_active {
+            return;
+        }
+        let update = self.tree();
+        if let Some(a11y) = &mut self.a11y {
+            a11y.update_if_active(|| update);
+        }
+    }
+
+    fn tree(&self) -> accesskit::TreeUpdate {
+        use crate::a11y::{popup_tree, Control};
+        let mut controls = vec![
+            Control::text(STATUS_ID, self.st.msg.clone(), (MSG_X, 10.0, MSG_W, 48.0)),
+            Control::button(THUMB_ID, "Open capture in editor", (12.0, (H - THUMB as f64) / 2.0, THUMB as f64, THUMB as f64)),
+        ];
+        for (i, b) in self.st.btns.iter().enumerate() {
+            let label = b.label(self.st.saved.is_some(), self.st.shared);
+            let desc = match b {
+                Btn::Copy => "Copy the capture image to the clipboard",
+                Btn::SaveOrReveal if self.st.saved.is_some() => "Open the saved capture",
+                Btn::SaveOrReveal => "Save the capture to disk",
+                Btn::Share if self.st.shared => "Revoke the shared link",
+                Btn::Share if self.st.sharing => "Share upload in progress",
+                Btn::Share => "Share the capture as a link",
+                Btn::Beautify => "Add padding, gradient and shadow",
+                Btn::Pin => "Float the capture in an always-on-top window",
+                Btn::Trim => "Trim the recording in the editor",
+                Btn::CopyFile => "Copy the video file to the clipboard",
+            };
+            let full = if matches!(b, Btn::Share) && self.st.sharing {
+                format!("{label} — upload in progress")
+            } else {
+                label.to_string()
+            };
+            controls.push(Control::button(PILL_BASE + i as u64, full, b.rect()).described(desc));
+        }
+        controls.push(
+            Control::button(CLOSE_ID, "Dismiss capture card", (W - 35.0, 5.0, 18.0, 18.0)),
+        );
+        if self.st.share_menu {
+            let (mx, my, mw, _) = CardState::share_menu_rect();
+            let dest = self.st.alt_dest.clone().unwrap_or_else(|| "configured destination".into());
+            controls.push(
+                Control::button(SHARE_DEST_ID, format!("Share via {dest}"), (mx, my + 2.0, mw, 28.0)),
+            );
+            controls.push(
+                Control::button(SHARE_BUILTIN_ID, "Share via quick link", (mx, my + 30.0, mw, 28.0)),
+            );
+        }
+        popup_tree(&self.win, "Capture saved", &controls)
+    }
+
     fn draw(&mut self) {
         let size = self.win.inner_size();
         let (sw, sh) = match (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
@@ -382,6 +511,7 @@ impl QuickAccess {
         let scale = self.win.scale_factor();
         self.st.render(&mut buf, sw, sh, scale);
         let _ = buf.present();
+        self.update_accessibility();
     }
 }
 
@@ -598,6 +728,12 @@ pub fn standalone(
 
     enum Ev {
         ShareDone(Result<crate::share::SharedLink, String>),
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for Ev {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            Ev::AccessKit(ev)
+        }
     }
     struct Run {
         card: Option<QuickAccess>,
@@ -623,6 +759,7 @@ pub fn standalone(
                 "top-right",
                 crate::dest::config_label(&crate::config::Config::load().share_dest)
                     .map(str::to_string),
+                self.proxy.clone(),
             ) {
                 Ok(c) => self.card = Some(c),
                 Err(e) => {
@@ -640,9 +777,59 @@ pub fn standalone(
                 self.card = None;
                 return;
             }
-            let (Some(act), Some(c)) = (act, &mut self.card) else {
+            if let Some(act) = act {
+                self.card_action(act);
+            }
+        }
+        fn user_event(&mut self, _el: &ActiveEventLoop, ev: Ev) {
+            match ev {
+                Ev::ShareDone(res) => {
+                    let Some(c) = &mut self.card else { return };
+                    c.set_sharing(false);
+                    match res {
+                        Ok(l) => {
+                            crate::actions::copy_text(&l.url, self.wait);
+                            c.notify(&format!(
+                                "Link copied — {}", l.note()
+                            ));
+                        }
+                        Err(e) => c.notify(&format!("Share failed: {e}")),
+                    }
+                }
+                Ev::AccessKit(ev) => {
+                    let matches = self
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| c.win_id() == ev.window_id);
+                    if matches {
+                        let act = self
+                            .card
+                            .as_mut()
+                            .unwrap()
+                            .accesskit_event(ev.window_event);
+                        if let Some(act) = act {
+                            self.card_action(act);
+                        }
+                    }
+                }
+            }
+        }
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            match self.card.as_mut().and_then(|c| c.pump()) {
+                Some(wake) => el.set_control_flow(ControlFlow::WaitUntil(wake)),
+                None => el.exit(),
+            }
+        }
+    }
+    impl Run {
+        fn card_action(&mut self, act: QaAction) {
+            // Close arrives here from the accessibility path — the mouse
+            // path intercepts it earlier, but both must be safe
+            if matches!(act, QaAction::Close) {
+                self.card = None;
                 return;
-            };
+            }
+            let Some(c) = &mut self.card else { return };
             match act {
                 QaAction::Copy => {
                     crate::actions::copy_image(c.image(), self.wait);
@@ -679,6 +866,7 @@ pub fn standalone(
                         crate::actions::open_editor(&p);
                     }
                 }
+                QaAction::Close => {}
                 QaAction::Share | QaAction::ShareBuiltin | QaAction::Revoke => {
                     // one-shot keeps no revoke ledger — Share is all it
                     // offers; Revoke can't be produced (shared stays false)
@@ -695,27 +883,6 @@ pub fn standalone(
                         let _ = px.send_event(Ev::ShareDone(res));
                     });
                 }
-                QaAction::Close => unreachable!(),
-            }
-        }
-        fn user_event(&mut self, _el: &ActiveEventLoop, ev: Ev) {
-            let Ev::ShareDone(res) = ev;
-            let Some(c) = &mut self.card else { return };
-            c.set_sharing(false);
-            match res {
-                Ok(l) => {
-                    crate::actions::copy_text(&l.url, self.wait);
-                    c.notify(&format!(
-                        "Link copied — {}", l.note()
-                    ));
-                }
-                Err(e) => c.notify(&format!("Share failed: {e}")),
-            }
-        }
-        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-            match self.card.as_mut().and_then(|c| c.pump()) {
-                Some(wake) => el.set_control_flow(ControlFlow::WaitUntil(wake)),
-                None => el.exit(),
             }
         }
     }
@@ -756,6 +923,13 @@ fn make_thumb(img: &RgbaImage) -> Vec<u32> {
     }
     t
 }
+
+const STATUS_ID: u64 = 2;
+const THUMB_ID: u64 = 3;
+const CLOSE_ID: u64 = 4;
+const PILL_BASE: u64 = 10;
+const SHARE_DEST_ID: u64 = 20;
+const SHARE_BUILTIN_ID: u64 = 21;
 
 #[cfg(test)]
 mod tests {

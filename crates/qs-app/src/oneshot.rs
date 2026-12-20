@@ -34,6 +34,13 @@ enum Ev {
     /// Card-share pre-scan found sensitive data — the warning dialog runs
     /// on the loop; the image comes back so a confirmed share can use it.
     ShareGate(RgbaImage, Vec<crate::safe_share::Hit>),
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for Ev {
+    fn from(ev: accesskit_winit::Event) -> Self {
+        Ev::AccessKit(ev)
+    }
 }
 
 struct Run {
@@ -77,6 +84,60 @@ struct RecState {
     gen: u64,
 }
 
+impl Run {
+    /// Recording-bar action from either input path — the control flags
+    /// are what the worker watches.
+    fn rec_action(&mut self, act: crate::recstop::RecAction) {
+        let Some(r) = &mut self.rec else { return };
+        match act {
+            crate::recstop::RecAction::Stop => {
+                r.ctl.stop.store(true, Ordering::Relaxed);
+                self.rec = None;
+            }
+            crate::recstop::RecAction::Cancel => {
+                r.ctl.cancel.store(true, Ordering::Relaxed);
+                self.rec = None;
+            }
+            crate::recstop::RecAction::PauseToggle => {
+                let paused = r.ctl.pause.fetch_xor(true, Ordering::Relaxed);
+                r.ui.set_paused(!paused);
+            }
+            crate::recstop::RecAction::Restart => {
+                r.ctl.cancel.store(true, Ordering::Relaxed);
+                r.ctl = crate::record::RecCtl::new();
+                r.started = false;
+                r.ui.back_to_countdown();
+                self.next_rec_gen += 1;
+                r.gen = self.next_rec_gen;
+            }
+            crate::recstop::RecAction::None => {}
+        }
+    }
+
+    /// VoiceOver/AT actions — same routing as the resident host: each
+    /// surface maps node ids onto its native action type.
+    fn on_accesskit(&mut self, el: &ActiveEventLoop, ev: accesskit_winit::Event) {
+        let _ = el;
+        let id = ev.window_id;
+        if self.rec.as_ref().is_some_and(|r| r.ui.win_id() == id) {
+            let act = self.rec.as_mut().unwrap().ui.accesskit_event(ev.window_event);
+            self.rec_action(act);
+            return;
+        }
+        if self.card.as_ref().is_some_and(|c| c.win_id() == id) {
+            let act = self.card.as_mut().unwrap().accesskit_event(ev.window_event);
+            if let Some(act) = act {
+                self.on_card_action(act);
+            }
+            return;
+        }
+        if self.toast.as_ref().is_some_and(|t| t.win_id() == id) {
+            self.toast.as_mut().unwrap().accesskit_event(ev.window_event);
+        }
+    }
+
+}
+
 impl ApplicationHandler<Ev> for Run {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
         if let Some(ov) = &mut self.overlay {
@@ -107,33 +168,10 @@ impl ApplicationHandler<Ev> for Run {
                 return;
             }
         }
-        if let Some(r) = &mut self.rec {
-            if r.ui.win_id() == id {
-                match r.ui.window_event(ev) {
-                    crate::recstop::RecAction::Stop => {
-                        r.ctl.stop.store(true, Ordering::Relaxed);
-                        self.rec = None;
-                    }
-                    crate::recstop::RecAction::Cancel => {
-                        r.ctl.cancel.store(true, Ordering::Relaxed);
-                        self.rec = None;
-                    }
-                    crate::recstop::RecAction::PauseToggle => {
-                        let paused = r.ctl.pause.fetch_xor(true, Ordering::Relaxed);
-                        r.ui.set_paused(!paused);
-                    }
-                    crate::recstop::RecAction::Restart => {
-                        r.ctl.cancel.store(true, Ordering::Relaxed);
-                        r.ctl = crate::record::RecCtl::new();
-                        r.started = false;
-                        r.ui.back_to_countdown();
-                        self.next_rec_gen += 1;
-                        r.gen = self.next_rec_gen;
-                    }
-                    crate::recstop::RecAction::None => {}
-                }
-                return;
-            }
+        if self.rec.as_ref().is_some_and(|r| r.ui.win_id() == id) {
+            let act = self.rec.as_mut().unwrap().ui.window_event(ev);
+            self.rec_action(act);
+            return;
         }
         if let Some(t) = &mut self.toast {
             if t.win_id() == id && t.window_event(ev) {
@@ -159,8 +197,10 @@ impl ApplicationHandler<Ev> for Run {
         }
     }
 
+
     fn user_event(&mut self, el: &ActiveEventLoop, ev: Ev) {
         match ev {
+            Ev::AccessKit(ev) => self.on_accesskit(el, ev),
             Ev::Done(res) => {
                 self.workers -= 1;
                 match res {
@@ -358,7 +398,7 @@ impl Run {
         match action {
             Action::Scroll => {
                 #[cfg(not(target_os = "linux"))]
-                match Toast::open(el, crate::scroll::HINT, self.accent, &self.popup_pos) {
+                match Toast::open(el, crate::scroll::HINT, self.accent, &self.popup_pos, self.proxy.clone()) {
                     Ok(t) => self.toast = Some(t),
                     Err(e) => log::warn!("toast: {e:#}"),
                 }
@@ -375,7 +415,7 @@ impl Run {
                 // without the control bar there'd be no way to end the
                 // recording — refuse to start instead of capturing forever
                 let meter = crate::meter::Meter::start_for(&self.rec_opts);
-                let r = match RecStop::open(el, &self.popup_pos, meter) {
+                let r = match RecStop::open(el, &self.popup_pos, meter, self.proxy.clone()) {
                     Ok(r) => r,
                     Err(e) => {
                         self.notify(el, &format!("Recording failed: {e:#}"), false);
@@ -431,7 +471,7 @@ impl Run {
         #[cfg(not(target_os = "linux"))]
         match &mut self.toast {
             Some(t) => t.done(msg.to_string(), ok),
-            None => match Toast::open(el, msg, self.accent, &self.popup_pos) {
+            None => match Toast::open(el, msg, self.accent, &self.popup_pos, self.proxy.clone()) {
                 Ok(mut t) => {
                     t.done(msg.to_string(), ok);
                     self.toast = Some(t);
@@ -557,6 +597,7 @@ impl Run {
             &self.popup_pos,
             crate::dest::config_label(&crate::config::Config::load().share_dest)
                 .map(str::to_string),
+            self.proxy.clone(),
         ) {
             Ok(c) => self.card = Some(c),
             Err(e) => {

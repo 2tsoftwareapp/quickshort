@@ -17,7 +17,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId, WindowLevel};
 
@@ -63,10 +63,16 @@ pub struct Pin {
     hover_close: bool,
     hover_tool: Option<usize>,
     alt: bool,
+    a11y: Option<accesskit_winit::Adapter>,
+    a11y_active: bool,
 }
 
 impl Pin {
-    pub fn open(el: &ActiveEventLoop, img: &RgbaImage) -> Result<Self> {
+    pub fn open<T: From<accesskit_winit::Event> + Send + 'static>(
+        el: &ActiveEventLoop,
+        img: &RgbaImage,
+        proxy: EventLoopProxy<T>,
+    ) -> Result<Self> {
         let (iw, ih) = (img.width() as f64, img.height() as f64);
         let s = (MAX_W / iw).min(MAX_H / ih).min(1.0);
         let (pw, ph) = ((iw * s).max(40.0) as usize, (ih * s).max(40.0) as usize);
@@ -74,8 +80,15 @@ impl Pin {
             .with_decorations(false)
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(LogicalSize::new(pw as f64, ph as f64));
+            .with_inner_size(LogicalSize::new(pw as f64, ph as f64))
+            .with_title("Pinned capture")
+            // AccessKit must attach before the window is first shown.
+            .with_visible(false);
         let win = Rc::new(el.create_window(attrs).context("pin window")?);
+        let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
+        // Adapter attached — showing now is the documented flow, and the
+        // pin is event-driven so there is no pump() to defer visibility to.
+        win.set_visible(true);
         // centre of the primary monitor — stacking more pins is the
         // compositor's business
         if let Some(m) = el
@@ -105,6 +118,8 @@ impl Pin {
             hover_close: false,
             hover_tool: None,
             alt: false,
+            a11y: Some(a11y),
+            a11y_active: false,
         })
     }
 
@@ -160,6 +175,9 @@ impl Pin {
 
     /// `Some(action)` when the host should act; `None` = handled/absorbed.
     pub fn window_event(&mut self, ev: WindowEvent) -> Option<PinOut> {
+        if let Some(a11y) = &mut self.a11y {
+            a11y.process_event(&self.win, &ev);
+        }
         match ev {
             WindowEvent::CloseRequested => return Some(PinOut::Close),
             WindowEvent::RedrawRequested => self.draw(),
@@ -236,6 +254,100 @@ impl Pin {
             _ => {}
         }
         None
+    }
+
+    /// VoiceOver/AT actions. Copy/OCR bubble up to the host exactly as a
+    /// click would; zoom reset and click-through are local state and are
+    /// applied right here, mirroring the mouse path.
+    pub fn accesskit_event(&mut self, ev: accesskit_winit::WindowEvent) -> Option<PinOut> {
+        use crate::a11y::{classify, A11yInput};
+        match classify(ev) {
+            A11yInput::Activated => {
+                self.a11y_active = true;
+                self.win.request_redraw();
+                None
+            }
+            A11yInput::Deactivated => {
+                self.a11y_active = false;
+                None
+            }
+            A11yInput::Focus | A11yInput::Ignore => None,
+            A11yInput::Click(id) => match id {
+                CLOSE_ID => Some(PinOut::Close),
+                COPY_ID => Some(PinOut::CopyImage),
+                OCR_ID => Some(PinOut::OcrText),
+                ZOOM_ID => {
+                    self.apply_zoom(1.0);
+                    None
+                }
+                THRU_ID => {
+                    self.set_click_through(!self.thru);
+                    None
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Publish after a draw — zoom/opacity changes repaint anyway, so the
+    /// tree simply follows the pixels.
+    fn update_accessibility(&mut self) {
+        if !self.a11y_active {
+            return;
+        }
+        let update = self.tree();
+        if let Some(a11y) = &mut self.a11y {
+            a11y.update_if_active(|| update);
+        }
+    }
+
+    fn tree(&self) -> accesskit::TreeUpdate {
+        use crate::a11y::{popup_tree, Control};
+        let (lw, lh) = self.logical();
+        let sf = self.win.scale_factor();
+        let t = Txt {
+            font: &self.font,
+            scale: sf,
+        };
+        let mut controls = vec![
+            Control::text(
+                IMAGE_ID,
+                format!(
+                    "Pinned capture, {} by {} pixels{}",
+                    self.img.width(),
+                    self.img.height(),
+                    if self.thru { ", click-through" } else { "" }
+                ),
+                (0.0, 0.0, lw, lh - TOOL_H - 8.0),
+            ),
+            Control::button(CLOSE_ID.0, "Close pinned capture", (lw - 22.0, 4.0, 18.0, 18.0)),
+        ];
+        for (i, label) in TOOLS.iter().enumerate() {
+            let id = [COPY_ID, OCR_ID, ZOOM_ID, THRU_ID][i];
+            let desc = match i {
+                0 => "Copy the pinned image to the clipboard",
+                1 => "Extract text from the pinned image to the clipboard",
+                2 => "Reset zoom to actual size",
+                _ => {
+                    if self.thru {
+                        "Disable click-through — the window intercepts clicks again"
+                    } else {
+                        "Enable click-through — clicks pass to windows below"
+                    }
+                }
+            };
+            let name = if i == 1 {
+                "OCR to clipboard".to_string()
+            } else if i == 2 {
+                "Reset zoom".to_string()
+            } else if i == 3 {
+                if self.thru { "Click-through on" } else { "Click-through off" }.to_string()
+            } else {
+                label.to_string()
+            };
+            controls.push(Control::button(id.0, name, self.tool_rect(i, &t)).described(desc));
+        }
+        popup_tree(&self.win, "Pinned capture", &controls)
     }
 
     fn draw(&mut self) {
@@ -332,6 +444,7 @@ impl Pin {
         };
         close_button(&mut cv, cx, cy, CLOSE, bg, 0.85, 1.4);
         let _ = buf.present();
+        self.update_accessibility();
     }
 }
 
@@ -371,3 +484,70 @@ fn scale_argb(img: &RgbaImage, w: usize, h: usize) -> Vec<u32> {
     }
     out
 }
+
+
+/// Dev harness: `quickshort --pin` floats a generated test image so the
+/// toolbar layout and the accessibility tree can be inspected live.
+pub fn standalone() -> Result<()> {
+    use winit::application::ApplicationHandler;
+    use winit::event_loop::EventLoop;
+
+    enum Ev {
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for Ev {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            Ev::AccessKit(ev)
+        }
+    }
+    struct Run {
+        pin: Option<Pin>,
+        proxy: winit::event_loop::EventLoopProxy<Ev>,
+    }
+    impl ApplicationHandler<Ev> for Run {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            let img = RgbaImage::from_fn(800, 500, |x, y| {
+                image::Rgba([(x % 255) as u8, (y % 255) as u8, 160, 255])
+            });
+            match Pin::open(el, &img, self.proxy.clone()) {
+                Ok(p) => self.pin = Some(p),
+                Err(e) => {
+                    log::warn!("pin: {e:#}");
+                    el.exit();
+                }
+            }
+        }
+        fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+            if let Some(p) = &mut self.pin {
+                if p.win_id() == id && matches!(p.window_event(ev), Some(PinOut::Close)) {
+                    self.pin = None;
+                    el.exit();
+                }
+            }
+        }
+        fn user_event(&mut self, el: &ActiveEventLoop, ev: Ev) {
+            let Ev::AccessKit(ev) = ev;
+            if self.pin.as_ref().is_some_and(|p| p.win_id() == ev.window_id) {
+                let out = self.pin.as_mut().unwrap().accesskit_event(ev.window_event);
+                if matches!(out, Some(PinOut::Close)) {
+                    self.pin = None;
+                    el.exit();
+                }
+            }
+        }
+    }
+    let el = EventLoop::<Ev>::with_user_event().build()?;
+    let mut run = Run {
+        pin: None,
+        proxy: el.create_proxy(),
+    };
+    el.run_app(&mut run)?;
+    Ok(())
+}
+
+const IMAGE_ID: u64 = 2;
+const CLOSE_ID: accesskit::NodeId = accesskit::NodeId(3);
+const COPY_ID: accesskit::NodeId = accesskit::NodeId(4);
+const OCR_ID: accesskit::NodeId = accesskit::NodeId(5);
+const ZOOM_ID: accesskit::NodeId = accesskit::NodeId(6);
+const THRU_ID: accesskit::NodeId = accesskit::NodeId(7);

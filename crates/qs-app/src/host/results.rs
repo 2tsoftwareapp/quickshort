@@ -205,6 +205,7 @@ match res {
                 "Checking for updates…",
                 self.cfg.accent_rgb(),
                 &self.cfg.popup_pos,
+                self.proxy.clone(),
             ) {
                 self.toast = Some(t);
             }
@@ -230,7 +231,7 @@ match res {
         #[cfg(not(target_os = "linux"))]
         if self.toast.is_none() {
             let msg = format!("Updating to v{}…", rel.version);
-            if let Ok(t) = Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+            if let Ok(t) = Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos, self.proxy.clone()) {
                 self.toast = Some(t);
             }
         }
@@ -296,7 +297,7 @@ match res {
         #[cfg(not(target_os = "linux"))]
         match &mut self.toast {
             Some(t) => t.done(msg, ok),
-            None => match Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+            None => match Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos, self.proxy.clone()) {
                 Ok(mut t) => {
                     t.done(msg, ok);
                     self.toast = Some(t);

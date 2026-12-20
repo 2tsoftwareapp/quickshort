@@ -7,6 +7,7 @@
 // the Start Menu, or the installer "Launch" checkbox.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod a11y;
 mod actions;
 mod audiodev;
 mod cli;
@@ -59,6 +60,8 @@ struct Args {
     settings_only: bool,
     toast_demo: bool,
     card_demo: bool,
+    recstop_demo: bool,
+    pin_demo: bool,
     delay_secs: f64,
     out: Option<std::path::PathBuf>,
 }
@@ -70,6 +73,8 @@ fn parse_args() -> Result<Args> {
         settings_only: false,
         toast_demo: false,
         card_demo: false,
+        recstop_demo: false,
+        pin_demo: false,
         delay_secs: 0.0,
         out: None,
     };
@@ -81,6 +86,8 @@ fn parse_args() -> Result<Args> {
             "--settings" => args.settings_only = true,
             "--toast" => args.toast_demo = true,
             "--card" => args.card_demo = true,
+            "--recstop" => args.recstop_demo = true,
+            "--pin" => args.pin_demo = true,
             "--delay" => {
                 let v = it.next().context("--delay needs SECS")?;
                 args.delay_secs = v.parse().context("--delay: not a number")?;
@@ -127,6 +134,12 @@ fn main() -> Result<()> {
     }
     if args.toast_demo {
         return toast::standalone();
+    }
+    if args.recstop_demo {
+        return recstop::standalone();
+    }
+    if args.pin_demo {
+        return pin::standalone();
     }
     if args.card_demo {
         let img = image::RgbaImage::from_fn(800, 500, |x, y| {
