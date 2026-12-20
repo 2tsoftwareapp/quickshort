@@ -116,7 +116,7 @@ fn main() -> Result<()> {
         if cmd == "mcp" {
             return mcp::run();
         }
-        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices" | "dest") {
+        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices" | "dest" | "record") {
             return cli::run(cmd, &argv[2..]);
         }
     }

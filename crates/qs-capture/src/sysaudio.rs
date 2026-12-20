@@ -174,18 +174,82 @@ mod imp {
         pcm_rx: Receiver<Vec<u8>>,
         stop_rx: Receiver<()>,
     ) -> Result<()> {
-        let (mut conn, _) = listener.accept().context("accept ffmpeg pcm client")?;
+        // A blocking accept() can never be interrupted: when ffmpeg
+        // dies (or hangs upstream of this input) before connecting, the
+        // join in Tap::stop would park the encoder thread forever.
+        // Poll a nonblocking listener so the stop signal lands even
+        // with no client.
+        listener
+            .set_nonblocking(true)
+            .context("nonblocking pcm listener")?;
+        let mut conn = loop {
+            if stop_rx.try_recv().is_ok() {
+                return Ok(());
+            }
+            match listener.accept() {
+                Ok((c, _)) => break c,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(e).context("accept ffmpeg pcm client"),
+            }
+        };
         conn.set_nodelay(true).ok();
+        // Same reasoning for writes: a connected ffmpeg that stops
+        // reading (stuck finalizing, or dead without closing) would
+        // block write_all once the socket buffer fills. Nonblocking
+        // writes retry briefly and then drop the burst — dropped audio
+        // beats a wedged encoder shutdown.
+        conn.set_nonblocking(true).ok();
         loop {
             if stop_rx.try_recv().is_ok() {
                 return Ok(());
             }
             match pcm_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(bytes) => conn.write_all(&bytes)?,
+                Ok(bytes) => {
+                    if !write_burst(&mut conn, &bytes, &stop_rx)? {
+                        return Ok(());
+                    }
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
+    }
+
+    /// Write one PCM burst on a nonblocking socket, retrying in place
+    /// so f32 channel alignment survives partial writes. Returns false
+    /// when the stop signal arrived mid-burst. A burst that still
+    /// won't fit after ~500ms is dropped whole — the tap design already
+    /// treats slow consumers as drop-eligible.
+    fn write_burst(
+        conn: &mut std::net::TcpStream,
+        bytes: &[u8],
+        stop_rx: &Receiver<()>,
+    ) -> Result<bool> {
+        let mut off = 0;
+        let mut stalled = std::time::Duration::ZERO;
+        while off < bytes.len() {
+            if stop_rx.try_recv().is_ok() {
+                return Ok(false);
+            }
+            match conn.write(&bytes[off..]) {
+                Ok(0) => anyhow::bail!("pcm socket closed mid-burst"),
+                Ok(n) => {
+                    off += n;
+                    stalled = std::time::Duration::ZERO;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stalled >= std::time::Duration::from_millis(500) {
+                        return Ok(true); // drop the rest of this burst
+                    }
+                    thread::sleep(std::time::Duration::from_millis(10));
+                    stalled += std::time::Duration::from_millis(10);
+                }
+                Err(e) => return Err(e).context("write pcm burst"),
+            }
+        }
+        Ok(true)
     }
 
     #[cfg(test)]

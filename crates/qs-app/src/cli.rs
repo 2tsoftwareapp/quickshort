@@ -22,6 +22,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "diff" => diff_cmd(args),
         "qr" => qr(args),
         "devices" => devices(args),
+        "record" => record_cmd(args),
         "dest" => dest_cmd(args),
         other => anyhow::bail!("unknown command {other:?}"),
     }
@@ -300,6 +301,54 @@ fn devices(args: &[String]) -> Result<()> {
 /// the OS keychain; `test` uploads a 1x1 PNG through the configured
 /// destination; `show` prints the effective config with aliases
 /// masked. Secrets are read from stdin so they never sit in history.
+/// `record --x N --y N --w N --h N --seconds N [--out DIR]` (#123):
+/// headless end-to-end drive of the capture+encode pipeline — the same
+/// `record::run` the overlay uses — so the recording path is testable
+/// without clicking through the UI. Mic/system-audio follow the config
+/// toggles; geometry defaults to a small region near the corner.
+fn record_cmd(args: &[String]) -> Result<()> {
+    let cfg = crate::config::Config::load();
+    let num = |name: &str, dflt: i32| {
+        flag(args, name)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(dflt)
+    };
+    let sel = qs_core::Rect::new(
+        num("--x", 100),
+        num("--y", 100),
+        num("--w", 800).max(1) as u32,
+        num("--h", 600).max(1) as u32,
+    );
+    let secs = num("--seconds", 5).max(1) as u64;
+    let dir = flag(args, "--out")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| cfg.save_dir());
+    let opts = crate::record::RecOpts {
+        mic: cfg.record_mic,
+        sysaudio: cfg.record_sysaudio,
+        clicks: cfg.record_clicks,
+        ..Default::default()
+    };
+    let ctl = crate::record::RecCtl::new();
+    let stop = ctl.stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    eprintln!(
+        "recording {}x{}+{}+{} for {secs}s (mic={}, sysaudio={})",
+        sel.w, sel.h, sel.x, sel.y, opts.mic, opts.sysaudio
+    );
+    match crate::record::run(sel, &dir, ctl, opts)? {
+        crate::record::RecOutcome::Done(_, path, dur) => {
+            println!("{}", path.display());
+            eprintln!("saved ({dur}s)");
+        }
+        crate::record::RecOutcome::Cancelled => anyhow::bail!("recording cancelled"),
+    }
+    Ok(())
+}
+
 fn dest_cmd(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("set-secret") => {
