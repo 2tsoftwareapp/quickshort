@@ -6,7 +6,7 @@ mod properties;
 mod tools;
 mod top;
 
-pub use properties::render_properties_bar;
+pub use properties::{has_options, render_properties_bar};
 pub use tools::render_tool_palette;
 pub use top::{render_top_bar, TopBarResult, ZoomCmd};
 

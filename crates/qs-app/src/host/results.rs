@@ -60,7 +60,7 @@ impl Host {
             }
             Ok(crate::record::RecOutcome::Done(img, path, _dur_s)) if !stale => {
                 self.rebuild_menu();
-                let note = crate::record::gif_note(&gif);
+                let note = format!("{}{}", crate::record::gif_note(&gif), crate::record::audio_note());
                 let msg = format!("Recording saved {}{note}", file_label(&path));
                 // the card's Trim opens the clip in the editor's trim view
                 self.open_card(el, img, &msg, Some(path));

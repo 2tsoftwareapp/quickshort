@@ -441,7 +441,11 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::
             .unwrap_or_default();
         let presets = lib.beautify_list();
         egui::ComboBox::from_id_salt(sel_id.with("combo"))
-            .selected_text(if sel.is_empty() { "…" } else { sel.as_str() })
+            .selected_text(if sel.is_empty() {
+                if presets.is_empty() { "None saved" } else { "Choose…" }
+            } else {
+                sel.as_str()
+            })
             .show_ui(ui, |ui| {
                 for p in &presets {
                     if ui.selectable_label(sel == p.name, &p.name).clicked() {

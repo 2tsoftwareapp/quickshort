@@ -1761,6 +1761,16 @@ impl Session {
         let born_a = Self::fade_alpha(self.born);
         if let Some(tb) = &self.toolbar {
             tb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);
+            if let Some((item, r)) = tb.hover.and_then(|i| tb.buttons.get(i)) {
+                if let Some(text) = toolbar::item_tooltip(*item) {
+                    let above = r.y - wctx.vrect.y > 48;
+                    let at = Point::new(
+                        r.x,
+                        if above { r.y - 30 } else { r.bottom() + 8 },
+                    );
+                    toolbar::paint_badge(&mut buf, sw, sh, wctx.vrect, scale, at, &text, chrome_a);
+                }
+            }
         }
         if let Some(sb) = &self.sizebar {
             sb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);

@@ -76,6 +76,16 @@ enum ContextKind {
     Eraser,
 }
 
+/// Tools with nothing to configure show no strip at all, instead of a row
+/// that only says "No options".
+pub fn has_options(editor: &Editor) -> bool {
+    editor.selected_object().is_some()
+        || !matches!(
+            editor.tool(),
+            Tool::Select | Tool::Crop | Tool::Cutout | Tool::SelectRegion | Tool::SmartMove
+        )
+}
+
 pub fn render_properties_bar(ui: &mut Ui, editor: &mut Editor) -> bool {
     let mut mutated = false;
     let avail = ui.available_rect_before_wrap();

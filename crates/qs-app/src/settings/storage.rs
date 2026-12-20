@@ -55,7 +55,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         r,
         Glyph::Text,
         "Search inside captures",
-        &format!("{} files indexed", v.index_count),
+        &format!("{} files indexed · lets Library search find text in screenshots", v.index_count),
     );
     // switch sits right of the Clear button; both live in the same row
     let sw_r = (r.0 + r.2 - 14.0 - 44.0, r.1 + 13.0, 44.0, 26.0);

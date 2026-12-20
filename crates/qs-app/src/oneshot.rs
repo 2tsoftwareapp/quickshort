@@ -272,7 +272,11 @@ impl ApplicationHandler<Ev> for Run {
                 match res {
                     Ok(crate::record::RecOutcome::Done(img, path, _dur)) if !stale => {
                         self.rec = None;
-                        let title = format!("Recording saved{}", crate::record::gif_note(&gif));
+                        let title = format!(
+                            "Recording saved{}{}",
+                            crate::record::gif_note(&gif),
+                            crate::record::audio_note()
+                        );
                         self.show_capture_feedback(el, img, &title, Some(path));
                         if let Some(c) = &mut self.card {
                             c.set_video();

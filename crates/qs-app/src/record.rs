@@ -178,6 +178,27 @@ pub fn gif_for(rec: &Result<RecOutcome, String>, want: bool) -> GifResult {
     }
 }
 
+/// Audio sources that were requested but could not be used for the current
+/// recording; surfaced next to the "Recording saved" message so a silent
+/// video is never a surprise.
+static AUDIO_DEGRADED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+fn note_audio_degraded(what: &'static str) {
+    if let Ok(mut v) = AUDIO_DEGRADED.lock() {
+        if !v.contains(&what) {
+            v.push(what);
+        }
+    }
+}
+
+/// " (no microphone)" style suffix for sources that dropped out; clears.
+pub fn audio_note() -> String {
+    let Ok(mut v) = AUDIO_DEGRADED.lock() else { return String::new() };
+    let note = if v.is_empty() { String::new() } else { format!(" (no {})", v.join(", ")) };
+    v.clear();
+    note
+}
+
 /// Suffix for the "Recording saved" message: a failed GIF must not read as
 /// a failed recording, so it is reported next to the saved mp4.
 pub fn gif_note(gif: &GifResult) -> String {
@@ -653,6 +674,7 @@ impl Encoder {
             audio.push(mic_input_args().unwrap());
         } else if opts.mic {
             log::warn!("record: mic requested but probe failed — recording without it");
+            note_audio_degraded("microphone");
         }
         // The macOS SCK tap must stay alive until ffmpeg exits, so it
         // moves into the encoder worker below — dropping it in this
@@ -668,13 +690,16 @@ impl Encoder {
                 }
                 Ok(_) => {
                     log::warn!("record: no system-audio source on this platform — silent video");
+                    note_audio_degraded("system audio");
                 }
                 Err(e) => {
                     log::warn!("record: system audio unavailable ({e:#}) — recording without it");
+                    note_audio_degraded("system audio");
                 }
             }
         } else if opts.sysaudio {
             log::warn!("record: system audio requested but probe failed — recording without it");
+            note_audio_degraded("system audio");
         }
         let args = encode_args(&path, w, h, opts, hw.as_ref(), &audio);
         let mut child = background_command("ffmpeg")

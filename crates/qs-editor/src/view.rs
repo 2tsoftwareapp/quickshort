@@ -72,12 +72,16 @@ impl EditorApp {
                 toolbar::render_tool_palette(ui, &mut self.doc.editor)
             });
 
-        let prop_mutated = egui::Panel::top("properties_bar")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                toolbar::render_properties_bar(ui, &mut self.doc.editor)
-            })
-            .inner;
+        let prop_mutated = if toolbar::has_options(&self.doc.editor) {
+            egui::Panel::top("properties_bar")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    toolbar::render_properties_bar(ui, &mut self.doc.editor)
+                })
+                .inner
+        } else {
+            false
+        };
 
         if top_res.mutated || prop_mutated {
             self.touch();

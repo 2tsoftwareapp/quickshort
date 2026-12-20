@@ -411,6 +411,29 @@ fn label(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool,
     .render_phys(cv, vrect, scale);
 }
 
+/// Name and key of a toolbar button, for the hover tooltip — the icons alone
+/// are not self-explanatory (the "+" is Blur, for one).
+pub fn item_tooltip(item: Item) -> Option<String> {
+    Some(match item {
+        Item::Tool(t) => format!("{} ({})", t.label(), t.key().to_uppercase()),
+        Item::Act(a) => match a {
+            Action::Save => "Save (\u{2318}S)",
+            Action::Copy => "Done: copy and save (Enter)",
+            Action::Ocr => "Copy text (\u{2318}T)",
+            Action::Share => "Share as a link (\u{2318}K)",
+            Action::Scroll => "Scrolling capture (\u{2318}G)",
+            Action::Record => "Record this region (\u{2318}R)",
+            Action::Edit => "Open in editor (\u{2318}E)",
+        }
+        .to_string(),
+        Item::Undo => "Undo (\u{2318}Z)".into(),
+        Item::Redo => "Redo (\u{21e7}\u{2318}Z)".into(),
+        Item::More => "More tools".into(),
+        Item::Bold => "Bold".into(),
+        Item::Size(_) | Item::Color(_) | Item::FontSize(_) => return None,
+    })
+}
+
 /// First-run style hint shown before a selection exists, centered near the
 /// top of the monitor `vrect`.
 pub fn paint_hint(
@@ -614,7 +637,7 @@ impl SizeBar {
                 }
             }
             let col = match kind {
-                SegKind::Current => p.fg_dim,
+                SegKind::Current => p.fg,
                 _ => p.fg,
             };
             label_tnum(&mut cv, *r, vrect, text, SB_PX, false, col);

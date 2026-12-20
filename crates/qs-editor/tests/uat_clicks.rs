@@ -66,7 +66,7 @@ fn clicking_variant_and_frame_chips_updates_the_document() {
     h.run();
 
     // save the current look, change it, apply the look back — all by click
-    h.get_by_label("Save").click();
+    h.get_by_label("Save look").click();
     h.run();
     h.get_by_label("Color").click();
     h.run();
