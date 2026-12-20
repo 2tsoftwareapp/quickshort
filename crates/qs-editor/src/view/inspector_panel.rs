@@ -350,6 +350,7 @@ impl EditorApp {
                                         Vec2::new(w, 28.0),
                                         egui::Sense::click(),
                                     );
+                                    crate::components::a11y_button(ui, &resp, label);
                                     let ht = theme::hot_t(&resp);
                                     theme::paint_secondary_button(
                                         ui.painter(),

@@ -67,9 +67,17 @@ pub fn render_tool_palette(ui: &mut Ui, editor: &mut Editor) -> bool {
                 Vec2::new(tool_w, 32.0),
             );
             let active = cur_tool == t;
+            let tip = t.tooltip();
             let resp = ui
                 .interact(r, ui.auto_id_with(("pal_tool", t)), Sense::click())
-                .on_hover_text(t.tooltip());
+                .on_hover_text(tip.clone());
+            crate::components::a11y_toggled(
+                ui,
+                &resp,
+                egui::Role::RadioButton,
+                active,
+                tip,
+            );
             paint_tool_segment(ui.painter(), r, active, hot_t(&resp));
             let icon_col = if active {
                 accent_hi()

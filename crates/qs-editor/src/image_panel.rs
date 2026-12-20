@@ -220,6 +220,13 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::
         let off_sel = active_bg.is_none();
         let (off_r, off_resp) =
             ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+        crate::components::a11y_toggled(
+            ui,
+            &off_resp,
+            egui::Role::RadioButton,
+            off_sel,
+            "No background",
+        );
         theme::paint_grad_chip(
             ui.painter(),
             off_r,
@@ -247,6 +254,13 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::
             let sel = matches!(active_bg, Some((a, b2, qs_doc::BgVariant::Gradient | qs_doc::BgVariant::Wallpaper)) if a == ca && b2 == cb);
             let (r, resp) =
                 ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+            crate::components::a11y_toggled(
+                ui,
+                &resp,
+                egui::Role::RadioButton,
+                sel,
+                format!("{name} gradient"),
+            );
             let c1 = egui::Color32::from_rgb((ca >> 16) as u8, (ca >> 8) as u8, ca as u8);
             let c2 = egui::Color32::from_rgb((cb >> 16) as u8, (cb >> 8) as u8, cb as u8);
             theme::paint_grad_chip(ui.painter(), r, 6.0, theme::bg_card(), c1, c2);
@@ -332,6 +346,13 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::
                     let sel = bg.color_a == c;
                     let (r, resp) =
                         ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+                    crate::components::a11y_toggled(
+                        ui,
+                        &resp,
+                        egui::Role::RadioButton,
+                        sel,
+                        format!("{name} background"),
+                    );
                     let cc = egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
                     theme::paint_grad_chip(ui.painter(), r, 6.0, theme::bg_card(), cc, cc);
                     chip_ring(ui.painter(), r, sel);

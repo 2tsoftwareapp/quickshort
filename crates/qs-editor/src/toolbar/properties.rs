@@ -32,6 +32,8 @@ fn icon_segment(
     };
     let id = ui.auto_id_with(id_salt);
     let resp = ui.interact(rect, id, sense).on_hover_text(crate::components::platform_shortcut(tooltip));
+    let a11y_label = crate::components::platform_shortcut(tooltip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &a11y_label));
     paint_pill_button(
         ui.painter(),
         rect,
@@ -1237,6 +1239,7 @@ fn text_toggle(
     let resp = ui
         .interact(r, ui.auto_id_with(key), Sense::click())
         .on_hover_text(tip);
+    crate::components::a11y_toggled(ui, &resp, egui::Role::CheckBox, active, tip);
     if active {
         paint_pill_button(
             ui.painter(),

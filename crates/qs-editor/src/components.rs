@@ -37,6 +37,28 @@ fn cmix(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+/// Mark a custom-painted control as a button in egui's AccessKit output.
+pub(crate) fn a11y_button(ui: &egui::Ui, resp: &egui::Response, label: impl ToString) {
+    let label = label.to_string();
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+    });
+}
+
+/// Mark a custom-painted on/off control in egui's AccessKit output.
+pub(crate) fn a11y_toggled(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    role: egui::Role,
+    selected: bool,
+    label: impl ToString,
+) {
+    let label = label.to_string();
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, &label)
+    });
+}
+
 /// Display the platform's primary modifier in editor shortcut hints.
 pub(crate) fn platform_shortcut(text: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(target_os = "macos") && text.contains("Ctrl+") {
@@ -121,6 +143,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, variant: ButtonVariant, tip: &str)
     let h = sp(space::XL + space::XS); // 28px
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
+    a11y_button(ui, &resp, label);
     let hovered = resp.hovered();
     let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
     let painter = ui.painter();
@@ -228,6 +251,7 @@ pub fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
         *on = !*on;
         changed = true;
     }
+    a11y_toggled(ui, &resp, egui::Role::Switch, *on, label);
 
     let painter = ui.painter();
     if resp.hovered() {
@@ -325,6 +349,7 @@ pub fn segmented_icon_bar(ui: &mut egui::Ui, items: &[(TransformIcon, &str)]) ->
             ui.scope_id().with(("seg_icon", i)),
             Sense::click(),
         );
+        a11y_button(ui, &resp, platform_shortcut(tip));
         let hovered = resp.hovered();
         if hovered {
             painter.rect_filled(seg_rect, rad(radius::XS), theme::bg_card());
@@ -368,6 +393,7 @@ pub fn status_pill_size(ui: &egui::Ui, label: &str) -> Vec2 {
 pub fn status_pill(ui: &mut egui::Ui, label: &str, active: bool, tip: &str) -> bool {
     let size = status_pill_size(ui, label);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    a11y_button(ui, &resp, label);
     let hovered = resp.hovered();
     let ht = theme::hot_t(&resp);
     let painter = ui.painter();
@@ -446,6 +472,7 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
 pub fn pill_button_primary(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
     let size = pill_size(ui, label);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    a11y_button(ui, &resp, label);
     theme::paint_pill_button(
         ui.painter(),
         rect,
@@ -473,6 +500,7 @@ pub fn pill_button_primary(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
 pub fn pill_button_colored(ui: &mut egui::Ui, label: &str, tip: &str, color: Color32) -> bool {
     let size = pill_size(ui, label);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    a11y_button(ui, &resp, label);
     let painter = ui.painter();
     let cr = rad(radius::SM);
     painter.rect_filled(
@@ -757,6 +785,7 @@ pub fn toggle_chip(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
         *on = !*on;
         changed = true;
     }
+    a11y_toggled(ui, &resp, egui::Role::CheckBox, *on, label);
     let painter = ui.painter();
     let cr = rad(radius::SM);
     let (fill, border, fg) = if *on {
@@ -886,6 +915,7 @@ fn menu_row(
             Sense::hover()
         },
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, label));
     let hovered = enabled && resp.hovered();
     let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
     let painter = ui.painter();
@@ -965,6 +995,7 @@ fn menu_row(
 pub fn radio_card(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     let width = ui.available_width().max(180.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    a11y_toggled(ui, &resp, egui::Role::RadioButton, selected, label);
     let hovered = resp.hovered();
     let painter = ui.painter();
     let cr = rad(radius::MD);
