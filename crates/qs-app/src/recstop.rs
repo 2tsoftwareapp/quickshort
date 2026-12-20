@@ -304,7 +304,7 @@ impl RecStop {
     ) {
         let hot = hover == idx;
         let fill = if primary && hot {
-            qs_theme::pal().danger
+            qs_theme::danger_deep()
         } else {
             qs_theme::pal().control
         };

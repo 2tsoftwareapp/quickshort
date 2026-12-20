@@ -113,7 +113,7 @@ const OPTS: &[Item] = &[
 const DONE_W: f64 = 64.0;
 const DONE_LABEL: &str = "Done";
 const DONE_PX: f64 = 13.0;
-const R: f64 = 14.0; // button half-size (28×28px >= 24px hit target)
+const R: f64 = 15.0; // button half-size (30×30px hit target)
 const GAP: f64 = qs_theme::space::XS; // 4px grid between buttons
 const PAD: f64 = 6.0; // dock inner padding
 const EDGE_GAP: f64 = qs_theme::space::SM; // 8px between selection edge and dock
@@ -163,7 +163,10 @@ impl Toolbar {
             font_size: crate::annotate::TEXT_SIZE_DEFAULT as u8,
             can_undo: false,
             has_redo: false,
-            accent: qs_theme::accent(),
+            // deepened, not raw: active tool buttons and the Done pill
+            // put white glyphs/labels on this — the presets are tuned
+            // for vibrancy and white on them is 2.0-4.1:1 (fail AA)
+            accent: qs_theme::accent_deep(),
         };
         tb.layout(sel, mr, opts);
         tb
@@ -373,7 +376,7 @@ fn paint_done(cv: &mut Canvas, r: Rect, vrect: Rect, hovered: bool, accent: u32)
             if a > 0.0 {
                 cv.blend(px, py, accent, a);
                 if hovered {
-                    cv.blend(px, py, p.on_accent, a * 0.12);
+                    cv.blend(px, py, p.shadow, a * 0.12);
                 }
             }
         }

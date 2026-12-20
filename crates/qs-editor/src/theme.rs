@@ -79,6 +79,10 @@ pub fn divider_vertical() -> Color32 { c_a(qs_theme::pal().wash, 28) }
 
 // Accents & Semantics (live runtime accent synced with qs-app Settings)
 pub fn accent_blue() -> Color32 { c(qs_theme::accent()) }
+pub fn accent_deep() -> Color32 { c(qs_theme::accent_deep()) }
+pub fn accent_deep_hot(hot: f32) -> Color32 {
+    mix_c(accent_deep(), Color32::BLACK, hot * 0.12)
+}
 pub fn accent_blue_top() -> Color32 { c(qs_theme::accent_top()) }
 pub fn accent_blue_bot() -> Color32 { c(qs_theme::accent_bottom()) }
 pub fn accent_blue_soft() -> Color32 { c(qs_theme::accent_soft()) }
@@ -477,7 +481,7 @@ pub fn paint_pill_button(
     }
 
     if is_accent {
-        painter.rect_filled(rect, cr, mix_c(accent_blue(), accent_blue_top(), hot));
+        painter.rect_filled(rect, cr, accent_deep_hot(hot));
         return;
     }
 

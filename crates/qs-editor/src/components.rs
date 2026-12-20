@@ -128,8 +128,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, variant: ButtonVariant, tip: &str)
 
     match variant {
         ButtonVariant::Primary => {
-            let fill = cmix(theme::accent_blue(), theme::accent_blue_top(), ht);
-            painter.rect_filled(rect, cr, fill);
+            painter.rect_filled(rect, cr, theme::accent_deep_hot(ht));
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
