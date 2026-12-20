@@ -64,8 +64,12 @@ fn redact_key_values(line: &str) -> String {
         "authorization",
     ];
     let lower = line.to_ascii_lowercase();
-    let mut out = String::with_capacity(line.len());
-    let mut cursor = 0usize;
+    // Collect every secret's value span across all names first, then
+    // redact in a single left-to-right pass. Iterating NAMES in fixed
+    // order with one shared cursor skipped secrets positioned *after*
+    // a different name's value on the same line — the cursor had
+    // already advanced past them (#181).
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     for name in NAMES {
         let mut search_from = 0usize;
         while let Some(rel) = lower[search_from..].find(name) {
@@ -92,15 +96,21 @@ fn redact_key_values(line: &str) -> String {
                 .find(|c: char| c.is_whitespace() || c == '"' || c == ',')
                 .unwrap_or(value.len());
             if vend_rel >= 8 {
-                // Emit everything up to the value, then the placeholder.
-                if pos >= cursor {
-                    out.push_str(&line[cursor..vstart]);
-                    out.push_str("<redacted>");
-                    cursor = vstart + vend_rel;
-                }
+                spans.push((vstart, vstart + vend_rel));
             }
             search_from = after;
         }
+    }
+    spans.sort_unstable();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for (vstart, vend) in spans {
+        if vstart < cursor {
+            continue; // overlaps an already-redacted span (x-delete-key vs delete-key)
+        }
+        out.push_str(&line[cursor..vstart]);
+        out.push_str("<redacted>");
+        cursor = vend;
     }
     out.push_str(&line[cursor..]);
     out
@@ -184,6 +194,18 @@ fn is_keyish(b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_redacted_regardless_of_position_order() {
+        // #181: delete_key sits earlier in NAMES than access_token —
+        // when the line has them in the opposite order the shared cursor
+        // used to skip the access_token entirely.
+        let line = "access_token=tok123456789abc then delete_key=del123456789xyz end";
+        let out = redact(line);
+        assert!(!out.contains("tok123456789abc"), "{out}");
+        assert!(!out.contains("del123456789xyz"), "{out}");
+        assert!(out.contains("then"), "{out}");
+    }
 
     #[test]
     fn non_ascii_text_never_panics_and_survives() {

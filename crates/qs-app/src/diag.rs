@@ -91,15 +91,25 @@ fn recent_logs() -> Vec<(String, Vec<u8>)> {
             // Cap each generation at the last 256 KB — the tail is where
             // the failure is, and the bundle stays attachable.
             let redacted = qs_core::logredact::redact(&raw);
-            let tail = if redacted.len() > 256 * 1024 {
-                redacted[redacted.len() - 256 * 1024..].to_string()
-            } else {
-                redacted
-            };
+            let tail = tail_str(&redacted, 256 * 1024).to_string();
             out.push((name, tail.into_bytes()));
         }
     }
     out
+}
+
+/// The last `max` bytes of `s` without ever splitting a UTF-8 codepoint —
+/// byte-naive slicing panics when the cutoff lands inside a multi-byte
+/// character, and log lines carry plenty of them (#181).
+fn tail_str(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
 }
 
 fn log_dir_file() -> PathBuf {
@@ -200,6 +210,18 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_str_never_splits_multibyte() {
+        // cutoff landing inside '—' (3 bytes) must advance, not panic
+        let mut s = "x".repeat(99);
+        s.push('—');
+        s.push_str(&"y".repeat(10));
+        let t = tail_str(&s, 12);
+        assert!(t.len() <= 12 + 2, "len {}", t.len());
+        assert!(t.ends_with(&"y".repeat(10)), "{t}");
+        assert_eq!(tail_str("short", 100), "short");
+    }
 
     #[test]
     fn crc32_matches_known_vectors() {
