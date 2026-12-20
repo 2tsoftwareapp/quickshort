@@ -774,25 +774,65 @@ impl ApplicationHandler<HostEvent> for Host {
                 // Surface audio degradation before the capture starts —
                 // the alternative is discovering a silent mp4 after the
                 // fact (#123 criterion: missing permission/device must be
-                // a visible notice, not just a log line).
-                let missing: Vec<&str> = [
-                    (opts.mic && !crate::record::probe_mic()).then_some("microphone"),
-                    (opts.sysaudio && !crate::record::probe_sysaudio()).then_some("system audio"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
+                // a visible notice, not just a log line). On macOS the
+                // microphone decision starts from the TCC authorization
+                // status, not the ffmpeg probe — only the OS can tell
+                // "never asked" apart from "user said no", and the two
+                // need opposite UX.
+                let mut missing: Vec<&str> = Vec::new();
+                let mut mic_denied = false;
+                #[cfg(target_os = "macos")]
+                let mut ask_mic_in_worker = false;
+                if opts.mic {
+                    #[cfg(target_os = "macos")]
+                    {
+                        match crate::macperm::mic_status() {
+                            crate::macperm::MicPerm::Authorized => {
+                                if !crate::record::probe_mic() {
+                                    missing.push("microphone");
+                                }
+                            }
+                            crate::macperm::MicPerm::NotDetermined => {
+                                // No toast here — the system prompt *is*
+                                // the notice. The worker asks and waits;
+                                // a live grant still makes this recording.
+                                ask_mic_in_worker = true;
+                            }
+                            crate::macperm::MicPerm::Denied => {
+                                missing.push("microphone");
+                                mic_denied = true;
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if !crate::record::probe_mic() {
+                        missing.push("microphone");
+                    }
+                }
+                if opts.sysaudio && !crate::record::probe_sysaudio() {
+                    missing.push("system audio");
+                }
                 if !missing.is_empty() {
-                    let msg = format!(
+                    let mut msg = format!(
                         "{} unavailable — recording video only",
                         missing.join(" and ")
                     );
+                    if mic_denied {
+                        msg.push_str(" (mic permission denied: System Settings > Privacy & Security > Microphone)");
+                    }
                     match crate::toast::Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
                         Ok(t) => self.toast = Some(t),
                         Err(e) => log::warn!("audio warning toast: {e:#}"),
                     }
                 }
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "macos")]
+                    if ask_mic_in_worker {
+                        // Blocks until the user answers the TCC prompt
+                        // (60 s cap) — worker thread, so the UI never
+                        // hitches; capture simply starts after the answer.
+                        crate::macperm::request_mic();
+                    }
                     let res = crate::record::run(sel, &dir, ctl, opts).map_err(|e| e.to_string());
                     let gif = crate::record::gif_for(&res, want_gif);
                     let _ = px.send_event(HostEvent::RecDone(res, gif, sel, gen));

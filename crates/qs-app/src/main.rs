@@ -28,6 +28,7 @@ mod oneshot;
 mod mcp;
 mod dest;
 mod destsecret;
+mod macperm;
 mod meter;
 mod pin;
 mod quick_access;
