@@ -31,6 +31,7 @@ fn drop_idx(d: Drop) -> u64 {
         Drop::RecentN => 0,
         Drop::KeepDays => 1,
         Drop::PopupPos => 2,
+        Drop::Language => 9,
         Drop::AfterCapture => 3,
         Drop::Theme => 4,
         Drop::RecFps => 5,
@@ -67,6 +68,7 @@ fn hit_node_id(h: Hit) -> NodeId {
         Hit::DestTest => 1_907,
         Hit::ExportDiagnostics => 1_908,
         Hit::OpenConfig => 1_909,
+        Hit::ShareAdvanced => 1_910,
         Hit::Link(i) => 2_000 + i as u64,
         Hit::Close => 2_100,
     };
@@ -87,6 +89,7 @@ fn drop_label(d: Drop) -> &'static str {
         Drop::RecentN => "Recent items",
         Drop::KeepDays => "Keep captures",
         Drop::PopupPos => "Popup position",
+        Drop::Language => "Interface language",
         Drop::AfterCapture => "After capture",
         Drop::Theme => "Appearance mode",
         Drop::RecFps => "Recording frame rate",
@@ -438,6 +441,10 @@ impl Settings {
                 node.set_label("Export diagnostics");
                 node.set_description("Write a redacted diagnostics bundle for support");
             }
+            Hit::ShareAdvanced => {
+                node.set_label("Advanced sharing options");
+                node.set_description("Show or hide custom storage and secrets settings");
+            }
             Hit::OpenConfig => {
                 node.set_label("Open config.toml");
                 node.set_description("Edit custom upload destination settings");
@@ -469,6 +476,7 @@ fn drop_description(cfg: &Config, d: Drop) -> String {
             }
         }
         Drop::PopupPos => "Where toasts, capture cards and the recording control appear".into(),
+        Drop::Language => "Language of menus, settings and messages".into(),
         Drop::AfterCapture => "What happens once a capture is saved".into(),
         Drop::Theme => "Light or dark appearance".into(),
         Drop::RecFps => "Higher is smoother motion and larger files".into(),
@@ -532,6 +540,7 @@ mod tests {
             Hit::DestTest,
             Hit::ExportDiagnostics,
             Hit::OpenConfig,
+            Hit::ShareAdvanced,
             Hit::Link(0),
             Hit::Close,
         ];
@@ -558,6 +567,7 @@ mod tests {
             Drop::RecentN,
             Drop::KeepDays,
             Drop::PopupPos,
+            Drop::Language,
             Drop::AfterCapture,
             Drop::Theme,
             Drop::RecFps,

@@ -415,8 +415,8 @@ fn label(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool,
 /// are not self-explanatory (the "+" is Blur, for one).
 pub fn item_tooltip(item: Item) -> Option<String> {
     Some(match item {
-        Item::Tool(t) => format!("{} ({})", t.label(), t.key().to_uppercase()),
-        Item::Act(a) => match a {
+        Item::Tool(t) => format!("{} ({})", qs_core::i18n::tr(t.label()), t.key().to_uppercase()),
+        Item::Act(a) => qs_core::i18n::tr(match a {
             Action::Save => "Save (\u{2318}S)",
             Action::Copy => "Done: copy and save (Enter)",
             Action::Ocr => "Copy text (\u{2318}T)",
@@ -424,12 +424,12 @@ pub fn item_tooltip(item: Item) -> Option<String> {
             Action::Scroll => "Scrolling capture (\u{2318}G)",
             Action::Record => "Record this region (\u{2318}R)",
             Action::Edit => "Open in editor (\u{2318}E)",
-        }
+        })
         .to_string(),
-        Item::Undo => "Undo (\u{2318}Z)".into(),
-        Item::Redo => "Redo (\u{21e7}\u{2318}Z)".into(),
-        Item::More => "More tools".into(),
-        Item::Bold => "Bold".into(),
+        Item::Undo => qs_core::i18n::tr("Undo (\u{2318}Z)").into(),
+        Item::Redo => qs_core::i18n::tr("Redo (\u{21e7}\u{2318}Z)").into(),
+        Item::More => qs_core::i18n::tr("More tools").into(),
+        Item::Bold => qs_core::i18n::tr("Bold").into(),
         Item::Size(_) | Item::Color(_) | Item::FontSize(_) => return None,
     })
 }

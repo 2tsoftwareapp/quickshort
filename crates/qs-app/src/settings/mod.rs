@@ -92,6 +92,7 @@ enum Drop {
     RecentN,
     KeepDays,
     PopupPos,
+    Language,
     AfterCapture,
     Theme,
     RecFps,
@@ -156,6 +157,8 @@ enum Hit {
     ExportDiagnostics,
     /// Share page: reveal config.toml for endpoint/credential editing
     OpenConfig,
+    /// Share page: fold/unfold the advanced block
+    ShareAdvanced,
     Link(usize),
     Close,
 }
@@ -197,6 +200,7 @@ pub struct Settings {
     /// outcome of the last Share "Test…" upload
     dest_test: Option<String>,
     diag_status: Option<String>,
+    share_adv: bool,
     /// clickable rects registered during the last draw — hit() scans them
     /// topmost-first, so popups drawn last naturally win
     hits: Vec<(LRect, Hit)>,
@@ -322,6 +326,7 @@ impl Settings {
             clean_msg: None,
             dest_test: None,
             diag_status: None,
+            share_adv: false,
             hits: Vec::new(),
             a11y: Some(a11y),
             a11y_active: false,
@@ -484,6 +489,7 @@ impl Settings {
             clean_msg: self.clean_msg.as_deref(),
             dest_test: self.dest_test.as_deref(),
             diag_status: self.diag_status.as_deref(),
+            share_adv: self.share_adv,
         };
         let Ok(mut buf) = self.surf.buffer_mut() else {
             return;
@@ -731,6 +737,7 @@ struct View<'a> {
     /// outcome of the last Share "Test…" upload
     dest_test: Option<&'a str>,
     diag_status: Option<&'a str>,
+    share_adv: bool,
 }
 
 // layout helpers ------------------------------------------------------------

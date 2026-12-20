@@ -101,6 +101,47 @@ fn edit(path: &Path, update: impl FnOnce(&mut DocumentMut)) -> io::Result<()> {
 /// because overwriting it would destroy the user's settings along with
 /// the typo. The error message carries the line/column from the TOML
 /// parser so the user can fix the exact spot.
+/// Stamp a config file with `key = generation` once, so a later change of
+/// shipped defaults can tell old files from new ones. A file that predates
+/// the stamp also gets `legacy` written out explicitly (only keys it does
+/// not set), freezing the behaviour its owner has been living with; a
+/// missing file is created holding just the stamp. A malformed file is
+/// never touched.
+pub fn stamp_defaults(
+    path: &Path,
+    key: &str,
+    generation: i64,
+    legacy: &[(&str, &str)],
+) -> io::Result<()> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut doc = match &text {
+        Some(t) => match t.parse::<DocumentMut>() {
+            Ok(d) => d,
+            Err(_) => return Ok(()),
+        },
+        None => DocumentMut::new(),
+    };
+    if doc.contains_key(key) {
+        return Ok(());
+    }
+    if text.is_some() {
+        for (k, v) in legacy {
+            if !doc.contains_key(k) {
+                doc[*k] = toml_edit::value(*v);
+            }
+        }
+    }
+    doc[key] = toml_edit::value(generation);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, doc.to_string())
+}
+
 pub fn migrate(path: &Path) -> io::Result<Option<PathBuf>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -292,5 +333,41 @@ mod tests {
         assert!(update(&path, &BTreeMap::from([("theme", "dark")])).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("qs-stamp-{}-{name}.toml", std::process::id()))
+    }
+
+    #[test]
+    fn old_file_keeps_legacy_values_and_never_overrides_set_keys() {
+        let p = tmp("old");
+        fs::write(&p, "theme = \"dark\"\nhotkey = \"F5\"\n").unwrap();
+        stamp_defaults(&p, "gen", 2, &[("hotkey", "A"), ("hotkey_full", "B")]).unwrap();
+        let t = fs::read_to_string(&p).unwrap();
+        assert!(t.contains("hotkey = \"F5\"") && t.contains("hotkey_full = \"B\"") && t.contains("gen = 2"), "{t}");
+        let again = t.clone();
+        stamp_defaults(&p, "gen", 3, &[("hotkey", "Z")]).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), again, "a stamped file is left alone");
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn fresh_install_is_stamped_without_legacy_keys_and_bad_files_are_untouched() {
+        let p = tmp("new");
+        let _ = fs::remove_file(&p);
+        stamp_defaults(&p, "gen", 2, &[("hotkey", "A")]).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap().trim(), "gen = 2");
+        let bad = tmp("bad");
+        fs::write(&bad, "this = = broken").unwrap();
+        stamp_defaults(&bad, "gen", 2, &[("hotkey", "A")]).unwrap();
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "this = = broken");
+        let _ = fs::remove_file(&p);
+        let _ = fs::remove_file(&bad);
     }
 }

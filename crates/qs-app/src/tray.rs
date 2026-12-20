@@ -37,6 +37,8 @@ pub fn display_hotkey(chord: &str) -> String {
     if cfg!(target_os = "macos") {
         chord
             .replace("CmdOrCtrl", "\u{2318}")
+            .replace("Control", "\u{2303}")
+            .replace("Ctrl", "\u{2303}")
             .replace("Shift", "\u{21e7}")
             .replace("Alt", "\u{2325}")
             .replace('+', "")
@@ -65,17 +67,17 @@ pub fn build_menu(
     let menu = Menu::new();
     let capture = MenuItem::with_id(
         ID_CAPTURE,
-        format!("Capture Region    {}", display_hotkey(&cfg.hotkey)),
+        format!("{}    {}", qs_core::i18n::tr("Capture Region"), display_hotkey(&cfg.hotkey)),
         true,
         None,
     );
     let capture_full = MenuItem::with_id(
         ID_CAPTURE_FULL,
-        format!("Capture Full Screen    {}", display_hotkey(&cfg.hotkey_full)),
+        format!("{}    {}", qs_core::i18n::tr("Capture Full Screen"), display_hotkey(&cfg.hotkey_full)),
         true,
         None,
     );
-    let recent = Submenu::new("Recent Captures", !recents.is_empty());
+    let recent = Submenu::new(qs_core::i18n::tr("Recent Captures"), !recents.is_empty());
     for p in recents {
         let name = p
             .file_name()
@@ -89,15 +91,15 @@ pub fn build_menu(
         );
         let _ = recent.append(&item);
     }
-    let revoke = Submenu::new("Revoke Shared Link", !shares.is_empty());
+    let revoke = Submenu::new(qs_core::i18n::tr("Revoke Shared Link"), !shares.is_empty());
     for (url, label) in shares {
         let item = MenuItem::with_id(format!("{ID_REVOKE_PREFIX}{url}"), label, true, None);
         let _ = revoke.append(&item);
     }
-    let open = MenuItem::with_id(ID_OPEN_DIR, "Open Screenshots Folder", true, None);
+    let open = MenuItem::with_id(ID_OPEN_DIR, qs_core::i18n::tr("Open Screenshots Folder"), true, None);
     let login =
-        CheckMenuItem::with_id(ID_LOGIN, "Launch at Login", true, cfg.launch_at_login, None);
-    let settings = MenuItem::with_id(ID_SETTINGS, "Settings…", true, None);
+        CheckMenuItem::with_id(ID_LOGIN, qs_core::i18n::tr("Launch at Login"), true, cfg.launch_at_login, None);
+    let settings = MenuItem::with_id(ID_SETTINGS, qs_core::i18n::tr("Settings…"), true, None);
     // click-through pins take no clicks — this is the way back (#159)
     let pins_thru = CheckMenuItem::with_id(
         ID_PINS_THRU,
@@ -128,8 +130,8 @@ pub fn build_menu(
         true,
         None,
     );
-    let donate = MenuItem::with_id(ID_DONATE, "Support Quickshort", true, None);
-    let quit = MenuItem::with_id(ID_QUIT, "Quit Quickshort", true, None);
+    let donate = MenuItem::with_id(ID_DONATE, qs_core::i18n::tr("Support Quickshort"), true, None);
+    let quit = MenuItem::with_id(ID_QUIT, qs_core::i18n::tr("Quit Quickshort"), true, None);
     let evidence_items = match evidence {
         None => vec![MenuItem::with_id(
             ID_EVIDENCE_START,

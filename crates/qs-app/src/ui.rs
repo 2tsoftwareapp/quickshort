@@ -467,6 +467,7 @@ impl Painter<'_> {
         s: &str,
         rgb: u32,
     ) -> f64 {
+        let s = qs_core::i18n::tr(s);
         let scale = self.scale;
         let px = size * scale;
         let mut pen = x * scale;
@@ -489,7 +490,8 @@ impl Painter<'_> {
     }
 
     pub(crate) fn text_w(&self, s: &str, size: f64) -> f64 {
-        s.chars()
+        qs_core::i18n::tr(s)
+            .chars()
             .map(|c| {
                 let (m, _) = face_for(self.font, c).rasterize(c, (size * self.scale) as f32);
                 m.advance_width as f64

@@ -216,9 +216,9 @@ Scroll, Record, OCR and Share. Saved files go to
 `~/.config/quickshort/config.toml`:
 
 ```toml
-hotkey = "CmdOrCtrl+Shift+S"   # "PrintScreen" is the Windows default —
+hotkey = "Ctrl+Alt+S"           # "PrintScreen" is the Windows default —
                                # falls back to Ctrl+Shift+S if the shell owns it
-hotkey_full = "CmdOrCtrl+Shift+F" # whole-screen chord; "" disables
+hotkey_full = "Ctrl+Alt+F"          # whole-screen chord; "" disables
 # save_dir = "~/Pictures/quickshort"
 launch_at_login = false
 auto_update = true

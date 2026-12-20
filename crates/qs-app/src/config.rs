@@ -220,6 +220,45 @@ pub struct Config {
     /// Index of the active capture profile.
     #[serde(default)]
     pub active_profile: usize,
+    /// Generation of the shipped defaults this file was created under.
+    /// Files from before generation 2 keep their ⌘⇧S / ⌘⇧F hotkeys (see
+    /// `pin_legacy_hotkeys`) — new installs get ⌃⌥S / ⌃⌥F.
+    #[serde(default)]
+    pub defaults_gen: u32,
+    /// Interface language: "system", "en" or "vi".
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    "system".into()
+}
+
+const DEFAULTS_GEN: i64 = 2;
+
+/// The hotkeys shipped before defaults generation 2 (⌘⇧S / ⌘⇧F clash with
+/// the system's Save As and Full Screen).
+fn legacy_hotkeys() -> (&'static str, &'static str) {
+    (
+        if cfg!(windows) { "PrintScreen" } else { "CmdOrCtrl+Shift+S" },
+        "CmdOrCtrl+Shift+F",
+    )
+}
+
+/// Changing a default must not silently move a keybinding under someone
+/// who never set one: a config file written before generation 2 gets the
+/// old chords written out explicitly; a fresh install is stamped as
+/// generation 2 so it takes the new defaults.
+fn pin_legacy_hotkeys() {
+    let (region, full) = legacy_hotkeys();
+    if let Err(error) = qs_core::config::stamp_defaults(
+        &Config::path(),
+        "defaults_gen",
+        DEFAULTS_GEN,
+        &[("hotkey", region), ("hotkey_full", full)],
+    ) {
+        log::warn!("config write: {error}");
+    }
 }
 
 impl Default for Config {
@@ -231,11 +270,11 @@ impl Default for Config {
             hotkey: if cfg!(windows) {
                 "PrintScreen"
             } else {
-                "CmdOrCtrl+Shift+S"
+                "Ctrl+Alt+S"
             }
             .into(),
             // same chord, F for "full screen" — free on all three desktops
-            hotkey_full: "CmdOrCtrl+Shift+F".into(),
+            hotkey_full: "Ctrl+Alt+F".into(),
             save_dir: None,
             launch_at_login: false,
             auto_update: true,
@@ -278,6 +317,8 @@ impl Default for Config {
             last_update_check: 0,
             profiles: default_profiles(),
             active_profile: 0,
+            defaults_gen: 0,
+            language: default_language(),
         }
     }
 }
@@ -317,6 +358,7 @@ impl Config {
                 warnings.push(format!("{error}"));
             }
         }
+        pin_legacy_hotkeys();
         warn_unknown_keys();
         let cfg = Self::read().unwrap_or_else(|error| {
             log::warn!("config read: {error}");
@@ -332,6 +374,7 @@ impl Config {
     pub fn apply_appearance(&self) {
         qs_theme::set_theme(&self.theme);
         qs_theme::set_accent(self.accent_rgb());
+        qs_core::i18n::set(&self.language);
     }
 
     /// Apply appearance changes made by another Quickshort process.

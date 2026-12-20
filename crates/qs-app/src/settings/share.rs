@@ -1,6 +1,6 @@
-//! Share page of the preferences window — picks the upload destination,
-//! shows the effective `[share_dest]` config (secrets stay as `$alias`
-//! names) and runs a live upload test.
+//! Share page of the preferences window — picks the upload destination and
+//! runs a live upload test. Custom storage (webhook, S3/R2) and secrets are
+//! power-user territory and live behind the Advanced fold.
 
 use super::*;
 
@@ -11,16 +11,21 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         CX,
         76.0,
         12.5,
-        "Where Share uploads captures — your own storage or the Quickshort link.",
+        "Send a capture as a link you can paste anywhere.",
         pal().fg_dim,
     );
 
+    let custom = matches!(v.cfg.share_dest.kind.as_str(), "webhook" | "s3");
     section_title(
         p,
         cv,
         112.0,
         "Destination",
-        "Custom targets read [share_dest] in config.toml.",
+        if custom {
+            "Captures go to your own storage."
+        } else {
+            "No setup needed — Share mints a Quickshort link."
+        },
     );
     let c = card(CX, 146.0, 3);
     p.card(cv, c);
@@ -49,22 +54,60 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     );
     hits.push((db, Hit::Drop(Drop::DestKind)));
 
-    let r2 = c.1 + ROW;
     let detail = crate::dest::describe(&v.cfg.share_dest);
-    let detail = if detail.is_empty() {
-        "No custom destination — Share mints a Quickshort link.".to_string()
+    let status = if detail.is_empty() {
+        "Ready".to_string()
     } else {
         detail
     };
     row_label(
         p,
         cv,
-        (c.0, r2, c.2, ROW),
+        (c.0, c.1 + ROW, c.2, ROW),
         Glyph::Gear,
-        "Current destination",
-        &detail,
+        "Status",
+        &status,
     );
-    let ob = (c.0 + c.2 - 14.0 - 150.0, r2 + 11.0, 150.0, 30.0);
+
+    let r3 = c.1 + 2.0 * ROW;
+    row_label(
+        p,
+        cv,
+        (c.0, r3, c.2, ROW),
+        Glyph::Bolt,
+        "Test sharing",
+        v.dest_test
+            .unwrap_or("Send a tiny image to check it works"),
+    );
+    let tb = (c.0 + c.2 - 14.0 - 110.0, r3 + 11.0, 110.0, 30.0);
+    ghost(p, cv, tb, "Test…", v.hover == Some(Hit::DestTest), false);
+    hits.push((tb, Hit::DestTest));
+
+    // Advanced fold: custom endpoints and secrets
+    let ab = (CX, c.1 + c.3 + 22.0, 130.0, 30.0);
+    ghost(
+        p,
+        cv,
+        ab,
+        if v.share_adv { "Advanced ▾" } else { "Advanced ▸" },
+        v.hover == Some(Hit::ShareAdvanced),
+        false,
+    );
+    hits.push((ab, Hit::ShareAdvanced));
+    if !v.share_adv {
+        return;
+    }
+    let ac = card(CX, ab.1 + 44.0, 2);
+    p.card(cv, ac);
+    row_label(
+        p,
+        cv,
+        (ac.0, ac.1, ac.2, ROW),
+        Glyph::Gear,
+        "Custom storage",
+        "Webhook or S3 / R2 targets are set under [share_dest]",
+    );
+    let ob = (ac.0 + ac.2 - 14.0 - 150.0, ac.1 + 11.0, 150.0, 30.0);
     ghost(
         p,
         cv,
@@ -74,44 +117,13 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         false,
     );
     hits.push((ob, Hit::OpenConfig));
-
-    let r3 = c.1 + 2.0 * ROW;
+    p.line(cv, ac.0 + 14.0, ac.1 + ROW, ac.0 + ac.2 - 14.0);
     row_label(
         p,
         cv,
-        (c.0, r3, c.2, ROW),
-        Glyph::Bolt,
-        "Test destination",
-        v.dest_test
-            .unwrap_or("Send a 1×1 PNG to check auth and reachability"),
-    );
-    let tb = (c.0 + c.2 - 14.0 - 110.0, r3 + 11.0, 110.0, 30.0);
-    ghost(p, cv, tb, "Test…", v.hover == Some(Hit::DestTest), false);
-    hits.push((tb, Hit::DestTest));
-
-    section_title(
-        p,
-        cv,
-        328.0,
+        (ac.0, ac.1 + ROW, ac.2, ROW),
+        Glyph::Keys,
         "Secrets",
-        "Credentials never sit in config.toml.",
-    );
-    let c = card(CX, 362.0, 1);
-    p.card(cv, c);
-    p.text(
-        cv,
-        CX + 14.0,
-        c.1 + 24.0,
-        12.5,
-        "Header values written as $alias resolve from the OS keychain.",
-        pal().fg,
-    );
-    p.text(
-        cv,
-        CX + 14.0,
-        c.1 + 44.0,
-        12.0,
-        "Store one with: quickshort dest set-secret <alias>   (reads the secret from stdin)",
-        pal().fg_dim,
+        "Write $alias in a header; store it with: quickshort dest set-secret <alias>",
     );
 }

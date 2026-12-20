@@ -9,120 +9,18 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         CX,
         76.0,
         12.5,
-        "Configure how you capture and save screenshots.",
+        "Where captures go, what happens next, and how recordings are made.",
         pal().fg_dim,
     );
+
     section_title(
         p,
         cv,
         108.0,
-        "Capture method",
-        "Choose hotkey and capture behavior.",
-    );
-    let c = card(CX, 142.0, 2);
-    p.card_rows(cv, c, 2);
-    // row 1: region hotkey
-    let r = (c.0, c.1, c.2, ROW);
-    row_label(
-        p,
-        cv,
-        r,
-        Glyph::Crop,
-        "Capture hotkey",
-        "Select a region on screen",
-    );
-    let rb = slot(r.1, 76.0);
-    if v.recording == Some(Rec::Global) {
-        let a = 0.55 + 0.45 * v.pulse.sin().abs();
-        p.stroke(
-            cv,
-            (c.0 + 8.0, r.1 + 11.0, c.2 - 16.0, 30.0),
-            7.0,
-            v.cfg.accent_rgb(),
-            a,
-            1.0,
-        );
-        let (msg, col) = if let Some(d) = v.rec_denied {
-            (d, pal().fg_dim)
-        } else if v.want_mod {
-            ("Needs a modifier, e.g. ⌘ ⌥ ⌃", pal().fg_dim)
-        } else {
-            ("Press shortcut", p.accent_deep)
-        };
-        p.text(
-            cv,
-            rb.0 - p.text_w(msg, 11.5) - 12.0,
-            r.1 + 29.0,
-            11.5,
-            msg,
-            col,
-        );
-    } else {
-        p.keycaps(
-            cv,
-            &v.cfg.hotkey,
-            rb.0 - keycaps_w(p, &v.cfg.hotkey) - 10.0,
-            r.1 + 12.0,
-        );
-    }
-    p.ghost_button(cv, rb, "Change", v.hover == Some(Hit::Rec(Rec::Global)));
-    hits.push((rb, Hit::Rec(Rec::Global)));
-
-    // row 2: fullscreen hotkey — saves the whole screen, no selection
-    let r = (c.0, c.1 + ROW, c.2, ROW);
-    row_label(
-        p,
-        cv,
-        r,
-        Glyph::Display,
-        "Fullscreen hotkey",
-        "Save the whole screen, no selection",
-    );
-    let rb = slot(r.1, 76.0);
-    if v.recording == Some(Rec::GlobalFull) {
-        let a = 0.55 + 0.45 * v.pulse.sin().abs();
-        p.stroke(
-            cv,
-            (c.0 + 8.0, r.1 + 11.0, c.2 - 16.0, 30.0),
-            7.0,
-            v.cfg.accent_rgb(),
-            a,
-            1.0,
-        );
-        let (msg, col) = if let Some(d) = v.rec_denied {
-            (d, pal().fg_dim)
-        } else if v.want_mod {
-            ("Needs a modifier, e.g. ⌘ ⌥ ⌃", pal().fg_dim)
-        } else {
-            ("Press shortcut", p.accent_deep)
-        };
-        p.text(
-            cv,
-            rb.0 - p.text_w(msg, 11.5) - 12.0,
-            r.1 + 29.0,
-            11.5,
-            msg,
-            col,
-        );
-    } else {
-        p.keycaps(
-            cv,
-            &v.cfg.hotkey_full,
-            rb.0 - keycaps_w(p, &v.cfg.hotkey_full) - 10.0,
-            r.1 + 12.0,
-        );
-    }
-    p.ghost_button(cv, rb, "Change", v.hover == Some(Hit::Rec(Rec::GlobalFull)));
-    hits.push((rb, Hit::Rec(Rec::GlobalFull)));
-
-    section_title(
-        p,
-        cv,
-        280.0,
         "Save location",
         "Choose where captured images are saved.",
     );
-    let c = card(CX, 314.0, 1);
+    let c = card(CX, 142.0, 1);
     p.card(cv, c);
     row_label(
         p,
@@ -139,11 +37,65 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     section_title(
         p,
         cv,
-        400.0,
+        214.0,
+        "After capture",
+        "What happens once a capture is saved.",
+    );
+    let c = card(CX, 248.0, 3);
+    p.card_rows(cv, c, 3);
+    row_label(
+        p,
+        cv,
+        (c.0, c.1, c.2, ROW),
+        Glyph::Crop,
+        "Then",
+        #[cfg(target_os = "macos")]
+        "Show a toast, open Quickshort Editor, or copy",
+        #[cfg(not(target_os = "macos"))]
+        "Thumbnail, open Quickshort Editor, or copy",
+    );
+    let ab = slot(c.1, 160.0);
+    let label = AFTER_CAPTURE
+        .iter()
+        .find(|(k, _)| *k == v.cfg.after_capture)
+        .map(|(_, l)| *l)
+        .unwrap_or(AFTER_CAPTURE[0].1);
+    dropdown_btn(
+        p,
+        cv,
+        ab,
+        label,
+        v.drop_open == Some(Drop::AfterCapture),
+        v.hover == Some(Hit::Drop(Drop::AfterCapture)),
+    );
+    hits.push((ab, Hit::Drop(Drop::AfterCapture)));
+    switch_row(
+        p,
+        cv,
+        v,
+        hits,
+        (c.0, c.1 + ROW, c.2, ROW),
+        (Glyph::Drop, "Copy captures after saving", "Saved screenshots also go to the clipboard"),
+        Sw::CopySave,
+    );
+    switch_row(
+        p,
+        cv,
+        v,
+        hits,
+        (c.0, c.1 + 2.0 * ROW, c.2, ROW),
+        (Glyph::Drop, "Also save recordings as GIF", "A GIF next to each mp4, for chats and issues"),
+        Sw::RecordGif,
+    );
+
+    section_title(
+        p,
+        cv,
+        424.0,
         "Recording",
         "Frame rate, quality and size of screen recordings.",
     );
-    let c = card(CX, 434.0, 3);
+    let c = card(CX, 458.0, 3);
     p.card_rows(cv, c, 3);
 
     // row 1: frame rate

@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect, Hit)>) {
     p.text(cv, CX, 52.0, 24.0, "Appearance", pal().fg);
-    p.text(cv, CX, 76.0, 12.5, "Interface and behavior.", pal().fg_dim);
+    p.text(cv, CX, 76.0, 12.5, "How Quickshort looks and where it shows up.", pal().fg_dim);
     section_title(p, cv, 112.0, "Theme", "Mode and highlight color.");
     let c = card(CX, 146.0, 2);
     p.card_rows(cv, c, 2);
@@ -55,62 +55,8 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         v.hover == Some(Hit::Drop(Drop::Theme)),
     );
     hits.push((tb, Hit::Drop(Drop::Theme)));
-    section_title(
-        p,
-        cv,
-        280.0,
-        "After capture",
-        "What happens once a capture is saved.",
-    );
-    let c = card(CX, 314.0, 3);
-    p.card_rows(cv, c, 3);
-    row_label(
-        p,
-        cv,
-        (c.0, c.1, c.2, ROW),
-        Glyph::Crop,
-        "Then",
-        #[cfg(target_os = "macos")]
-        "Show a toast, open Quickshort Editor, or copy",
-        #[cfg(not(target_os = "macos"))]
-        "Thumbnail, open Quickshort Editor, or copy",
-    );
-    let ab = slot(c.1, 160.0);
-    let label = AFTER_CAPTURE
-        .iter()
-        .find(|(k, _)| *k == v.cfg.after_capture)
-        .map(|(_, l)| *l)
-        .unwrap_or(AFTER_CAPTURE[0].1);
-    dropdown_btn(
-        p,
-        cv,
-        ab,
-        label,
-        v.drop_open == Some(Drop::AfterCapture),
-        v.hover == Some(Hit::Drop(Drop::AfterCapture)),
-    );
-    hits.push((ab, Hit::Drop(Drop::AfterCapture)));
-    switch_row(
-        p,
-        cv,
-        v,
-        hits,
-        (c.0, c.1 + ROW, c.2, ROW),
-        (Glyph::Drop, "Copy captures after saving", "Saved screenshots also go to the clipboard"),
-        Sw::CopySave,
-    );
-    switch_row(
-        p,
-        cv,
-        v,
-        hits,
-        (c.0, c.1 + 2.0 * ROW, c.2, ROW),
-        (Glyph::Drop, "Also save recordings as GIF", "A GIF next to each mp4, for chats and issues"),
-        Sw::RecordGif,
-    );
-
-    section_title(p, cv, 500.0, "Popups", "Where floating cards appear.");
-    let c = card(CX, 534.0, 1);
+    section_title(p, cv, 280.0, "Popups", "Where floating cards appear.");
+    let c = card(CX, 314.0, 1);
     p.card(cv, c);
     row_label(
         p,
@@ -135,4 +81,54 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         v.hover == Some(Hit::Drop(Drop::PopupPos)),
     );
     hits.push((pb, Hit::Drop(Drop::PopupPos)));
+
+    section_title(p, cv, 398.0, "Menu", "What shows in the menu bar icon.");
+    let c = card(CX, 432.0, 1);
+    p.card(cv, c);
+    row_label(
+        p,
+        cv,
+        c,
+        Glyph::Folder,
+        "Recent items",
+        "Captures listed in the tray menu",
+    );
+    let mb = (c.0 + c.2 - 14.0 - 130.0, c.1 + 11.0, 130.0, 30.0);
+    dropdown_btn(
+        p,
+        cv,
+        mb,
+        &format!("{} items", v.cfg.recent_max),
+        v.drop_open == Some(Drop::RecentN),
+        v.hover == Some(Hit::Drop(Drop::RecentN)),
+    );
+    hits.push((mb, Hit::Drop(Drop::RecentN)));
+
+
+    section_title(p, cv, 516.0, "Language", "Menus, settings and messages.");
+    let c = card(CX, 550.0, 1);
+    p.card(cv, c);
+    row_label(
+        p,
+        cv,
+        c,
+        Glyph::Text,
+        "Interface language",
+        "Takes effect immediately",
+    );
+    let lb = (c.0 + c.2 - 14.0 - 170.0, c.1 + 11.0, 170.0, 30.0);
+    let label = qs_core::i18n::CHOICES
+        .iter()
+        .find(|(k, _)| *k == v.cfg.language)
+        .map(|(_, l)| *l)
+        .unwrap_or("System default");
+    dropdown_btn(
+        p,
+        cv,
+        lb,
+        label,
+        v.drop_open == Some(Drop::Language),
+        v.hover == Some(Hit::Drop(Drop::Language)),
+    );
+    hits.push((lb, Hit::Drop(Drop::Language)));
 }

@@ -17,6 +17,7 @@ mod coords;
 pub use coords::{LogicalPoint, LogicalRect, MonitorScale, PhysicalPoint, PhysicalRect};
 pub use beautify::{beautify, beautify_opts, Beautify};
 
+pub mod i18n;
 pub mod translate;
 pub mod config;
 pub mod fs;

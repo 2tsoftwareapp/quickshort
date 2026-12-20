@@ -28,6 +28,13 @@ pub(super) fn drop_state(cfg: &Config, d: Drop) -> (Vec<&'static str>, usize) {
                 .position(|(k, _)| *k == cfg.popup_pos)
                 .unwrap_or(0),
         ),
+        Drop::Language => (
+            qs_core::i18n::CHOICES.iter().map(|(_, l)| *l).collect(),
+            qs_core::i18n::CHOICES
+                .iter()
+                .position(|(k, _)| *k == cfg.language)
+                .unwrap_or(0),
+        ),
         Drop::Theme => (
             THEMES.iter().map(|(_, l)| *l).collect(),
             THEMES
@@ -166,6 +173,14 @@ pub(super) fn drop_apply(cfg: &mut Config, d: Drop, i: usize) {
                 .map(|(k, _)| *k)
                 .unwrap_or(POPUP_POS[0].0)
                 .into();
+        }
+        Drop::Language => {
+            cfg.language = qs_core::i18n::CHOICES
+                .get(i)
+                .map(|(k, _)| *k)
+                .unwrap_or("system")
+                .into();
+            qs_core::i18n::set(&cfg.language);
         }
         Drop::Theme => {
             cfg.theme = THEMES.get(i).map(|(k, _)| *k).unwrap_or(THEMES[0].0).into();

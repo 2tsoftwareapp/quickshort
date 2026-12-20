@@ -447,6 +447,10 @@ impl Settings {
                 });
                 self.dirty = true;
             }
+            Some(Hit::ShareAdvanced) => {
+                self.share_adv = !self.share_adv;
+                self.dirty = true;
+            }
             Some(Hit::OpenConfig) => {
                 actions::open_path(&crate::config::Config::path());
             }
