@@ -4,7 +4,7 @@
 //! surface via SDF primitives at physical resolution (crisp on HiDPI).
 
 use crate::annotate::PALETTE;
-use crate::sdf::{fill_cov, rrect_sdf, seg_sdf, stroke_cov, Canvas};
+use crate::sdf::{fill_cov, lerp_rgb, rrect_sdf, seg_sdf, stroke_cov, Canvas, Frost};
 use qs_core::{Point, Rect};
 
 /// The shared tool model — `Tool::Select/Pen/Arrow/Rect/Ellipse/
@@ -297,17 +297,18 @@ impl Toolbar {
 
     /// Paint unified Liquid Glass dock + buttons into the physical surface.
     pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64) {
+        let dock_x = self.rect.x as f64 - vrect.x as f64;
+        let dock_y = self.rect.y as f64 - vrect.y as f64;
+        let dock_w = self.rect.w as f64;
+        let dock_h = self.rect.h as f64;
+        let frost = capture_frost(buf, sw, sh, (dock_x, dock_y, dock_w, dock_h), scale);
         let mut cv = Canvas {
             buf,
             w: sw,
             h: sh,
             scale,
         };
-        let dock_x = self.rect.x as f64 - vrect.x as f64;
-        let dock_y = self.rect.y as f64 - vrect.y as f64;
-        let dock_w = self.rect.w as f64;
-        let dock_h = self.rect.h as f64;
-        paint_dock(&mut cv, dock_x, dock_y, dock_w, dock_h);
+        paint_dock(&mut cv, dock_x, dock_y, dock_w, dock_h, Some(&frost));
 
         // Subtle vertical dividers between Tools | History | Actions (horizontal layout)
         if dock_w >= dock_h && self.buttons.len() >= MAIN.len() {
@@ -414,19 +415,15 @@ pub fn paint_hint(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64
         bw.round() as u32,
         bh.round() as u32,
     );
+    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
     let mut cv = Canvas {
         buf,
         w: sw,
         h: sh,
         scale,
     };
-    paint_dock(
-        &mut cv,
-        (r.x - vrect.x) as f64,
-        (r.y - vrect.y) as f64,
-        r.w as f64,
-        r.h as f64,
-    );
+    paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
     label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
@@ -439,19 +436,15 @@ pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f6
     let x = at.x.min(vrect.right() - bw - 4).max(vrect.x + 4);
     let y = at.y.min(vrect.bottom() - bh - 4).max(vrect.y + 4);
     let r = Rect::new(x, y, bw as u32, bh as u32);
+    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
     let mut cv = Canvas {
         buf,
         w: sw,
         h: sh,
         scale,
     };
-    paint_dock(
-        &mut cv,
-        (r.x - vrect.x) as f64,
-        (r.y - vrect.y) as f64,
-        r.w as f64,
-        r.h as f64,
-    );
+    paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
     label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
@@ -574,14 +567,11 @@ impl SizeBar {
     }
 
     pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64) {
+        let (fx, fy) = ((self.rect.x - vrect.x) as f64, (self.rect.y - vrect.y) as f64);
+        let (fw, fh) = (self.rect.w as f64, self.rect.h as f64);
+        let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
         let mut cv = Canvas { buf, w: sw, h: sh, scale };
-        paint_dock(
-            &mut cv,
-            (self.rect.x - vrect.x) as f64,
-            (self.rect.y - vrect.y) as f64,
-            self.rect.w as f64,
-            self.rect.h as f64,
-        );
+        paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
         let p = qs_theme::pal();
         for (i, (kind, r, text)) in self.segs.iter().enumerate() {
             if self.hover == Some(i) && !matches!(kind, SegKind::Current) {
@@ -631,9 +621,21 @@ pub fn parse_size(w: &str, h: &str) -> Option<(i32, i32)> {
 }
 
 /// Paint the unified Apple Liquid Glass floating dock behind all toolbar items.
-fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
+/// Snapshot the backdrop under a dock rect for the frosted fill —
+/// the window buffer at this point holds exactly what the panel floats
+/// over (dimmed frame, bright selection, annotations), so the blur is
+/// truthful. Falls back to flat fill when the rect is offscreen.
+fn capture_frost(buf: &[u32], sw: usize, sh: usize, r: (f64, f64, f64, f64), scale: f64) -> Frost {
+    Frost::capture(buf, sw, sh, r, scale)
+}
+
+fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, frost: Option<&Frost>) {
     let s = cv.scale;
     let p = qs_theme::pal();
+    // how much tint flattens the frosted backdrop: enough that white text
+    // keeps its contrast on any content, little enough that hue and
+    // brightness shifts behind the panel still read through the glass
+    let tint = if p.dark { 0.45 } else { 0.30 };
     let cx = x + w * 0.5;
     let cy = y + h * 0.5;
     let hw = w * 0.5;
@@ -659,7 +661,11 @@ fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
             let d = rrect_sdf(lx, ly, cx, cy, hw, hh, DOCK_RAD);
             let cov = fill_cov(d, s);
             if cov > 0.0 {
-                cv.blend(px, py, p.popover, cov * 0.96);
+                let fill = frost
+                    .and_then(|f| f.sample(px as f64, py as f64))
+                    .map(|f| lerp_rgb(f, p.popover, tint))
+                    .unwrap_or(p.popover);
+                cv.blend(px, py, fill, cov * 0.96);
             }
             let bc = stroke_cov(d, 1.0, s);
             if bc > 0.0 {
