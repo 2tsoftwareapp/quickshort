@@ -389,9 +389,13 @@ fn probe_audio(input: Option<Vec<String>>) -> bool {
 }
 
 pub(crate) fn probe_mic() -> bool {
-    use std::sync::OnceLock;
-    static PROBED: OnceLock<bool> = OnceLock::new();
-    PROBED.get_or_init(|| probe_audio(mic_input_args())).to_owned()
+    // Deliberately not OnceLock-cached, unlike probe_sysaudio: mic grants
+    // apply to the live process the moment the user answers the TCC
+    // prompt (screen-recording grants need a restart, so the sysaudio
+    // probe can never change mid-session). Caching a pre-permission
+    // failure would mute the mic for the rest of the session even after
+    // the user grants access.
+    probe_audio(mic_input_args())
 }
 
 pub(crate) fn probe_sysaudio() -> bool {
