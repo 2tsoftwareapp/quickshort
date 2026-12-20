@@ -684,13 +684,13 @@ impl Session {
         }
     }
 
-    /// Ease-out cubic over 140ms — long enough to read as motion, short
-    /// enough that fast users never wait on it.
+    /// Ease-out cubic over `motion::FAST` — long enough to read as
+    /// motion, short enough that fast users never wait on it.
     fn fade_alpha(since: std::time::Instant) -> f64 {
         if REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
             return 1.0;
         }
-        let t = (since.elapsed().as_secs_f64() / 0.14).min(1.0);
+        let t = (since.elapsed().as_secs_f64() / (qs_theme::motion::FAST / 1000.0)).min(1.0);
         let u = 1.0 - t;
         1.0 - u * u * u
     }
