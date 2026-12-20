@@ -483,7 +483,8 @@ fn scale_argb(img: &RgbaImage, w: usize, h: usize) -> Vec<u32> {
 
 /// Dev harness: `quickshort --pin` floats a generated test image so the
 /// toolbar layout and the accessibility tree can be inspected live.
-pub fn standalone() -> Result<()> {
+/// Float `img` as an always-on-top pin; `None` shows a synthetic demo image.
+pub fn standalone(img: Option<RgbaImage>) -> Result<()> {
     use winit::application::ApplicationHandler;
     use winit::event_loop::EventLoop;
 
@@ -497,14 +498,12 @@ pub fn standalone() -> Result<()> {
     }
     struct Run {
         pin: Option<Pin>,
+        img: RgbaImage,
         proxy: winit::event_loop::EventLoopProxy<Ev>,
     }
     impl ApplicationHandler<Ev> for Run {
         fn resumed(&mut self, el: &ActiveEventLoop) {
-            let img = RgbaImage::from_fn(800, 500, |x, y| {
-                image::Rgba([(x % 255) as u8, (y % 255) as u8, 160, 255])
-            });
-            match Pin::open(el, &img, self.proxy.clone()) {
+            match Pin::open(el, &self.img, self.proxy.clone()) {
                 Ok(p) => self.pin = Some(p),
                 Err(e) => {
                     log::warn!("pin: {e:#}");
@@ -532,8 +531,14 @@ pub fn standalone() -> Result<()> {
         }
     }
     let el = EventLoop::<Ev>::with_user_event().build()?;
+    let img = img.unwrap_or_else(|| {
+        RgbaImage::from_fn(800, 500, |x, y| {
+            image::Rgba([(x % 255) as u8, (y % 255) as u8, 160, 255])
+        })
+    });
     let mut run = Run {
         pin: None,
+        img,
         proxy: el.create_proxy(),
     };
     el.run_app(&mut run)?;

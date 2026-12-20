@@ -11,6 +11,8 @@ mod a11y;
 mod actions;
 mod audiodev;
 mod cli;
+mod cli_doc;
+mod cli_ops;
 mod frontmost;
 mod config;
 mod diag;
@@ -62,6 +64,8 @@ struct Args {
     card_demo: bool,
     recstop_demo: bool,
     pin_demo: bool,
+    /// `quickshort pin FILE` — float an existing image
+    pin_file: Option<std::path::PathBuf>,
     overlay_demo: bool,
     delay_secs: f64,
     out: Option<std::path::PathBuf>,
@@ -76,6 +80,7 @@ fn parse_args() -> Result<Args> {
         card_demo: false,
         recstop_demo: false,
         pin_demo: false,
+        pin_file: None,
         overlay_demo: false,
         delay_secs: 0.0,
         out: None,
@@ -85,7 +90,12 @@ fn parse_args() -> Result<Args> {
         match a.as_str() {
             "--capture" => args.capture_now = true,
             "--capture-full" => args.capture_full = true,
-            "--settings" => args.settings_only = true,
+            "--settings" | "settings" => args.settings_only = true,
+            "pin" => {
+                args.pin_file = Some(std::path::PathBuf::from(
+                    it.next().context("pin needs a FILE")?,
+                ));
+            }
             "--toast" => args.toast_demo = true,
             "--card" => args.card_demo = true,
             "--recstop" => args.recstop_demo = true,
@@ -101,10 +111,7 @@ fn parse_args() -> Result<Args> {
                 ));
             }
             "-h" | "--help" => {
-                log::info!(
-                    "usage: quickshort [--capture|--capture-full [--delay SECS] [--out FILE.png]]\n\
-                     no args: resident tray app (menu + global hotkey)"
-                );
+                println!("{}", cli::USAGE);
                 std::process::exit(0);
             }
             other => anyhow::bail!("unknown arg {other:?} (see --help)"),
@@ -126,7 +133,7 @@ fn main() -> Result<()> {
         if cmd == "mcp" {
             return mcp::run();
         }
-        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices" | "dest" | "record") {
+        if matches!(cmd.as_str(), "ocr" | "redact" | "share" | "capture" | "diff" | "qr" | "devices" | "dest" | "record" | "annotate" | "export" | "info" | "config" | "list" | "help" | "trim" | "gif" | "evidence" | "scroll" | "translate" | "library" | "edit" | "update") {
             return cli::run(cmd, &argv[2..]);
         }
     }
@@ -141,8 +148,14 @@ fn main() -> Result<()> {
     if args.recstop_demo {
         return recstop::standalone();
     }
+    if let Some(p) = &args.pin_file {
+        let img = image::open(p)
+            .with_context(|| format!("open {}", p.display()))?
+            .to_rgba8();
+        return pin::standalone(Some(img));
+    }
     if args.pin_demo {
-        return pin::standalone();
+        return pin::standalone(None);
     }
     if args.overlay_demo {
         // synthetic backdrop — the point is inspecting the toolbar's

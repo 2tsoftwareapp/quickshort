@@ -1087,7 +1087,38 @@ impl eframe::App for EditorApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_ui(ui);
+        debug_shot(ui.ctx());
     }
+}
+
+/// debug: `QS_SHOT=<png path>` saves a viewport screenshot once the UI has
+/// settled (first frames lay out panels and upload textures); `QS_EXIT=1`
+/// then quits. Headless UAT harness, same switch as the settings window.
+fn debug_shot(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    const SETTLE_FRAMES: u32 = 30;
+    let Ok(path) = std::env::var("QS_SHOT") else {
+        return;
+    };
+    if FRAMES.fetch_add(1, Ordering::Relaxed) == SETTLE_FRAMES {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+            egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let _ = image::save_buffer(
+                    &path,
+                    img.as_raw(),
+                    w as u32,
+                    h as u32,
+                    image::ColorType::Rgba8,
+                );
+                if std::env::var("QS_EXIT").is_ok() {
+                    std::process::exit(0);
+                }
+            }),
+        ));
+    }
+    ctx.request_repaint();
 }
 
 impl EditorApp {

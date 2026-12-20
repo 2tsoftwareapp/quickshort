@@ -30,6 +30,33 @@ impl Session {
         })
     }
 
+    /// Pick an existing session folder back up (the CLI is stateless):
+    /// the current case is the highest `TC-NNN` present, or the one after
+    /// it once [`mark_done`] closed it.
+    pub fn resume(dir: &Path) -> Result<Self> {
+        let rd = std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))?;
+        let (mut case_no, mut shots) = (1u32, 0u32);
+        for name in rd.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+            let Some(rest) = name.strip_prefix("TC-").and_then(|r| r.strip_suffix(".png")) else {
+                continue;
+            };
+            let Some((c, n)) = rest.split_once('_') else { continue };
+            let (Ok(c), Ok(n)) = (c.parse::<u32>(), n.parse::<u32>()) else {
+                continue; // `_all` stitches and strangers
+            };
+            if c > case_no {
+                (case_no, shots) = (c, n);
+            } else if c == case_no {
+                shots = shots.max(n);
+            }
+        }
+        if dir.join(format!(".TC-{case_no:03}.done")).exists() {
+            case_no += 1;
+            shots = 0;
+        }
+        Ok(Self { dir: dir.to_path_buf(), case_no, shots })
+    }
+
     pub fn case_id(&self) -> String {
         format!("TC-{:03}", self.case_no)
     }
@@ -96,6 +123,13 @@ impl Session {
     }
 }
 
+/// Record that `case` (e.g. "TC-001") is closed, so [`Session::resume`]
+/// starts the next case even when the closed one had a single shot.
+pub fn mark_done(dir: &Path, case: &str) -> Result<()> {
+    let p = dir.join(format!(".{case}.done"));
+    std::fs::write(&p, b"").with_context(|| format!("write {}", p.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +151,22 @@ mod tests {
         assert!(s.next_path().ends_with("TC-002_01.png"));
         assert!(s.next_case().is_none(), "one shot needs no stitch");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resume_continues_the_current_case_and_honours_done_markers() {
+        let root = std::env::temp_dir().join(format!("qs-evidence-resume-{}", std::process::id()));
+        let mut s = Session::start(&root).unwrap();
+        for _ in 0..2 {
+            let p = s.next_path();
+            RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255])).save(p).unwrap();
+        }
+        let mut r = Session::resume(&s.dir).unwrap();
+        assert_eq!(r.label(), "TC-001 · 2 shots");
+        assert!(r.next_path().ends_with("TC-001_03.png"));
+        mark_done(&s.dir, "TC-001").unwrap();
+        let mut r = Session::resume(&s.dir).unwrap();
+        assert!(r.next_path().ends_with("TC-002_01.png"));
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 }

@@ -13,7 +13,63 @@ use anyhow::{Context, Result};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
+/// Full command reference, printed by `quickshort --help`.
+pub const USAGE: &str = "\
+usage: quickshort [COMMAND] [ARGS]
+
+no command: resident tray app (menu + global hotkey)
+
+capture
+  --capture                 region overlay, then save (one-shot)
+  --capture-full [--delay SECS] [--out FILE.png]
+  capture --region X,Y,W,H | --window NAME [--out FILE.png] [--json]
+  scroll --region X,Y,W,H [--delay SECS] [--out FILE.png]   scrolling capture
+  record [--x X --y Y --w W --h H] [--seconds N] [--out DIR]
+  trim IN.mp4 [--start S] [--end S]     cut a recording to a new mp4
+  gif IN.mp4 [--start S] [--end S]      convert a recording to a GIF
+  devices                   list microphones
+  evidence start [--out DIR] | add DIR FILE | next DIR | end DIR
+
+edit files (headless, no window)
+  annotate IN [--out OUT] [--rect X,Y,W,H]... [--ellipse X,Y,W,H]...
+           [--arrow X1,Y1,X2,Y2]... [--line X1,Y1,X2,Y2]... [--text X,Y=MSG]...
+           [--step X,Y]... [--blur X,Y,W,H]... [--blur-mode pixelate|gaussian|solid]
+           [--color RRGGBB] [--width N] [--size N] [--bold] [--objects FILE.json]
+           [--beautify] [--gradient A,B] [--padding N] [--border RRGGBB[,W]]
+           [--shadow] [--filter grayscale|sepia|invert] [--effects FILE.json]
+  export IN --out OUT [--quality N] [same effect flags]   (png jpg webp bmp qsdoc)
+  info FILE [--json]
+  diff A.png B.png [--out diff.png] [--json]
+
+analyse
+  ocr FILE [--lang eng+vie] [--json]
+  redact FILE [--lang L] [--out safe.png] [--json]
+  qr FILE
+  translate (--text T | FILE) [--target LANG] [--open] [--json]
+
+share and report
+  share FILE [--json]
+  dest ...                  upload destinations (see `quickshort dest`)
+  report DIR ...            evidence report
+
+app
+  config list | get KEY | set KEY VALUE | path
+  list [--limit N] [--json]
+  library search Q | index | usage | clean --yes [--days N] | clear-cache | clear-index
+  edit FILE                 open the editor window
+  pin FILE                  float an image on top of other windows
+  settings                  open the Settings window
+  update [--json]           check for a newer release
+  mcp                       stdio MCP server
+  --settings                open the Settings window
+
+All commands except --capture, --settings and the demo flags run without a window.";
+
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     match cmd {
         "ocr" => ocr(args),
         "redact" => redact(args),
@@ -24,16 +80,33 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         "devices" => devices(args),
         "record" => record_cmd(args),
         "dest" => dest_cmd(args),
+        "annotate" => crate::cli_doc::render_cmd(args, false),
+        "export" => crate::cli_doc::render_cmd(args, true),
+        "info" => crate::cli_doc::info(args),
+        "config" => crate::cli_doc::config_cmd(args),
+        "list" => crate::cli_doc::list(args),
+        "trim" => crate::cli_ops::video(args, false),
+        "gif" => crate::cli_ops::video(args, true),
+        "evidence" => crate::cli_ops::evidence(args),
+        "scroll" => crate::cli_ops::scroll(args),
+        "translate" => crate::cli_ops::translate(args),
+        "library" => crate::cli_ops::library(args),
+        "edit" => crate::cli_ops::edit(args),
+        "update" => crate::cli_ops::update(args),
+        "help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
         other => anyhow::bail!("unknown command {other:?}"),
     }
 }
 
 /// `true` when `--json` appears anywhere in `args`.
-fn wants_json(args: &[String]) -> bool {
+pub(crate) fn wants_json(args: &[String]) -> bool {
     args.iter().any(|a| a == "--json")
 }
 
-fn flag(args: &[String], name: &str) -> Option<String> {
+pub(crate) fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1))

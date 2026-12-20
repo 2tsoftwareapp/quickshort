@@ -28,7 +28,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     row_label(
         p,
         cv,
-        c,
+        (c.0, c.1, c.2, ROW),
         Glyph::Bolt,
         "Upload to",
         "Right-click Share on the card to switch per capture",
@@ -56,7 +56,14 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     } else {
         detail
     };
-    p.text(cv, CX + 14.0, r2 + 32.0, 12.5, &detail, pal().fg_dim);
+    row_label(
+        p,
+        cv,
+        (c.0, r2, c.2, ROW),
+        Glyph::Gear,
+        "Current destination",
+        &detail,
+    );
     let ob = (c.0 + c.2 - 14.0 - 150.0, r2 + 11.0, 150.0, 30.0);
     ghost(
         p,
@@ -69,20 +76,18 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     hits.push((ob, Hit::OpenConfig));
 
     let r3 = c.1 + 2.0 * ROW;
-    p.text(
+    row_label(
+        p,
         cv,
-        CX + 14.0,
-        r3 + 32.0,
-        12.5,
-        "Send a 1×1 PNG through the destination to check auth and reachability.",
-        pal().fg_dim,
+        (c.0, r3, c.2, ROW),
+        Glyph::Bolt,
+        "Test destination",
+        v.dest_test
+            .unwrap_or("Send a 1×1 PNG to check auth and reachability"),
     );
     let tb = (c.0 + c.2 - 14.0 - 110.0, r3 + 11.0, 110.0, 30.0);
     ghost(p, cv, tb, "Test…", v.hover == Some(Hit::DestTest), false);
     hits.push((tb, Hit::DestTest));
-    if let Some(msg) = v.dest_test {
-        p.text(cv, CX + 14.0, r3 + 50.0, 12.0, msg, pal().fg_dim);
-    }
 
     section_title(
         p,

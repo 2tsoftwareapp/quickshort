@@ -41,6 +41,7 @@ semver = "1.0.28"
 aes-gcm = "0.10"
 pbkdf2 = "0.13"
 qs-edit.workspace = true
+qs-render.workspace = true
 accesskit = "0.25.2"
 accesskit_winit = "0.34.2"
 

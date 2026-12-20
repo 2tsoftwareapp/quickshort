@@ -143,7 +143,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         hits.push((rb, Hit::Clean));
     }
     if let Some(m) = v.clean_msg {
-        p.text(cv, CX + 8.0, c.1 + c.3 + 26.0, 11.5, m, pal().fg_dim);
+        p.text(cv, CX + 8.0, c.1 + c.3 + 24.0, 11.5, m, pal().fg_dim);
     }
 
     // third row of the retention card: regenerable caches + temp — with the
@@ -157,20 +157,13 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         r,
         Glyph::Folder,
         "Cache & temp",
-        "Thumbnails rebuild on demand; recovery copies expire",
-    );
-    let size = format!(
-        "{} cache · {} recovery",
-        human_bytes(v.caches.thumbs),
-        human_bytes(v.caches.recovery)
-    );
-    p.text(
-        cv,
-        r.0 + r.2 - 14.0 - 110.0 - p.text_w(&size, 10.5),
-        r.1 + 32.0,
-        10.5,
-        &size,
-        pal().fg_dim,
+        // sizes live in the description: a right-aligned size next to a long
+        // description collided with it
+        &format!(
+            "{} cache · {} recovery",
+            human_bytes(v.caches.thumbs),
+            human_bytes(v.caches.recovery)
+        ),
     );
     let cb = (r.0 + r.2 - 14.0 - 100.0, r.1 + (ROW - 30.0) / 2.0, 100.0, 30.0);
     ghost(
@@ -185,12 +178,12 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
 
     // recent captures — moved from the Capture page, which made room for
     // the Recording section; they are files on disk, so they live here
-    p.text(cv, CX, 538.0, 14.0, "Recent captures", pal().fg);
-    let va = (CX + CW - 84.0, 526.0, 84.0, 24.0);
+    p.text(cv, CX, 560.0, 14.0, "Recent captures", pal().fg);
+    let va = (CX + CW - 84.0, 548.0, 84.0, 24.0);
     p.text(
         cv,
         va.0 + (va.2 - p.text_w("Open folder ›", 11.5)) / 2.0,
-        539.0,
+        561.0,
         11.5,
         "Open folder ›",
         if v.hover == Some(Hit::ViewAll) {
@@ -204,7 +197,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         p.text(
             cv,
             CX,
-            584.0,
+            606.0,
             12.0,
             "No captures yet — your latest shots will show up here.",
             pal().fg_dim,
@@ -212,7 +205,7 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     }
     for (i, path) in v.recents.iter().enumerate() {
         let x = CX + i as f64 * (THUMB_W + 14.0);
-        let tr = (x, 560.0, THUMB_W, THUMB_H);
+        let tr = (x, 582.0, THUMB_W, THUMB_H);
         if v.hover == Some(Hit::Recent(i)) {
             p.fill(
                 cv,

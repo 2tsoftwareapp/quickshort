@@ -343,6 +343,14 @@ impl Overlay {
             ..Session::default_state()
         };
         s.spawn_windows(el, proxy)?;
+        // debug: QS_SEL=x,y,w,h starts in the toolbar phase with that
+        // selection, so a headless QS_SHOT can capture the annotate UI
+        if let Some(v) = std::env::var("QS_SEL").ok().and_then(|v| {
+            let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            (n.len() == 4).then(|| Rect::new(n[0], n[1], n[2].max(1) as u32, n[3].max(1) as u32))
+        }) {
+            s.enter_selection(v);
+        }
         Ok(Self { s })
     }
 
@@ -1815,6 +1823,26 @@ impl Session {
         // all the timer a 140ms animation needs
         if intro {
             self.dirty = true;
+        }
+        // debug: QS_SHOT=<png path> dumps the first frame after the intro
+        // animation settles; QS_EXIT=1 then quits
+        if !intro {
+            if let Ok(path) = std::env::var("QS_SHOT") {
+                std::env::remove_var("QS_SHOT");
+                let mut rgba = Vec::with_capacity(sw * sh * 4);
+                for &px in buf.iter() {
+                    rgba.extend_from_slice(&[
+                        ((px >> 16) & 0xFF) as u8,
+                        ((px >> 8) & 0xFF) as u8,
+                        (px & 0xFF) as u8,
+                        255,
+                    ]);
+                }
+                let _ = image::save_buffer(&path, &rgba, sw as u32, sh as u32, image::ColorType::Rgba8);
+                if std::env::var("QS_EXIT").is_ok() {
+                    std::process::exit(0);
+                }
+            }
         }
         let _ = buf.present();
     }

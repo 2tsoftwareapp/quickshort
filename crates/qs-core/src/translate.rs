@@ -64,7 +64,7 @@ fn encode(s: &str) -> String {
 
 /// Open `url` in the default browser.
 pub fn open(url: &str) -> std::io::Result<()> {
-    qs_core::process::open_url(url)
+    crate::process::open_url(url)
 }
 
 #[cfg(test)]

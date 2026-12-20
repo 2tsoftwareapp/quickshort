@@ -4437,6 +4437,7 @@ dependencies = [
  "qs-library",
  "qs-ocr",
  "qs-overlay",
+ "qs-render",
  "qs-report",
  "qs-theme",
  "raw-window-handle",

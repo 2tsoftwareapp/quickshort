@@ -35,7 +35,7 @@ mod shortcuts;
 mod storage;
 
 const W: f64 = 820.0;
-const H: f64 = 675.0;
+const H: f64 = 720.0;
 const SIDE_W: f64 = 200.0;
 /// content column: x origin and width
 const CX: f64 = SIDE_W + 24.0;
