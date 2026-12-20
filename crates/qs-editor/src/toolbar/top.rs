@@ -269,6 +269,7 @@ pub fn render_top_bar(
             let z_mid_resp = ui
                 .interact(z_mid_rect, ui.auto_id_with("tb_zfit"), Sense::click())
                 .on_hover_text("Click to type zoom % · Double-click to Fit (Ctrl+0)");
+            crate::components::a11y_button(ui, &z_mid_resp, format!("Zoom {zoom_pct}"));
             if z_mid_resp.hovered() {
                 ui.painter().rect_filled(z_mid_rect, 4.0, bg_pill_hover());
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -421,6 +422,8 @@ fn bar_ibtn(
     let resp = ui
         .interact(rect, ui.auto_id_with(id_salt), sense)
         .on_hover_text(crate::components::platform_shortcut(tooltip));
+    let a11y_label = crate::components::platform_shortcut(tooltip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &a11y_label));
     let ht = hot_t(&resp);
     if ht > 0.0 && enabled {
         let hov = bg_btn_secondary_top();
@@ -446,6 +449,7 @@ fn bar_text_btn(ui: &mut Ui, id_salt: &str, rect: Rect, glyph: &str, tooltip: &s
     let resp = ui
         .interact(rect, ui.auto_id_with(id_salt), Sense::click())
         .on_hover_text(crate::components::platform_shortcut(tooltip));
+    crate::components::a11y_button(ui, &resp, crate::components::platform_shortcut(tooltip));
     let ht = hot_t(&resp);
     if ht > 0.0 {
         let hov = bg_btn_secondary_top();
@@ -488,6 +492,7 @@ fn tbtn(
     let resp = ui
         .interact(rect, ui.auto_id_with(id_salt), Sense::click())
         .on_hover_text(crate::components::platform_shortcut(tooltip));
+    crate::components::a11y_button(ui, &resp, label);
     let ht = hot_t(&resp);
     if primary_accent {
         paint_pill_button(ui.painter(), rect, 6.0, false, ht, true, true);

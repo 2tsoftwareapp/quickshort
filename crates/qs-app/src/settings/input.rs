@@ -7,6 +7,9 @@ use super::*;
 impl Settings {
     /// Handle one event; `Some` means the host should act.
     pub fn window_event(&mut self, cfg: &mut Config, ev: WindowEvent) -> Option<SettingsEvent> {
+        if let Some(a11y) = &mut self.a11y {
+            a11y.process_event(&self.win, &ev);
+        }
         match ev {
             WindowEvent::CloseRequested => self.closed = true,
             WindowEvent::RedrawRequested => self.draw(cfg),
@@ -188,7 +191,7 @@ impl Settings {
         Some(format!("{s}{token}"))
     }
 
-    fn click(&mut self, cfg: &mut Config, h: Option<Hit>) -> Option<SettingsEvent> {
+    pub(super) fn click(&mut self, cfg: &mut Config, h: Option<Hit>) -> Option<SettingsEvent> {
         // a click anywhere disarms a pending confirm unless it *is* the
         // confirm target (checked per arm below)
         let armed = self.confirm.take();

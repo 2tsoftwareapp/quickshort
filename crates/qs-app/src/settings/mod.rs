@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Icon, Window, WindowId};
 
@@ -200,6 +200,16 @@ pub struct Settings {
     /// clickable rects registered during the last draw — hit() scans them
     /// topmost-first, so popups drawn last naturally win
     hits: Vec<(LRect, Hit)>,
+    /// Platform accessibility adapter for this owner-drawn window. The
+    /// semantic tree is rebuilt from `hits` after each draw.
+    a11y: Option<accesskit_winit::Adapter>,
+    /// VoiceOver/AT-SPI/UIA is attached — avoids rebuilding a tree nobody
+    /// can consume, and lets the first activation request force a repaint.
+    a11y_active: bool,
+    /// AccessKit requires attaching before first visibility; winit/macos
+    /// only honors a programmatic show after app startup, so the first
+    /// about_to_wait performs it.
+    show_after_init: bool,
     mods: ModifiersState,
     recents: Vec<PathBuf>,
     thumbs: Vec<Option<image::RgbaImage>>,
@@ -258,18 +268,26 @@ fn app_logo() -> Option<image::RgbaImage> {
 }
 
 impl Settings {
-    pub fn open(el: &ActiveEventLoop, cfg: &Config) -> Result<Self> {
+    pub fn open<T: From<accesskit_winit::Event> + Send + 'static>(
+        el: &ActiveEventLoop,
+        cfg: &Config,
+        proxy: EventLoopProxy<T>,
+    ) -> Result<Self> {
         let logo = app_logo();
         let mut attrs = Window::default_attributes()
             .with_title("Quickshort Settings")
             .with_inner_size(winit::dpi::LogicalSize::new(W, H))
-            .with_resizable(false);
+            .with_resizable(false)
+            // AccessKit must attach before the window is visible or the
+            // platform adapter can miss its activation handshake.
+            .with_visible(false);
         if let Some(img) = &logo {
             if let Ok(ic) = Icon::from_rgba(img.as_raw().clone(), img.width(), img.height()) {
                 attrs = attrs.with_window_icon(Some(ic));
             }
         }
         let win = Rc::new(el.create_window(attrs).context("settings window")?);
+        let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         sync_window_appearance(&win);
         // an accessory app opened from the tray stays deactivated — without
         // activation the window never gets KeyboardInput, so the hotkey
@@ -305,6 +323,9 @@ impl Settings {
             dest_test: None,
             diag_status: None,
             hits: Vec::new(),
+            a11y: Some(a11y),
+            a11y_active: false,
+            show_after_init: true,
             mods: ModifiersState::empty(),
             stats: actions::storage_stats(&cfg.save_dir()),
             caches: crate::sweep::breakdown(&cfg.save_dir()),
@@ -370,6 +391,11 @@ impl Settings {
     }
 
     pub fn about_to_wait(&mut self) {
+        if self.show_after_init {
+            self.show_after_init = false;
+            self.win.set_visible(true);
+            self.win.request_redraw();
+        }
         if let Some(arc) = &self.install {
             let state = arc.lock().unwrap().clone();
             match state {
@@ -389,6 +415,7 @@ impl Settings {
     }
 }
 
+mod a11y;
 mod common;
 mod input;
 pub(crate) use common::*;
@@ -671,6 +698,7 @@ impl Settings {
             }
         }
         let _ = buf.present();
+        self.update_accessibility(cfg);
     }
 }
 
@@ -722,14 +750,23 @@ fn slot(y: f64, w: f64) -> LRect {
 }
 
 pub fn standalone() -> Result<()> {
+    enum StandaloneEvent {
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for StandaloneEvent {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            Self::AccessKit(ev)
+        }
+    }
     struct Run {
         cfg: Config,
         s: Option<Settings>,
+        proxy: EventLoopProxy<StandaloneEvent>,
         next_appearance_poll: Option<std::time::Instant>,
     }
-    impl winit::application::ApplicationHandler for Run {
+    impl winit::application::ApplicationHandler<StandaloneEvent> for Run {
         fn resumed(&mut self, el: &ActiveEventLoop) {
-            match Settings::open(el, &self.cfg) {
+            match Settings::open(el, &self.cfg, self.proxy.clone()) {
                 Ok(s) => self.s = Some(s),
                 Err(e) => {
                     log::warn!("settings: {e:#}");
@@ -749,6 +786,23 @@ pub fn standalone() -> Result<()> {
                     SettingsEvent::HotkeyRecord
                     | SettingsEvent::CheckUpdates
                     | SettingsEvent::InstallUpdate => {} // standalone: no host
+                    SettingsEvent::Closed => el.exit(),
+                }
+            }
+        }
+        fn user_event(&mut self, el: &ActiveEventLoop, ev: StandaloneEvent) {
+            let StandaloneEvent::AccessKit(ev) = ev;
+            let Some(s) = &mut self.s else { return };
+            if s.win_id() != ev.window_id {
+                return;
+            }
+            let before = self.cfg.clone();
+            if let Some(e) = s.accesskit_event(&mut self.cfg, ev.window_event) {
+                match e {
+                    SettingsEvent::Changed => self.cfg.save_changes(&before),
+                    SettingsEvent::HotkeyRecord
+                    | SettingsEvent::CheckUpdates
+                    | SettingsEvent::InstallUpdate => {}
                     SettingsEvent::Closed => el.exit(),
                 }
             }
@@ -776,7 +830,7 @@ pub fn standalone() -> Result<()> {
             ));
         }
     }
-    let el = winit::event_loop::EventLoop::new()?;
+    let el = winit::event_loop::EventLoop::<StandaloneEvent>::with_user_event().build()?;
     let mut cfg = Config::load();
     // QS_ACCENT=name recolors the snapshot without touching saved prefs
     if let Ok(a) = std::env::var("QS_ACCENT") {
@@ -791,6 +845,7 @@ pub fn standalone() -> Result<()> {
     let mut run = Run {
         cfg,
         s: None,
+        proxy: el.create_proxy(),
         next_appearance_poll: (!preview).then(std::time::Instant::now),
     };
     el.run_app(&mut run)?;

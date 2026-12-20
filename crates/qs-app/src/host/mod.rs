@@ -66,6 +66,14 @@ pub(crate) enum HostEvent {
     },
     /// Update install finished — relaunch on success.
     UpdateInstall(Result<PathBuf, String>),
+    /// AccessKit activation/action request for an owner-drawn window.
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for HostEvent {
+    fn from(ev: accesskit_winit::Event) -> Self {
+        HostEvent::AccessKit(ev)
+    }
 }
 
 /// Run the resident tray app. Blocks until Quit.
@@ -264,6 +272,56 @@ impl Host {
     }
 
     /// Apply settings saved by another Quickshort process.
+    /// Apply the outcome of any settings input — mouse, keyboard or an
+    /// AccessKit action — without coupling the accessibility path to host
+    /// plumbing. `before` is the config snapshot from before the input.
+    fn settings_outcome(
+        &mut self,
+        el: &ActiveEventLoop,
+        ev: Option<SettingsEvent>,
+        recording: bool,
+        before: Config,
+    ) {
+        match ev {
+            Some(SettingsEvent::Changed) => {
+                // resume the grab only when the chord actually ended
+                // recording — a Browse/login change while still armed
+                // must keep it suspended or the next chord fires capture
+                self.suspend_hotkey(recording);
+                self.apply_cfg(el, &before);
+            }
+            Some(SettingsEvent::HotkeyRecord) => self.suspend_hotkey(recording),
+            Some(SettingsEvent::CheckUpdates) => self.check_updates(el, true),
+            Some(SettingsEvent::InstallUpdate) => {
+                if let Some(rel) = self.pending_update.take() {
+                    self.install_update(el, rel);
+                }
+            }
+            Some(SettingsEvent::Closed) => {
+                self.suspend_hotkey(false);
+                self.settings = None;
+            }
+            None => {}
+        }
+    }
+
+    /// Route VoiceOver/AT-SPI/UIA actions for the settings window through
+    /// the same click path as pointer input.
+    fn on_accesskit(&mut self, el: &ActiveEventLoop, ev: accesskit_winit::Event) {
+        let is_settings = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.win_id() == ev.window_id);
+        if !is_settings {
+            return;
+        }
+        let before = self.cfg.clone();
+        let s = self.settings.as_mut().unwrap();
+        let out = s.accesskit_event(&mut self.cfg, ev.window_event);
+        let recording = s.is_recording();
+        self.settings_outcome(el, out, recording, before);
+    }
+
     fn reload_config(&mut self, el: &ActiveEventLoop) {
         let Some(current) = self.config_watch.poll() else {
             return;
@@ -500,6 +558,7 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::TriggerFull => self.on_capture_trigger(el, true),
             HostEvent::Hotkey(id) => self.on_hotkey(el, id),
             HostEvent::Menu(id) => self.on_menu(el, id),
+            HostEvent::AccessKit(ev) => self.on_accesskit(el, ev),
             HostEvent::UpdateCheck { res, manual } => self.on_update_check(el, res, manual),
             HostEvent::UpdateInstall(res) => self.on_update_install(el, res),
             HostEvent::Done(res) => self.on_done(el, res),
@@ -594,27 +653,7 @@ impl ApplicationHandler<HostEvent> for Host {
             let before = self.cfg.clone();
             let ev = s.window_event(&mut self.cfg, event);
             let recording = s.is_recording();
-            match ev {
-                Some(SettingsEvent::Changed) => {
-                    // resume the grab only when the chord actually ended
-                    // recording — a Browse/login change while still armed
-                    // must keep it suspended or the next chord fires capture
-                    self.suspend_hotkey(recording);
-                    self.apply_cfg(el, &before);
-                }
-                Some(SettingsEvent::HotkeyRecord) => self.suspend_hotkey(recording),
-                Some(SettingsEvent::CheckUpdates) => self.check_updates(el, true),
-                Some(SettingsEvent::InstallUpdate) => {
-                    if let Some(rel) = self.pending_update.take() {
-                        self.install_update(el, rel);
-                    }
-                }
-                Some(SettingsEvent::Closed) => {
-                    self.suspend_hotkey(false);
-                    self.settings = None;
-                }
-                None => {}
-            }
+            self.settings_outcome(el, ev, recording, before);
             return;
         }
         let Some(ov) = &mut self.overlay else { return };

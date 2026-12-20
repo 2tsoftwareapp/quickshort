@@ -41,7 +41,7 @@ impl Host {
             tray::ID_SETTINGS => {
                 self.reload_config(el);
                 if self.settings.is_none() {
-                    match Settings::open(el, &self.cfg) {
+                    match Settings::open(el, &self.cfg, self.proxy.clone()) {
                         Ok(mut s) => {
                             s.set_update(self.pending_update.as_ref().map(|r| r.version.clone()));
                             self.settings = Some(s);
