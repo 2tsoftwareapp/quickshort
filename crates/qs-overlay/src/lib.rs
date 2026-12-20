@@ -158,6 +158,43 @@ fn frame_rect(
     }
 }
 
+/// `frame_rect` with source-over alpha — the selection outline's dark
+/// under-stroke is translucent so it reads as a shadow, not a slab.
+#[allow(clippy::too_many_arguments)]
+fn frame_rect_alpha(
+    buf: &mut [u32],
+    sw: usize,
+    sh: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thick: i32,
+    rgb: u32,
+    alpha: f64,
+) {
+    let put = |buf: &mut [u32], x: i32, y: i32| {
+        if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
+            let i = y as usize * sw + x as usize;
+            let d = buf[i];
+            let mix = |s: u32, d: u32| (s as f64 * alpha + d as f64 * (1.0 - alpha)).round() as u32;
+            buf[i] = mix((rgb >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
+                | mix((rgb >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
+                | mix(rgb & 0xFF, d & 0xFF);
+        }
+    };
+    for i in 0..thick {
+        for x in x0..x1 {
+            put(buf, x, y0 + i);
+            put(buf, x, y1 - 1 - i);
+        }
+        for y in y0..y1 {
+            put(buf, x0 + i, y);
+            put(buf, x1 - 1 - i, y);
+        }
+    }
+}
+
 /// Magnified pixels per side of the loupe; odd, so one cell is the pixel
 /// under the pointer.
 const LOUPE_CELLS: i32 = 15;
@@ -189,13 +226,43 @@ fn paint_loupe(
         ay - gap - side - below
     };
     let half = LOUPE_CELLS / 2;
+    // circular loupe — the magnified field is clipped to a disc with a
+    // crisp rim, the shape every precision picker's loupe converges on;
+    // a bare square of pixels reads as a debug view
+    let (ccx, ccy) = (x0 + side / 2, y0 + side / 2);
+    let radius = side as f64 / 2.0;
+    let rim = (1.5 * scale).round().max(1.0);
     for gy in 0..LOUPE_CELLS {
         for gx in 0..LOUPE_CELLS {
             let c = px(gx - half, gy - half);
             for y in (y0 + gy * cell).max(0)..(y0 + (gy + 1) * cell).min(sh as i32) {
                 let row = y as usize * sw;
                 for x in (x0 + gx * cell).max(0)..(x0 + (gx + 1) * cell).min(sw as i32) {
-                    buf[row + x as usize] = c;
+                    let d = ((x - ccx) as f64 + 0.5).hypot((y - ccy) as f64 + 0.5);
+                    if d <= radius - rim {
+                        buf[row + x as usize] = c;
+                    }
+                }
+            }
+        }
+    }
+    // rim ring — light on dark themes, dark on light; antialiased edge so
+    // the circle reads machined rather than pixelated
+    let ring_rgb = if qs_theme::pal().dark { 0xFFFFFF } else { 0x000000 }; // allow-hex: maximal separation from arbitrary screen pixels, not a theme colour
+    for y in (y0 - 2).max(0)..(y0 + side + 2).min(sh as i32) {
+        for x in (x0 - 2).max(0)..(x0 + side + 2).min(sw as i32) {
+            let d = ((x - ccx) as f64 + 0.5).hypot((y - ccy) as f64 + 0.5);
+            let band = radius - d.abs() + 0.5;
+            let on_ring = d <= radius + 0.5 && d >= radius - rim;
+            if on_ring {
+                let a = band.clamp(0.0, 1.0) * 0.9;
+                if a > 0.0 {
+                    let i = y as usize * sw + x as usize;
+                    let dst = buf[i];
+                    let mix = |s: u32, dd: u32| (s as f64 * a + dd as f64 * (1.0 - a)).round() as u32;
+                    buf[i] = mix((ring_rgb >> 16) & 0xFF, (dst >> 16) & 0xFF) << 16
+                        | mix((ring_rgb >> 8) & 0xFF, (dst >> 8) & 0xFF) << 8
+                        | mix(ring_rgb & 0xFF, dst & 0xFF);
                 }
             }
         }
@@ -204,8 +271,6 @@ fn paint_loupe(
     let ring = if luma(px(0, 0)) > 140 { 0x000000 } else { 0xFFFFFF }; // allow-hex: contrast with an arbitrary screen pixel, not a theme colour
     let (cx, cy) = (x0 + half * cell, y0 + half * cell);
     frame_rect(buf, sw, sh, cx - 1, cy - 1, cx + cell + 1, cy + cell + 1, 1, ring);
-    let edge = qs_theme::pal().fg;
-    frame_rect(buf, sw, sh, x0 - 1, y0 - 1, x0 + side + 1, y0 + side + 1, 1, edge);
     (x0, y0 + side)
 }
 
@@ -1480,6 +1545,24 @@ impl Session {
                 let (lx1, ly1) = (
                     (local.right() as f64 * scale) as i32,
                     (local.bottom() as f64 * scale) as i32,
+                );
+                // two-layer adaptive outline: a translucent dark
+                // under-stroke one px wider on every side separates the
+                // accent edge from same-hue or white content beneath —
+                // a flat accent edge drowns whenever the screen behind it
+                // happens to be the accent colour
+                let u = (scale).round().max(1.0) as i32;
+                frame_rect_alpha(
+                    &mut buf,
+                    sw,
+                    sh,
+                    lx0 - u,
+                    ly0 - u,
+                    lx1 + u,
+                    ly1 + u,
+                    b + 2 * u,
+                    0x000000, // allow-hex: translucent shadow under-stroke, not a theme colour
+                    if qs_theme::pal().dark { 0.45 } else { 0.28 },
                 );
                 frame_rect(&mut buf, sw, sh, lx0, ly0, lx1, ly1, b, self.prefs.accent);
             }
