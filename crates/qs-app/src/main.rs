@@ -275,6 +275,9 @@ fn run_one_shot(args: Args) -> Result<()> {
 
     let cfg = config::Config::load();
 
+    // An explicit --out is a scripted capture: it must not clobber the
+    // user's clipboard, which copy_after_save would do.
+    let scripted = args.out.is_some();
     let target = match args.out {
         Some(p) => SaveTarget::File(p),
         None => SaveTarget::Dir(cfg.save_dir()),
@@ -292,7 +295,7 @@ fn run_one_shot(args: Args) -> Result<()> {
             target: &target,
             wait_clipboard: true,
             share: None,
-            copy_after_save: cfg.copy_after_save,
+            copy_after_save: cfg.copy_after_save && !scripted,
             ocr_lang: &cfg.ocr_lang,
             provenance: actions::provenance_now(qs_library::CaptureMode::Fullscreen),
         })?;

@@ -511,8 +511,12 @@ pub(crate) fn row_label(p: &Painter, cv: &mut Canvas, r: LRect, g: Glyph, label:
     let tile = (r.0 + 12.0, r.1 + (r.3 - 36.0) / 2.0, 36.0, 36.0);
     p.fill(cv, tile, 9.0, pal().tile, 1.0);
     p.glyph(cv, g, tile.0 + 9.0, tile.1 + 9.0, 18.0, pal().tile_glyph);
-    p.text(cv, r.0 + 60.0, r.1 + 21.0, 13.0, label, pal().fg);
-    if !desc.is_empty() {
+    if desc.is_empty() {
+        // no second line: centre the label on the tile instead of leaving it
+        // riding the top of a two-line row
+        p.text(cv, r.0 + 60.0, r.1 + r.3 / 2.0 + 4.5, 13.0, label, pal().fg);
+    } else {
+        p.text(cv, r.0 + 60.0, r.1 + 21.0, 13.0, label, pal().fg);
         p.text(cv, r.0 + 60.0, r.1 + 39.0, 10.5, desc, pal().fg_faint);
     }
 }
@@ -576,7 +580,7 @@ pub(crate) fn check_box(p: &Painter, cv: &mut Canvas, x: f64, y: f64, on: bool, 
         p.seg(cv, (x + 5.5, y + 10.5), (x + 9.0, y + 14.0), 2.0, pal().on_accent);
         p.seg(cv, (x + 9.0, y + 14.0), (x + 15.0, y + 6.5), 2.0, pal().on_accent);
     } else {
-        p.fill(cv, (x, y, 20.0, 20.0), 5.0, pal().on_accent, 1.0);
+        p.fill(cv, (x, y, 20.0, 20.0), 5.0, pal().tile, 1.0);
         p.stroke(
             cv,
             (x, y, 20.0, 20.0),

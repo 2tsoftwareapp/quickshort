@@ -779,7 +779,7 @@ fn with_resident_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> T) -> O
 
 fn report_clipboard(r: Result<Result<(), arboard::Error>, arboard::Error>) {
     match r {
-        Ok(Ok(())) => log::warn!("copied to clipboard"),
+        Ok(Ok(())) => log::info!("copied to clipboard"),
         Ok(Err(e)) => log::warn!("clipboard set failed: {e}"),
         Err(e) => log::warn!("clipboard unavailable: {e}"),
     }

@@ -80,11 +80,11 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
     } else {
         "All checked languages run together."
     };
-    section_title(p, cv, 214.0, "Languages", sel_note);
+    section_title(p, cv, 230.0, "Languages", sel_note);
     // two-column checklist, 40px rows
     const LROW: f64 = 40.0;
     let rows = qs_ocr::LANGS.len().div_ceil(2);
-    let gy = 248.0;
+    let gy = 264.0;
     let gh = rows as f64 * LROW + 12.0;
     p.card(cv, (CX, gy, CW, gh));
     let col_w = (CW - 16.0) / 2.0;
