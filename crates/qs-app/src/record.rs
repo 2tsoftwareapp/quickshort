@@ -654,13 +654,16 @@ impl Encoder {
         } else if opts.mic {
             log::warn!("record: mic requested but probe failed — recording without it");
         }
-        // The macOS SCK tap must stay alive until ffmpeg exits — keep
-        // the handle in this scope; drop runs after the encoder join.
-        let mut _sys_tap: Option<qs_capture::sysaudio::SysAudioTap> = None;
+        // The macOS SCK tap must stay alive until ffmpeg exits, so it
+        // moves into the encoder worker below — dropping it in this
+        // scope would kill the audio stream the moment spawn returns
+        // (and a stop() join on a tap whose ffmpeg never connected
+        // deadlocks the spawn outright).
+        let mut sys_tap: Option<qs_capture::sysaudio::SysAudioTap> = None;
         if opts.sysaudio && probe_sysaudio() {
             match sysaudio_source() {
                 Ok((args, tap)) if !args.is_empty() => {
-                    _sys_tap = tap;
+                    sys_tap = tap;
                     audio.push(args);
                 }
                 Ok(_) => {
@@ -683,6 +686,10 @@ impl Encoder {
             .context("spawn ffmpeg (is it installed?)")?;
         let (tx, rx) = sync_channel::<RgbaImage>(2);
         let worker = thread::spawn(move || {
+            // Keep the tap alive for the whole encode: bound first so
+            // it drops last, after the ffmpeg wait below — closing the
+            // PCM socket early would truncate the audio track.
+            let _sys_tap = sys_tap;
             let mut stdin = child.stdin.take().context("ffmpeg stdin")?;
             while let Ok(frame) = rx.recv() {
                 if cancel.load(Ordering::Relaxed) {
