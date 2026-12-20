@@ -494,12 +494,7 @@ impl Settings {
             *px = mix(pal().bg_top, pal().bg_bottom, t);
         }
         let scale = self.win.scale_factor();
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
         let p = Painter {
             font: &self.font,
             scale,

@@ -544,6 +544,13 @@ struct Session {
     /// session re-read the emptied state as a spurious Cancelled
     reported: bool,
     dirty: bool,
+    /// session start — drives the hint/loupe fade-in
+    born: std::time::Instant,
+    /// first appearance of the toolbar + size bar — drives their fade-in.
+    /// Instant-on chrome reads as a system dialog slamming open; 140ms of
+    /// ease-out is what makes floating controls feel born rather than
+    /// teleported.
+    chrome_birth: Option<std::time::Instant>,
     wins: Vec<WinCtx>,
 }
 
@@ -585,8 +592,28 @@ impl Session {
             done: false,
             reported: false,
             dirty: false,
+            born: std::time::Instant::now(),
+            chrome_birth: None,
             wins: Vec::new(),
         }
+    }
+
+    /// Ease-out cubic over 140ms — long enough to read as motion, short
+    /// enough that fast users never wait on it.
+    fn fade_alpha(since: std::time::Instant) -> f64 {
+        let t = (since.elapsed().as_secs_f64() / 0.14).min(1.0);
+        let u = 1.0 - t;
+        1.0 - u * u * u
+    }
+
+    /// True while any chrome element is still fading in — the draw loop
+    /// re-arms itself on this, so the animation needs no timer plumbing.
+    fn intro_active(&self) -> bool {
+        if self.done {
+            return false;
+        }
+        let chrome_a = self.chrome_birth.map_or(1.0, Self::fade_alpha);
+        chrome_a < 1.0 || (self.sel.is_none() && Self::fade_alpha(self.born) < 1.0)
     }
 
     /// Smart Snap (#84): the window under the cursor from the OS when
@@ -634,6 +661,9 @@ impl Session {
             tb.layout(sel, mr, true);
         }
         self.toolbar = Some(tb);
+        if self.chrome_birth.is_none() {
+            self.chrome_birth = Some(std::time::Instant::now());
+        }
         self.relayout_sizebar();
         self.dirty = true;
     }
@@ -1357,6 +1387,8 @@ impl Session {
         // plain field, the range helper needs `&self`
         let sel_range = self.edit_range();
         let cs = self.canvas_monitor();
+        // computed before the wins borrow — the inputs don't move mid-draw
+        let intro = self.intro_active();
         let wctx = &mut self.wins[i];
         let size = wctx.win.inner_size();
         let (sw, sh) = match (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
@@ -1521,12 +1553,7 @@ impl Session {
         // in-progress stroke preview at physical res
         if let Some(an) = &self.active {
             composed.as_ref().unwrap_or(an).render_phys(
-                &mut sdf::Canvas {
-                    buf: &mut buf,
-                    w: sw,
-                    h: sh,
-                    scale,
-                },
+                &mut sdf::Canvas::new(&mut buf, sw, sh, scale),
                 wctx.vrect,
                 scale,
             );
@@ -1589,12 +1616,7 @@ impl Session {
         // the window layers on grab, so it needs live rendering
         if let Some(g) = &self.grabbed {
             g.annot.render_phys(
-                &mut sdf::Canvas {
-                    buf: &mut buf,
-                    w: sw,
-                    h: sh,
-                    scale,
-                },
+                &mut sdf::Canvas::new(&mut buf, sw, sh, scale),
                 wctx.vrect,
                 scale,
             );
@@ -1620,11 +1642,13 @@ impl Session {
                 frame_rect(&mut buf, sw, sh, x0, y0, x1, y1, b, self.prefs.accent);
             }
         }
+        let chrome_a = self.chrome_birth.map_or(1.0, Self::fade_alpha);
+        let born_a = Self::fade_alpha(self.born);
         if let Some(tb) = &self.toolbar {
-            tb.paint(&mut buf, sw, sh, wctx.vrect, scale);
+            tb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);
         }
         if let Some(sb) = &self.sizebar {
-            sb.paint(&mut buf, sw, sh, wctx.vrect, scale);
+            sb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);
         }
         // Loupe + colour readout while placing the selection's corners, and
         // the output size while dragging. Only the monitor under the pointer
@@ -1665,7 +1689,7 @@ impl Session {
                     v.x + (lx as f64 / scale).round() as i32,
                     v.y + (ly as f64 / scale).round() as i32 + 6,
                 );
-                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text);
+                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text, born_a);
             }
         }
         let v = wctx.vrect;
@@ -1677,7 +1701,13 @@ impl Session {
             && c.y >= v.y
             && c.y < v.bottom()
         {
-            toolbar::paint_hint(&mut buf, sw, sh, v, scale, &select_hint(self.prefs.keys.copy));
+            toolbar::paint_hint(&mut buf, sw, sh, v, scale, &select_hint(self.prefs.keys.copy), born_a);
+        }
+        // keep the frame loop alive while any fade is still rising — the
+        // next about_to_wait coalesces this into one more redraw, which is
+        // all the timer a 140ms animation needs
+        if intro {
+            self.dirty = true;
         }
         let _ = buf.present();
     }

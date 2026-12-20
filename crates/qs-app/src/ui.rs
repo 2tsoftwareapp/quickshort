@@ -866,12 +866,7 @@ mod prim_tests {
     fn render(scale: f64, f: impl Fn(&mut Canvas)) -> Vec<u32> {
         let (w, h) = ((60.0 * scale) as usize, (60.0 * scale) as usize);
         let mut buf = vec![0x202020u32; w * h];
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w,
-            h,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, w, h, scale);
         f(&mut cv);
         buf
     }

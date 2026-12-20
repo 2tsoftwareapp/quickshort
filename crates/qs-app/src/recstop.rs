@@ -297,12 +297,7 @@ impl RecStop {
         };
         buf.fill(0);
         let scale = self.win.scale_factor();
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
 
         card_chrome(
             &mut cv,

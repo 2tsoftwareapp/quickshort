@@ -552,12 +552,7 @@ impl CardState {
     /// Paints the whole card into an ARGB buffer — split from `draw` so a
     /// test can render to a file without a window.
     fn render(&self, buf: &mut [u32], sw: usize, sh: usize, scale: f64) {
-        let mut cv = Canvas {
-            buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(buf, sw, sh, scale);
 
         // card body + fake shadow fringe (same trick as the toast)
         card_chrome(

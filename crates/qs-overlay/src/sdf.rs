@@ -206,11 +206,28 @@ pub struct Canvas<'a> {
     pub h: usize,
     /// logical -> physical ratio
     pub scale: f64,
+    /// Global opacity multiplier for the intro fade — every coverage is
+    /// scaled by this, so a whole chrome layer can fade in without any
+    /// extra compositing passes.
+    pub alpha: f64,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(buf: &'a mut [u32], w: usize, h: usize, scale: f64) -> Self {
+        Self {
+            buf,
+            w,
+            h,
+            scale,
+            alpha: 1.0,
+        }
+    }
 }
 
 impl Canvas<'_> {
     #[inline]
     pub fn blend(&mut self, x: i32, y: i32, rgb: u32, a: f64) {
+        let a = a * self.alpha;
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || a <= 0.0 {
             return;
         }
