@@ -597,6 +597,7 @@ impl Run {
             &self.popup_pos,
             crate::dest::config_label(&crate::config::Config::load().share_dest)
                 .map(str::to_string),
+            self.proxy.clone(),
         ) {
             Ok(c) => self.card = Some(c),
             Err(e) => {
