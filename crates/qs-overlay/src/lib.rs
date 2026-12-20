@@ -683,6 +683,13 @@ impl Session {
         self.result =
             action.and_then(|a| self.sel.map(|s| (s, a, std::mem::take(&mut self.annots))));
         self.done = true;
+        // The overlay activated the application to receive keystrokes;
+        // without handing activation back, keystrokes after the overlay
+        // closes fall into the void — the previous app never refocuses
+        // until the user clicks it. `deactivate` (macOS 14 deployment
+        // target) makes the system reactivate the previously active app.
+        #[cfg(target_os = "macos")]
+        macos::yield_activation();
     }
 
     /// Arm `nt` (None = disarm) from a toolbar click or its letter key. The
