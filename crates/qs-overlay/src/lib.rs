@@ -13,13 +13,14 @@ use std::rc::Rc;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
 #[cfg(not(target_os = "macos"))]
 use winit::window::Fullscreen;
 use winit::window::{Window, WindowId, WindowLevel};
 
+mod a11y;
 mod annotate;
 mod snap;
 #[cfg(target_os = "macos")]
@@ -239,11 +240,12 @@ pub struct Overlay {
 impl Overlay {
     /// Composite `frames` and spawn one overlay window per monitor.
     /// `bounds` = virtual screen bounds (see `qs_core::virtual_bounds`).
-    pub fn spawn(
+    pub fn spawn<T: From<accesskit_winit::Event> + Send + 'static>(
         el: &ActiveEventLoop,
         frames: &[CapturedFrame],
         bounds: Rect,
         prefs: &Prefs,
+        proxy: EventLoopProxy<T>,
     ) -> Result<Self> {
         let (bright, dim, cscale) = composite(frames, bounds);
         let mut s = Session {
@@ -254,8 +256,25 @@ impl Overlay {
             prefs: prefs.clone(),
             ..Session::default_state()
         };
-        s.spawn_windows(el)?;
+        s.spawn_windows(el, proxy)?;
         Ok(Self { s })
+    }
+
+    /// Route an AccessKit adapter event — same control logic as the
+    /// mouse hit path. Returns `Some` when the session ends.
+    pub fn accesskit_event(
+        &mut self,
+        id: WindowId,
+        ev: accesskit_winit::WindowEvent,
+    ) -> Option<OverlayEvent> {
+        self.s.accesskit_event(id, ev);
+        self.s.outcome()
+    }
+
+    /// Whether `id` belongs to one of this overlay's windows — hosts
+    /// use it to route adapter events without holding window handles.
+    pub fn has_window(&self, id: WindowId) -> bool {
+        self.s.wins.iter().any(|w| w.win.id() == id)
     }
 
     /// Route a winit `WindowEvent` into the session. Returns `Some` exactly
@@ -270,6 +289,7 @@ impl Overlay {
         if self.s.dirty && !self.s.done {
             self.s.dirty = false;
             self.s.redraw_dirty();
+            self.s.update_accessibility();
         }
     }
 }
@@ -281,20 +301,45 @@ pub fn select_region(
     bounds: Rect,
     prefs: &Prefs,
 ) -> Result<Option<(Rect, Action, Vec<Annotation>)>> {
+    /// The CLI runner only ever sees adapter events.
+    enum CliEv {
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for CliEv {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            CliEv::AccessKit(ev)
+        }
+    }
     struct CliRunner<'a> {
         frames: &'a [CapturedFrame],
         bounds: Rect,
         prefs: &'a Prefs,
+        proxy: EventLoopProxy<CliEv>,
         ov: Option<Overlay>,
         out: Option<Option<(Rect, Action, Vec<Annotation>)>>,
     }
-    impl ApplicationHandler for CliRunner<'_> {
+    impl ApplicationHandler<CliEv> for CliRunner<'_> {
         fn resumed(&mut self, el: &ActiveEventLoop) {
-            match Overlay::spawn(el, self.frames, self.bounds, self.prefs) {
+            match Overlay::spawn(el, self.frames, self.bounds, self.prefs, self.proxy.clone()) {
                 Ok(ov) => self.ov = Some(ov),
                 Err(e) => {
                     log::warn!("overlay failed: {e:#}");
                     el.exit();
+                }
+            }
+        }
+        fn user_event(&mut self, el: &ActiveEventLoop, ev: CliEv) {
+            match ev {
+                CliEv::AccessKit(ev) => {
+                    if let Some(ov) = &mut self.ov {
+                        if let Some(out) = ov.accesskit_event(ev.window_id, ev.window_event) {
+                            self.out = Some(match out {
+                                OverlayEvent::Done(r, a, an) => Some((r, a, an)),
+                                OverlayEvent::Cancelled | OverlayEvent::ColorPicked(_) => None,
+                            });
+                            el.exit();
+                        }
+                    }
                 }
             }
         }
@@ -317,12 +362,13 @@ pub fn select_region(
         }
     }
 
-    let el = EventLoop::new()?;
+    let el = EventLoop::<CliEv>::with_user_event().build()?;
     el.set_control_flow(ControlFlow::Wait);
     let mut runner = CliRunner {
         frames,
         bounds,
         prefs,
+        proxy: el.create_proxy(),
         ov: None,
         out: None,
     };
@@ -384,6 +430,10 @@ struct WinCtx {
     surf: Surface<Rc<Window>, Rc<Window>>,
     /// this monitor's rect in virtual coords
     vrect: Rect,
+    /// AccessKit adapter — attached while the window is still hidden
+    a11y: Option<accesskit_winit::Adapter>,
+    /// an assistive client has asked for this window's tree
+    a11y_active: bool,
     /// physical-res ARGB layer of committed strokes (lazy — allocated on
     /// the first commit so zero-annotation runs cost nothing)
     layer: Option<Vec<u32>>,
@@ -489,6 +539,10 @@ struct Session {
     /// the loupe can pick single pixels on HiDPI monitors
     hover_px: Option<(usize, f64, f64)>,
     done: bool,
+    /// outcome already handed out — `outcome` is documented as firing
+    /// exactly once; without this guard the trailing events of a finished
+    /// session re-read the emptied state as a spurious Cancelled
+    reported: bool,
     dirty: bool,
     wins: Vec<WinCtx>,
 }
@@ -529,6 +583,7 @@ impl Session {
             picked: None,
             hover_px: None,
             done: false,
+            reported: false,
             dirty: false,
             wins: Vec::new(),
         }
@@ -692,6 +747,79 @@ impl Session {
         macos::yield_activation();
     }
 
+    /// Activate a toolbar item — shared by the mouse hit-test path and
+    /// accessibility press actions so both drive identical behavior.
+    /// `i` is the window index the input arrived on.
+    fn activate_item(&mut self, item: Item, i: usize) {
+        // actions and tool switches end a text edit so it
+        // bakes into the result; option clicks (size, color,
+        // bold) live-update the draft and keep it open
+        if matches!(item, Item::Act(_) | Item::Tool(_)) {
+            self.commit_annot();
+        }
+        match item {
+            Item::Act(action) => {
+                log::info!("overlay action: {action:?} (toolbar click)");
+                self.finish(Some(action));
+            }
+            Item::Undo => self.undo(),
+            Item::Redo => self.redo(),
+            Item::Size(s) => {
+                self.size = s;
+                if let Some(tb) = &mut self.toolbar {
+                    tb.size = s;
+                }
+                self.dirty = true;
+            }
+            Item::FontSize(s) => {
+                self.font_size = s as usize;
+                if let Some(tb) = &mut self.toolbar {
+                    tb.font_size = s;
+                }
+                if let Some(Annotation::Text { px, .. }) = &mut self.active {
+                    *px = annotate::TEXT_SIZES[s as usize] as f64;
+                }
+                self.dirty = true;
+            }
+            Item::Color(c) => {
+                self.color = c;
+                if let Some(tb) = &mut self.toolbar {
+                    tb.color = c;
+                }
+                if let Some(Annotation::Text { rgb, .. }) = &mut self.active {
+                    *rgb = annotate::PALETTE[c];
+                }
+                self.dirty = true;
+            }
+            Item::Bold => {
+                self.bold = !self.bold;
+                if let Some(tb) = &mut self.toolbar {
+                    tb.bold = self.bold;
+                }
+                if let Some(Annotation::Text { bold, .. }) = &mut self.active {
+                    *bold = self.bold;
+                }
+                self.dirty = true;
+            }
+            Item::Tool(t) => {
+                let nt = if self.tool == Some(t) { None } else { Some(t) };
+                self.set_tool(nt, i);
+            }
+            Item::More => {
+                let mr = self.sel.map(|s| self.sel_monitor(s));
+                let armed = self.tool.is_some() && self.tool != Some(Tool::Select);
+                if let Some(tb) = &mut self.toolbar {
+                    tb.more = !tb.more;
+                    if let (Some(sel), Some(mr)) = (self.sel, mr) {
+                        tb.layout(sel, mr, armed);
+                    }
+                    tb.hover = None;
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Arm `nt` (None = disarm) from a toolbar click or its letter key. The
     /// second row goes back from More to the tool's options.
     fn set_tool(&mut self, nt: Option<Tool>, i: usize) {
@@ -740,9 +868,10 @@ impl Session {
 
     /// `Some` exactly once when the session has ended (see `OverlayEvent`).
     fn outcome(&mut self) -> Option<OverlayEvent> {
-        if !self.done {
+        if !self.done || self.reported {
             return None;
         }
+        self.reported = true;
         if let Some(c) = self.picked.take() {
             return Some(OverlayEvent::ColorPicked(c));
         }
@@ -1556,14 +1685,20 @@ impl Session {
 
 impl Session {
     /// Create one borderless window per monitor (was `ApplicationHandler::resumed`).
-    fn spawn_windows(&mut self, el: &ActiveEventLoop) -> Result<()> {
+    fn spawn_windows<T: From<accesskit_winit::Event> + Send + 'static>(
+        &mut self,
+        el: &ActiveEventLoop,
+        proxy: EventLoopProxy<T>,
+    ) -> Result<()> {
         for m in el.available_monitors() {
             let attrs = Window::default_attributes()
-                .with_title("quickshort")
+                .with_title("Capture overlay")
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_active(true)
-                .with_window_level(WindowLevel::AlwaysOnTop);
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                // AccessKit must attach before the window is first shown.
+                .with_visible(false);
             // macOS: Borderless fullscreen enters a *new Space* — wrong for an
             // overlay. Cover the monitor with a plain borderless window whose
             // level/frame are set post-creation instead.
@@ -1579,6 +1714,7 @@ impl Session {
                 }
             };
             let win = Rc::new(win);
+            let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy.clone());
             #[cfg(target_os = "macos")]
             macos::prepare_overlay_window(&win, &m);
             // launched via global hotkey -> no activation token; nudge the
@@ -1593,6 +1729,8 @@ impl Session {
                     win,
                     surf,
                     vrect: Self::vrect_of(&m),
+                    a11y: Some(a11y),
+                    a11y_active: false,
                     layer: None,
                     base_dim: None,
                 }),
@@ -1602,8 +1740,97 @@ impl Session {
         if self.wins.is_empty() {
             anyhow::bail!("could not create any overlay window");
         }
+        // adapters are attached on every window — safe to reveal them all
+        for w in &self.wins {
+            w.win.set_visible(true);
+        }
         self.redraw_all();
         Ok(())
+    }
+
+    /// Adapter events for one of the overlay windows. Click actions map
+    /// back onto the same item activation the mouse hit-test uses —
+    /// focus-only navigation never fires anything.
+    fn accesskit_event(&mut self, id: WindowId, ev: accesskit_winit::WindowEvent) {
+        let Some(i) = self.wins.iter().position(|w| w.win.id() == id) else {
+            return;
+        };
+        match ev {
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                self.wins[i].a11y_active = true;
+                self.publish_tree(i);
+            }
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                self.wins[i].a11y_active = false;
+            }
+            accesskit_winit::WindowEvent::ActionRequested(req) => {
+                if req.action != accesskit::Action::Click {
+                    // Focus in particular must never activate — a VoiceOver
+                    // user landing on Done is browsing, not confirming
+                    return;
+                }
+                if self.done {
+                    return;
+                }
+                if let Some(item) = a11y::item_from_node_id(req.target_node) {
+                    // option items are meaningless before the toolbar
+                    // exists; guard like the mouse path, which can only
+                    // hit items that are laid out
+                    let laid_out = self
+                        .toolbar
+                        .as_ref()
+                        .is_some_and(|tb| tb.buttons.iter().any(|(it, _)| *it == item));
+                    if laid_out {
+                        self.activate_item(item, i);
+                    }
+                } else if let Some(sb) = &self.sizebar {
+                    if let Some(seg) = a11y::seg_lookup(req.target_node, sb) {
+                        match seg {
+                            toolbar::SegKind::Size(w, h) => self.apply_size(w, h),
+                            toolbar::SegKind::Custom => {
+                                self.size_input = Some((String::new(), String::new(), false));
+                                self.relayout_sizebar();
+                                self.dirty = true;
+                            }
+                            toolbar::SegKind::Current => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Push fresh trees to the windows an assistive client is listening
+    /// on. Called after redraw coalescing — tree state derives from the
+    /// same session state the pixels do, so one cadence serves both.
+    fn update_accessibility(&mut self) {
+        for i in 0..self.wins.len() {
+            if self.wins[i].a11y_active {
+                self.publish_tree(i);
+            }
+        }
+    }
+
+    fn publish_tree(&mut self, i: usize) {
+        let hint = select_hint(self.prefs.keys.copy);
+        let tb = self.toolbar.as_ref();
+        let sel = self.sel;
+        let sb = self.sizebar.as_ref();
+        let (vrect, scale) = {
+            let w = &self.wins[i];
+            (w.vrect, w.win.scale_factor())
+        };
+        let size = self.wins[i].win.inner_size();
+        let geo = a11y::WinGeo {
+            vrect,
+            scale,
+            ww: size.width,
+            wh: size.height,
+        };
+        let update = a11y::overlay_tree(tb, sel, &hint, &geo, sb);
+        if let Some(a11y) = &mut self.wins[i].a11y {
+            a11y.update_if_active(|| update);
+        }
     }
 
     fn window_event(&mut self, id: WindowId, event: WindowEvent) {
@@ -1735,73 +1962,7 @@ impl Session {
                         .as_ref()
                         .and_then(|tb| tb.hit(self.cursor).map(|bi| tb.buttons[bi].0));
                     if let Some(item) = hit_item {
-                        // actions and tool switches end a text edit so it
-                        // bakes into the result; option clicks (size, color,
-                        // bold) live-update the draft and keep it open
-                        if matches!(item, Item::Act(_) | Item::Tool(_)) {
-                            self.commit_annot();
-                        }
-                        match item {
-                            Item::Act(action) => {
-                                log::info!("overlay action: {action:?} (toolbar click)");
-                                self.finish(Some(action));
-                            }
-                            Item::Undo => self.undo(),
-                            Item::Redo => self.redo(),
-                            Item::Size(s) => {
-                                self.size = s;
-                                if let Some(tb) = &mut self.toolbar {
-                                    tb.size = s;
-                                }
-                                self.dirty = true;
-                            }
-                            Item::FontSize(s) => {
-                                self.font_size = s as usize;
-                                if let Some(tb) = &mut self.toolbar {
-                                    tb.font_size = s;
-                                }
-                                if let Some(Annotation::Text { px, .. }) = &mut self.active {
-                                    *px = annotate::TEXT_SIZES[s as usize] as f64;
-                                }
-                                self.dirty = true;
-                            }
-                            Item::Color(c) => {
-                                self.color = c;
-                                if let Some(tb) = &mut self.toolbar {
-                                    tb.color = c;
-                                }
-                                if let Some(Annotation::Text { rgb, .. }) = &mut self.active {
-                                    *rgb = annotate::PALETTE[c];
-                                }
-                                self.dirty = true;
-                            }
-                            Item::Bold => {
-                                self.bold = !self.bold;
-                                if let Some(tb) = &mut self.toolbar {
-                                    tb.bold = self.bold;
-                                }
-                                if let Some(Annotation::Text { bold, .. }) = &mut self.active {
-                                    *bold = self.bold;
-                                }
-                                self.dirty = true;
-                            }
-                            Item::Tool(t) => {
-                                let nt = if self.tool == Some(t) { None } else { Some(t) };
-                                self.set_tool(nt, i);
-                            }
-                            Item::More => {
-                                let mr = self.sel.map(|s| self.sel_monitor(s));
-                                let armed = self.tool.is_some() && self.tool != Some(Tool::Select);
-                                if let Some(tb) = &mut self.toolbar {
-                                    tb.more = !tb.more;
-                                    if let (Some(sel), Some(mr)) = (self.sel, mr) {
-                                        tb.layout(sel, mr, armed);
-                                    }
-                                    tb.hover = None;
-                                }
-                                self.dirty = true;
-                            }
-                        }
+                        self.activate_item(item, i);
                         return;
                     }
                     if let Some(tb) = &self.toolbar {

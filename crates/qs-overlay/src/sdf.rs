@@ -11,6 +11,10 @@ pub fn seg_sdf(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
 /// Signed distance to a rounded-rect boundary (negative inside).
 #[inline]
 pub fn rrect_sdf(px: f64, py: f64, cx: f64, cy: f64, hw: f64, hh: f64, r: f64) -> f64 {
+    // clamp: a corner radius past either half-extent no longer rounds a
+    // rectangle — the SDF degenerates into a lens/ellipse. Capsule ends
+    // want exactly r = hh, not the bulge an unclamped radius produces.
+    let r = r.min(hw).min(hh);
     let qx = (px - cx).abs() - (hw - r);
     let qy = (py - cy).abs() - (hh - r);
     let (ox, oy) = (qx.max(0.0), qy.max(0.0));

@@ -62,6 +62,7 @@ struct Args {
     card_demo: bool,
     recstop_demo: bool,
     pin_demo: bool,
+    overlay_demo: bool,
     delay_secs: f64,
     out: Option<std::path::PathBuf>,
 }
@@ -75,6 +76,7 @@ fn parse_args() -> Result<Args> {
         card_demo: false,
         recstop_demo: false,
         pin_demo: false,
+        overlay_demo: false,
         delay_secs: 0.0,
         out: None,
     };
@@ -88,6 +90,7 @@ fn parse_args() -> Result<Args> {
             "--card" => args.card_demo = true,
             "--recstop" => args.recstop_demo = true,
             "--pin" => args.pin_demo = true,
+            "--overlay" => args.overlay_demo = true,
             "--delay" => {
                 let v = it.next().context("--delay needs SECS")?;
                 args.delay_secs = v.parse().context("--delay: not a number")?;
@@ -140,6 +143,26 @@ fn main() -> Result<()> {
     }
     if args.pin_demo {
         return pin::standalone();
+    }
+    if args.overlay_demo {
+        // synthetic backdrop — the point is inspecting the toolbar's
+        // accessibility tree, not the pixels, so no capture grant needed
+        let img = image::RgbaImage::from_fn(2560, 1440, |x, y| {
+            image::Rgba([(x / 10 % 255) as u8, (y / 10 % 255) as u8, 120, 255])
+        });
+        let frames = vec![qs_core::CapturedFrame {
+            geometry: qs_core::MonitorGeometry {
+                origin: qs_core::Point::new(0, 0),
+                size: qs_core::Size { w: 1280, h: 720 },
+                scale: 2.0,
+            },
+            pixels: img,
+        }];
+        let bounds = qs_core::virtual_bounds(&frames);
+        let cfg = config::Config::load();
+        let out = qs_overlay::select_region(&frames, bounds, &cfg.overlay_prefs())?;
+        log::info!("overlay demo result: {:?}", out.map(|(r, a, _)| (r, a)));
+        return Ok(());
     }
     if args.card_demo {
         let img = image::RgbaImage::from_fn(800, 500, |x, y| {

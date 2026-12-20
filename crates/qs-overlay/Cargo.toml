@@ -14,6 +14,8 @@ qs-doc.workspace = true
 qs-icons.workspace = true
 qs-theme.workspace = true
 winit = "0.30"
+accesskit = "0.25.2"
+accesskit_winit = "0.34.2"
 softbuffer = "0.4"
 ab_glyph = "0.2.32"
 

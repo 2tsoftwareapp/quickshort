@@ -360,11 +360,136 @@ impl Host {
         }
     }
 
+    /// Overlay completion — action dispatch, recording and scrolling
+    /// handoff. Shared by the mouse/keyboard event path and AccessKit
+    /// actions so a VoiceOver press lands exactly where a click does.
+    fn on_overlay_done(&mut self, el: &ActiveEventLoop, out: OverlayEvent) {
+        let Some(frames) = self.frames.take() else {
+            return;
+        };
+        if let OverlayEvent::ColorPicked(hex) = &out {
+            actions::copy_text(hex, false);
+            self.toast_done(el, format!("Copied color {hex}"), true);
+            return;
+        }
+        if let OverlayEvent::Done(sel, action, annots) = out {
+            // scrolling capture drives its own capture loop and reports
+            // the stitched image through ScrollDone
+            if action == qs_overlay::Action::Scroll {
+                #[cfg(not(target_os = "linux"))]
+                match Toast::open(
+                    el,
+                    crate::scroll::HINT,
+                    self.cfg.accent_rgb(),
+                    &self.cfg.popup_pos,
+                    self.proxy.clone(),
+                ) {
+                    Ok(t) => self.toast = Some(t),
+                    Err(e) => log::warn!("toast: {e:#}"),
+                }
+                #[cfg(target_os = "linux")]
+                crate::linux_notify::send(crate::scroll::HINT, true);
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let res = crate::scroll::run(sel).map_err(|e| e.to_string());
+                    let _ = px.send_event(HostEvent::ScrollDone(res, sel));
+                });
+                return;
+            }
+            // recording keeps its own stream open and stops via the
+            // floating control bar — RecDone carries (thumb, path)
+            if action == qs_overlay::Action::Record {
+                // without the control bar there'd be no way to end the
+                // recording — refuse to start instead of capturing forever
+                let meter = crate::meter::Meter::start_for(&self.cfg.record_opts());
+                let r = match crate::recstop::RecStop::open(
+                    el,
+                    &self.cfg.popup_pos,
+                    meter,
+                    self.proxy.clone(),
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.toast_done(el, format!("Recording failed: {e:#}"), false);
+                        return;
+                    }
+                };
+                self.next_rec_gen += 1;
+                self.rec = Some(RecState {
+                    ui: r,
+                    ctl: crate::record::RecCtl::new(),
+                    sel,
+                    started: false,
+                    gen: self.next_rec_gen,
+                });
+                return;
+            }
+            // slow actions get a live toast while the worker runs
+            let wait_msg = match action {
+                qs_overlay::Action::Ocr => Some("Extracting text…"),
+                qs_overlay::Action::Share => Some("Publishing link…"),
+                _ => None,
+            };
+            #[cfg(not(target_os = "linux"))]
+            if self.toast.is_none() {
+                if let Some(m) = wait_msg {
+                    match Toast::open(el, m, self.cfg.accent_rgb(), &self.cfg.popup_pos, self.proxy.clone()) {
+                        Ok(t) => self.toast = Some(t),
+                        Err(e) => log::warn!("toast: {e:#}"),
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(m) = wait_msg {
+                crate::linux_notify::send(m, true);
+            }
+            // stitch + encode off the UI thread; Done updates menu/toast later
+            let px = self.proxy.clone();
+            let target = self.save_target(action);
+            let share = (action == qs_overlay::Action::Share).then(|| {
+                self.share
+                    .get_or_insert_with(crate::share::ShareManager::new)
+                    .clone()
+            });
+            let copy = self.cfg.copy_after_save;
+            let lang = self.cfg.ocr_lang.clone();
+            let prov = actions::provenance_now(qs_library::CaptureMode::Region);
+            std::thread::spawn(move || {
+                let res = actions::dispatch(actions::DispatchArgs {
+                    frames,
+                    sel,
+                    action,
+                    annots: &annots,
+                    target: &target,
+                    wait_clipboard: false,
+                    share,
+                    copy_after_save: copy,
+                    ocr_lang: &lang,
+                    provenance: prov,
+                })
+                .map_err(|e| e.to_string());
+                let _ = px.send_event(HostEvent::Done(res));
+            });
+        }
+    }
+
     /// Route VoiceOver/AT-SPI/UIA actions for every owner-drawn window
     /// through the same paths as pointer input — each surface maps node
     /// ids back onto its native action type, the host only dispatches.
     fn on_accesskit(&mut self, el: &ActiveEventLoop, ev: accesskit_winit::Event) {
         let id = ev.window_id;
+        if self.overlay.as_ref().is_some_and(|o| o.has_window(id)) {
+            if let Some(out) = self
+                .overlay
+                .as_mut()
+                .unwrap()
+                .accesskit_event(id, ev.window_event)
+            {
+                self.overlay = None;
+                self.on_overlay_done(el, out);
+            }
+            return;
+        }
         if self.settings.as_ref().is_some_and(|s| s.win_id() == id) {
             let before = self.cfg.clone();
             let s = self.settings.as_mut().unwrap();
@@ -701,113 +826,7 @@ impl ApplicationHandler<HostEvent> for Host {
             return;
         };
         self.overlay = None; // dropping destroys the overlay windows
-        let Some(frames) = self.frames.take() else {
-            return;
-        };
-        if let OverlayEvent::ColorPicked(hex) = &out {
-            actions::copy_text(hex, false);
-            self.toast_done(el, format!("Copied color {hex}"), true);
-            return;
-        }
-        if let OverlayEvent::Done(sel, action, annots) = out {
-            // scrolling capture drives its own capture loop and reports
-            // the stitched image through ScrollDone
-            if action == qs_overlay::Action::Scroll {
-                #[cfg(not(target_os = "linux"))]
-                match Toast::open(
-                    el,
-                    crate::scroll::HINT,
-                    self.cfg.accent_rgb(),
-                    &self.cfg.popup_pos,
-                    self.proxy.clone(),
-                ) {
-                    Ok(t) => self.toast = Some(t),
-                    Err(e) => log::warn!("toast: {e:#}"),
-                }
-                #[cfg(target_os = "linux")]
-                crate::linux_notify::send(crate::scroll::HINT, true);
-                let px = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let res = crate::scroll::run(sel).map_err(|e| e.to_string());
-                    let _ = px.send_event(HostEvent::ScrollDone(res, sel));
-                });
-                return;
-            }
-            // recording keeps its own stream open and stops via the
-            // floating control bar — RecDone carries (thumb, path)
-            if action == qs_overlay::Action::Record {
-                // without the control bar there'd be no way to end the
-                // recording — refuse to start instead of capturing forever
-                let meter = crate::meter::Meter::start_for(&self.cfg.record_opts());
-                let r = match crate::recstop::RecStop::open(
-                    el,
-                    &self.cfg.popup_pos,
-                    meter,
-                    self.proxy.clone(),
-                ) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        self.toast_done(el, format!("Recording failed: {e:#}"), false);
-                        return;
-                    }
-                };
-                self.next_rec_gen += 1;
-                self.rec = Some(RecState {
-                    ui: r,
-                    ctl: crate::record::RecCtl::new(),
-                    sel,
-                    started: false,
-                    gen: self.next_rec_gen,
-                });
-                return;
-            }
-            // slow actions get a live toast while the worker runs
-            let wait_msg = match action {
-                qs_overlay::Action::Ocr => Some("Extracting text…"),
-                qs_overlay::Action::Share => Some("Publishing link…"),
-                _ => None,
-            };
-            #[cfg(not(target_os = "linux"))]
-            if self.toast.is_none() {
-                if let Some(m) = wait_msg {
-                    match Toast::open(el, m, self.cfg.accent_rgb(), &self.cfg.popup_pos, self.proxy.clone()) {
-                        Ok(t) => self.toast = Some(t),
-                        Err(e) => log::warn!("toast: {e:#}"),
-                    }
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(m) = wait_msg {
-                crate::linux_notify::send(m, true);
-            }
-            // stitch + encode off the UI thread; Done updates menu/toast later
-            let px = self.proxy.clone();
-            let target = self.save_target(action);
-            let share = (action == qs_overlay::Action::Share).then(|| {
-                self.share
-                    .get_or_insert_with(crate::share::ShareManager::new)
-                    .clone()
-            });
-            let copy = self.cfg.copy_after_save;
-            let lang = self.cfg.ocr_lang.clone();
-            let prov = actions::provenance_now(qs_library::CaptureMode::Region);
-            std::thread::spawn(move || {
-                let res = actions::dispatch(actions::DispatchArgs {
-                    frames,
-                    sel,
-                    action,
-                    annots: &annots,
-                    target: &target,
-                    wait_clipboard: false,
-                    share,
-                    copy_after_save: copy,
-                    ocr_lang: &lang,
-                    provenance: prov,
-                })
-                .map_err(|e| e.to_string());
-                let _ = px.send_event(HostEvent::Done(res));
-            });
-        }
+        self.on_overlay_done(el, out);
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
