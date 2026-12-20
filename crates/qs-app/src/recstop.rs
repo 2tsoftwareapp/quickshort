@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::meter::Meter;
@@ -69,20 +69,33 @@ pub struct RecStop {
     hover: u8,
     /// live audio level taps (#123); dropped (ffmpeg killed) with the bar
     meter: Meter,
+    a11y: Option<accesskit_winit::Adapter>,
+    a11y_active: bool,
+    /// AccessKit must attach before the first show — visible on first pump
+    show_after_init: bool,
 }
 
 impl RecStop {
     /// Docked at `pos` (a `config::POPUP_POS` key) on the primary monitor,
     /// starting in the countdown phase — `pump()` reports `start` when it
     /// reaches zero.
-    pub fn open(el: &ActiveEventLoop, pos: &str, meter: Meter) -> Result<Self> {
+    pub fn open<T: From<accesskit_winit::Event> + Send + 'static>(
+        el: &ActiveEventLoop,
+        pos: &str,
+        meter: Meter,
+        proxy: EventLoopProxy<T>,
+    ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
             .with_transparent(crate::widgets::popup_transparent())
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(LogicalSize::new(W, H));
+            .with_inner_size(LogicalSize::new(W, H))
+            .with_title("Screen recording")
+            // AccessKit must attach before the window is first shown.
+            .with_visible(false);
         let win = Rc::new(el.create_window(attrs).context("rec window")?);
+        let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         crate::widgets::round_window(&win, crate::widgets::popup_radius(H / 2.0));
         crate::widgets::place_popup(&win, el, pos, W, H);
         let surf = SbContext::new(win.clone())
@@ -98,6 +111,9 @@ impl RecStop {
             },
             hover: 0,
             meter,
+            a11y: Some(a11y),
+            a11y_active: false,
+            show_after_init: true,
         })
     }
 
@@ -123,6 +139,10 @@ impl RecStop {
     /// Host's `about_to_wait` hook — the timer redraws twice a second,
     /// the countdown ticks at ~4Hz so the numbers feel live.
     pub fn pump(&mut self) -> Pump {
+        if self.show_after_init {
+            self.show_after_init = false;
+            self.win.set_visible(true);
+        }
         let mut start = false;
         if let Phase::Countdown { until } = self.phase {
             if Instant::now() >= until {
@@ -141,6 +161,9 @@ impl RecStop {
 
     /// What the click asked for; `None` = nothing actionable.
     pub fn window_event(&mut self, ev: WindowEvent) -> RecAction {
+        if let Some(a11y) = &mut self.a11y {
+            a11y.process_event(&self.win, &ev);
+        }
         match ev {
             WindowEvent::CloseRequested => RecAction::Stop,
             WindowEvent::RedrawRequested => {
@@ -184,6 +207,79 @@ impl RecStop {
             },
             _ => RecAction::None,
         }
+    }
+
+    /// VoiceOver/AT actions — node ids map back onto the same outcomes
+    /// as the mouse hit-test. Returns the action the host should apply.
+    pub fn accesskit_event(&mut self, ev: accesskit_winit::WindowEvent) -> RecAction {
+        use crate::a11y::{classify, A11yInput};
+        match classify(ev) {
+            A11yInput::Activated => {
+                self.a11y_active = true;
+                self.win.request_redraw();
+                RecAction::None
+            }
+            A11yInput::Deactivated => {
+                self.a11y_active = false;
+                RecAction::None
+            }
+            A11yInput::Click(id) => match id {
+                CANCEL_ID => RecAction::Cancel,
+                RESTART_ID => RecAction::Restart,
+                PAUSE_ID => RecAction::PauseToggle,
+                STOP_ID => RecAction::Stop,
+                _ => RecAction::None,
+            },
+            // focus-only navigation must never fire — a VoiceOver user
+            // landing on Stop is browsing, not confirming
+            A11yInput::Focus | A11yInput::Ignore => RecAction::None,
+        }
+    }
+
+    /// Publish the control tree after a draw — same rhythm as settings.
+    fn update_accessibility(&mut self) {
+        if !self.a11y_active {
+            return;
+        }
+        let update = self.tree();
+        if let Some(a11y) = &mut self.a11y {
+            a11y.update_if_active(|| update);
+        }
+    }
+
+    fn tree(&self) -> accesskit::TreeUpdate {
+        use crate::a11y::{popup_tree, Control};
+        let countdown = matches!(self.phase, Phase::Countdown { .. });
+        let paused = self.phase == Phase::Paused;
+        let status = if countdown {
+            "Recording is about to start"
+        } else if paused {
+            "Recording paused"
+        } else {
+            "Recording in progress"
+        };
+        let mut controls = vec![
+            Control::text(2, status, (LABEL_X - 12.0, 10.0, 90.0, 26.0))
+                .described("Screen recording control bar"),
+            Control::button(CANCEL_ID.0, "Cancel recording", CANCEL)
+                .described("Discard this recording"),
+        ];
+        if !countdown {
+            controls.push(
+                Control::button(RESTART_ID.0, "Restart recording", RESTART)
+                    .described("Discard this take and count down again"),
+            );
+            controls.push(Control::button(
+                PAUSE_ID.0,
+                if paused { "Resume recording" } else { "Pause recording" },
+                PAUSE,
+            ));
+            controls.push(
+                Control::button(STOP_ID.0, "Stop recording", STOP)
+                    .described("Finish and save the recording"),
+            );
+        }
+        popup_tree(&self.win, "Screen recording controls", &controls)
     }
 
     fn draw(&mut self) {
@@ -238,6 +334,7 @@ impl RecStop {
             // Cancel is the only live button before the capture starts
             Self::button(&mut cv, &t, CANCEL, "Cancel", 1, self.hover, false);
             let _ = buf.present();
+            self.update_accessibility();
             return;
         }
 
@@ -291,6 +388,7 @@ impl RecStop {
         );
         Self::button(&mut cv, &t, STOP, "Stop", 4, hover, true);
         let _ = buf.present();
+        self.update_accessibility();
     }
 
     fn button(
@@ -331,3 +429,87 @@ impl RecStop {
 fn in_rect(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
     x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3
 }
+
+
+/// Dev harness: `quickshort --recstop` shows the bar mid-recording so the
+/// layout and the accessibility tree can be inspected without a capture.
+pub fn standalone() -> Result<()> {
+    use winit::application::ApplicationHandler;
+    use winit::event_loop::{ControlFlow, EventLoop};
+
+    enum Ev {
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for Ev {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            Ev::AccessKit(ev)
+        }
+    }
+    struct Run {
+        r: Option<RecStop>,
+        proxy: winit::event_loop::EventLoopProxy<Ev>,
+    }
+    impl ApplicationHandler<Ev> for Run {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            let cfg = crate::config::Config::load();
+            let meter = crate::meter::Meter::start_for(&crate::record::RecOpts::default());
+            match RecStop::open(el, &cfg.popup_pos, meter, self.proxy.clone()) {
+                Ok(mut r) => {
+                    // skip the countdown — the harness inspects the live bar
+                    r.back_to_countdown();
+                    r.set_paused(false);
+                    self.r = Some(r);
+                }
+                Err(e) => {
+                    log::warn!("recstop: {e:#}");
+                    el.exit();
+                }
+            }
+        }
+        fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+            if let Some(r) = &mut self.r {
+                if r.win_id() == id {
+                    match r.window_event(ev) {
+                        RecAction::Stop | RecAction::Cancel => {
+                            self.r = None;
+                            el.exit();
+                        }
+                        RecAction::PauseToggle => {}
+                        RecAction::Restart => {}
+                        RecAction::None => {}
+                    }
+                }
+            }
+        }
+        fn user_event(&mut self, _el: &ActiveEventLoop, ev: Ev) {
+            let Ev::AccessKit(ev) = ev;
+            if self.r.as_ref().is_some_and(|r| r.win_id() == ev.window_id) {
+                let act = self.r.as_mut().unwrap().accesskit_event(ev.window_event);
+                if matches!(act, RecAction::Stop | RecAction::Cancel) {
+                    std::process::exit(0);
+                }
+            }
+        }
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            match self.r.as_mut() {
+                Some(r) => {
+                    let out = r.pump();
+                    el.set_control_flow(ControlFlow::WaitUntil(out.wake));
+                }
+                None => el.exit(),
+            }
+        }
+    }
+    let el = EventLoop::<Ev>::with_user_event().build()?;
+    let mut run = Run {
+        r: None,
+        proxy: el.create_proxy(),
+    };
+    el.run_app(&mut run)?;
+    Ok(())
+}
+
+const CANCEL_ID: accesskit::NodeId = accesskit::NodeId(3);
+const RESTART_ID: accesskit::NodeId = accesskit::NodeId(4);
+const PAUSE_ID: accesskit::NodeId = accesskit::NodeId(5);
+const STOP_ID: accesskit::NodeId = accesskit::NodeId(6);

@@ -305,21 +305,98 @@ impl Host {
         }
     }
 
-    /// Route VoiceOver/AT-SPI/UIA actions for the settings window through
-    /// the same click path as pointer input.
+    /// What a pin click — pointer or accessibilty action — asks the host
+    /// to do. `i` is the pin's index in `self.pins` at event time.
+    fn pin_action(&mut self, i: usize, out: Option<crate::pin::PinOut>) {
+        match out {
+            Some(crate::pin::PinOut::Close) => {
+                self.pins.remove(i);
+            }
+            Some(crate::pin::PinOut::CopyImage) => {
+                crate::actions::copy_image(self.pins[i].image(), false);
+            }
+            Some(crate::pin::PinOut::OcrText) => {
+                let img = self.pins[i].image().clone();
+                let lang = self.cfg.ocr_lang.clone();
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let res = qs_ocr::extract_text(&img, &lang).map_err(|e| e.to_string());
+                    let _ = px.send_event(HostEvent::PinOcr(res));
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Recording-bar action — pointer or accessibility. The control flags
+    /// are what the worker watches; the bar itself is just a remote.
+    fn rec_action(&mut self, act: crate::recstop::RecAction) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(r) = &mut self.rec else { return };
+        match act {
+            crate::recstop::RecAction::Stop => {
+                r.ctl.stop.store(true, Relaxed);
+                self.rec = None; // encoder finalizes → RecDone follows
+            }
+            crate::recstop::RecAction::Cancel => {
+                r.ctl.cancel.store(true, Relaxed);
+                self.rec = None; // worker discards → RecDone(Cancelled) ignored
+            }
+            crate::recstop::RecAction::PauseToggle => {
+                let paused = r.ctl.pause.fetch_xor(true, Relaxed);
+                r.ui.set_paused(!paused);
+            }
+            crate::recstop::RecAction::Restart => {
+                // throw the take away and re-arm the countdown —
+                // the stale worker's RecDone is ignored via gen
+                r.ctl.cancel.store(true, Relaxed);
+                r.ctl = crate::record::RecCtl::new();
+                r.started = false;
+                r.ui.back_to_countdown();
+                self.next_rec_gen += 1;
+                r.gen = self.next_rec_gen;
+            }
+            crate::recstop::RecAction::None => {}
+        }
+    }
+
+    /// Route VoiceOver/AT-SPI/UIA actions for every owner-drawn window
+    /// through the same paths as pointer input — each surface maps node
+    /// ids back onto its native action type, the host only dispatches.
     fn on_accesskit(&mut self, el: &ActiveEventLoop, ev: accesskit_winit::Event) {
-        let is_settings = self
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.win_id() == ev.window_id);
-        if !is_settings {
+        let id = ev.window_id;
+        if self.settings.as_ref().is_some_and(|s| s.win_id() == id) {
+            let before = self.cfg.clone();
+            let s = self.settings.as_mut().unwrap();
+            let out = s.accesskit_event(&mut self.cfg, ev.window_event);
+            let recording = s.is_recording();
+            self.settings_outcome(el, out, recording, before);
             return;
         }
-        let before = self.cfg.clone();
-        let s = self.settings.as_mut().unwrap();
-        let out = s.accesskit_event(&mut self.cfg, ev.window_event);
-        let recording = s.is_recording();
-        self.settings_outcome(el, out, recording, before);
+        if self.rec.as_ref().is_some_and(|r| r.ui.win_id() == id) {
+            let act = self.rec.as_mut().unwrap().ui.accesskit_event(ev.window_event);
+            self.rec_action(act);
+            return;
+        }
+        if self.card.as_ref().is_some_and(|c| c.win_id() == id) {
+            let act = self
+                .card
+                .as_mut()
+                .unwrap()
+                .accesskit_event(ev.window_event);
+            if let Some(act) = act {
+                self.on_card_action(el, act);
+            }
+            return;
+        }
+        if let Some(i) = self.pins.iter().position(|p| p.win_id() == id) {
+            let out = self.pins[i].accesskit_event(ev.window_event);
+            self.pin_action(i, out);
+            return;
+        }
+        if self.toast.as_ref().is_some_and(|t| t.win_id() == id) {
+            self.toast.as_mut().unwrap().accesskit_event(ev.window_event);
+        }
     }
 
     fn reload_config(&mut self, el: &ActiveEventLoop) {
@@ -545,7 +622,13 @@ impl ApplicationHandler<HostEvent> for Host {
                     warnings.len() - 1
                 )
             };
-            match crate::toast::Toast::open(_el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+            match crate::toast::Toast::open(
+                _el,
+                &msg,
+                self.cfg.accent_rgb(),
+                &self.cfg.popup_pos,
+                self.proxy.clone(),
+            ) {
                 Ok(t) => self.toast = Some(t),
                 Err(e) => log::warn!("config warning toast: {e:#}"),
             }
@@ -579,25 +662,8 @@ impl ApplicationHandler<HostEvent> for Host {
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(i) = self.pins.iter().position(|p| p.win_id() == id) {
-            match self.pins[i].window_event(event) {
-                Some(crate::pin::PinOut::Close) => {
-                    self.pins.remove(i);
-                }
-                Some(crate::pin::PinOut::CopyImage) => {
-                    crate::actions::copy_image(self.pins[i].image(), false);
-                }
-                Some(crate::pin::PinOut::OcrText) => {
-                    let img = self.pins[i].image().clone();
-                    let lang = self.cfg.ocr_lang.clone();
-                    let px = self.proxy.clone();
-                    std::thread::spawn(move || {
-                        let res = qs_ocr::extract_text(&img, &lang)
-                            .map_err(|e| e.to_string());
-                        let _ = px.send_event(HostEvent::PinOcr(res));
-                    });
-                }
-                None => {}
-            }
+            let out = self.pins[i].window_event(event);
+            self.pin_action(i, out);
             return;
         }
         if let Some(c) = &mut self.card {
@@ -616,36 +682,10 @@ impl ApplicationHandler<HostEvent> for Host {
                 return;
             }
         }
-        if let Some(r) = &mut self.rec {
-            if r.ui.win_id() == id {
-                use std::sync::atomic::Ordering::Relaxed;
-                match r.ui.window_event(event) {
-                    crate::recstop::RecAction::Stop => {
-                        r.ctl.stop.store(true, Relaxed);
-                        self.rec = None; // encoder finalizes → RecDone follows
-                    }
-                    crate::recstop::RecAction::Cancel => {
-                        r.ctl.cancel.store(true, Relaxed);
-                        self.rec = None; // worker discards → RecDone(Cancelled) ignored
-                    }
-                    crate::recstop::RecAction::PauseToggle => {
-                        let paused = r.ctl.pause.fetch_xor(true, Relaxed);
-                        r.ui.set_paused(!paused);
-                    }
-                    crate::recstop::RecAction::Restart => {
-                        // throw the take away and re-arm the countdown —
-                        // the stale worker's RecDone is ignored via gen
-                        r.ctl.cancel.store(true, Relaxed);
-                        r.ctl = crate::record::RecCtl::new();
-                        r.started = false;
-                        r.ui.back_to_countdown();
-                        self.next_rec_gen += 1;
-                        r.gen = self.next_rec_gen;
-                    }
-                    crate::recstop::RecAction::None => {}
-                }
-                return;
-            }
+        if self.rec.as_ref().is_some_and(|r| r.ui.win_id() == id) {
+            let act = self.rec.as_mut().unwrap().ui.window_event(event);
+            self.rec_action(act);
+            return;
         }
         let is_settings = self.settings.as_ref().is_some_and(|s| s.win_id() == id);
         if is_settings {
@@ -679,6 +719,7 @@ impl ApplicationHandler<HostEvent> for Host {
                     crate::scroll::HINT,
                     self.cfg.accent_rgb(),
                     &self.cfg.popup_pos,
+                    self.proxy.clone(),
                 ) {
                     Ok(t) => self.toast = Some(t),
                     Err(e) => log::warn!("toast: {e:#}"),
@@ -698,7 +739,12 @@ impl ApplicationHandler<HostEvent> for Host {
                 // without the control bar there'd be no way to end the
                 // recording — refuse to start instead of capturing forever
                 let meter = crate::meter::Meter::start_for(&self.cfg.record_opts());
-                let r = match crate::recstop::RecStop::open(el, &self.cfg.popup_pos, meter) {
+                let r = match crate::recstop::RecStop::open(
+                    el,
+                    &self.cfg.popup_pos,
+                    meter,
+                    self.proxy.clone(),
+                ) {
                     Ok(r) => r,
                     Err(e) => {
                         self.toast_done(el, format!("Recording failed: {e:#}"), false);
@@ -724,7 +770,7 @@ impl ApplicationHandler<HostEvent> for Host {
             #[cfg(not(target_os = "linux"))]
             if self.toast.is_none() {
                 if let Some(m) = wait_msg {
-                    match Toast::open(el, m, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+                    match Toast::open(el, m, self.cfg.accent_rgb(), &self.cfg.popup_pos, self.proxy.clone()) {
                         Ok(t) => self.toast = Some(t),
                         Err(e) => log::warn!("toast: {e:#}"),
                     }
@@ -865,7 +911,13 @@ impl ApplicationHandler<HostEvent> for Host {
                     if mic_denied {
                         msg.push_str(" (mic permission denied: System Settings > Privacy & Security > Microphone)");
                     }
-                    match crate::toast::Toast::open(el, &msg, self.cfg.accent_rgb(), &self.cfg.popup_pos) {
+                    match crate::toast::Toast::open(
+                        el,
+                        &msg,
+                        self.cfg.accent_rgb(),
+                        &self.cfg.popup_pos,
+                        self.proxy.clone(),
+                    ) {
                         Ok(t) => self.toast = Some(t),
                         Err(e) => log::warn!("audio warning toast: {e:#}"),
                     }

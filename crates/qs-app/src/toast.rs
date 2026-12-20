@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::settings::system_font;
@@ -60,20 +60,36 @@ pub struct Toast {
     /// this deadline
     #[cfg(target_os = "macos")]
     closing: Option<Instant>,
+    a11y: Option<accesskit_winit::Adapter>,
+    a11y_active: bool,
+    /// tree needs republishing — set at activation and when msg changes
+    a11y_dirty: bool,
+    /// AccessKit must attach before the first show — visible on first pump
+    show_after_init: bool,
 }
 
 impl Toast {
     /// Floating card docked at `pos` (a `config::POPUP_POS` key) on the
     /// primary monitor — winit exposes no global cursor position, so the
     /// dock can't chase the monitor the user is actually on.
-    pub fn open(el: &ActiveEventLoop, msg: &str, accent: u32, pos: &str) -> Result<Self> {
+    pub fn open<T: From<accesskit_winit::Event> + Send + 'static>(
+        el: &ActiveEventLoop,
+        msg: &str,
+        accent: u32,
+        pos: &str,
+        proxy: EventLoopProxy<T>,
+    ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_decorations(false)
             .with_transparent(crate::widgets::popup_transparent())
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(LogicalSize::new(W, H));
+            .with_inner_size(LogicalSize::new(W, H))
+            .with_title("Quickshort notification")
+            // AccessKit must attach before the window is first shown.
+            .with_visible(false);
         let win = Rc::new(el.create_window(attrs).context("toast window")?);
+        let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         crate::widgets::round_window(&win, crate::widgets::popup_radius(qs_theme::radius::XL));
         crate::widgets::place_popup(&win, el, pos, W, H);
         let surf = SbContext::new(win.clone())
@@ -94,6 +110,10 @@ impl Toast {
             faded_in: false,
             #[cfg(target_os = "macos")]
             closing: None,
+            a11y: Some(a11y),
+            a11y_active: false,
+            a11y_dirty: false,
+            show_after_init: true,
         };
         // start invisible; draw() fades in once the card is rendered
         #[cfg(target_os = "macos")]
@@ -135,6 +155,7 @@ impl Toast {
     /// Switch to the finished look; the toast lingers for `DONE_TTL`.
     pub fn done(&mut self, msg: String, ok: bool) {
         self.msg = msg;
+        self.a11y_dirty = true;
         self.state = if ok { State::Ok } else { State::Err };
         self.deadline = Some(Instant::now() + DONE_TTL);
         self.dirty = true;
@@ -153,6 +174,10 @@ impl Toast {
     /// Called from the host's `about_to_wait`. Returns the next wake instant
     /// while alive, `None` once expired — the host should then drop the toast.
     pub fn pump(&mut self) -> Option<Instant> {
+        if self.show_after_init {
+            self.show_after_init = false;
+            self.win.set_visible(true);
+        }
         if self.expired() {
             // let AppKit fade the window before the host drops it
             #[cfg(target_os = "macos")]
@@ -181,6 +206,9 @@ impl Toast {
 
     /// returns true when the window should be torn down
     pub fn window_event(&mut self, ev: WindowEvent) -> bool {
+        if let Some(a11y) = &mut self.a11y {
+            a11y.process_event(&self.win, &ev);
+        }
         match ev {
             WindowEvent::CloseRequested => true,
             WindowEvent::RedrawRequested => {
@@ -188,6 +216,44 @@ impl Toast {
                 false
             }
             _ => false,
+        }
+    }
+
+    /// VoiceOver activation toggles — the toast carries no actions, its
+    /// whole job is being readable while it is on screen.
+    pub fn accesskit_event(&mut self, ev: accesskit_winit::WindowEvent) {
+        use crate::a11y::{classify, A11yInput};
+        match classify(ev) {
+            A11yInput::Activated => {
+                self.a11y_active = true;
+                self.a11y_dirty = true;
+                self.win.request_redraw();
+            }
+            A11yInput::Deactivated => self.a11y_active = false,
+            _ => {}
+        }
+    }
+
+    /// Republish only when the message actually changed — the spinner
+    /// repaints at 16Hz and must not flood the AT bus with tree updates.
+    fn update_accessibility(&mut self) {
+        if !self.a11y_active || !self.a11y_dirty {
+            return;
+        }
+        self.a11y_dirty = false;
+        let state = match self.state {
+            State::Working => "in progress",
+            State::Ok => "done",
+            State::Err => "failed",
+        };
+        let controls = vec![crate::a11y::Control::text(
+            2,
+            format!("{} — Quickshort {state}", self.msg),
+            (44.0, 8.0, W - 60.0, H - 16.0),
+        )];
+        let update = crate::a11y::popup_tree(&self.win, "Quickshort notification", &controls);
+        if let Some(a11y) = &mut self.a11y {
+            a11y.update_if_active(|| update);
         }
     }
 
@@ -266,6 +332,7 @@ impl Toast {
             self.faded_in = true;
             self.fade_window(1.0, 0.16);
         }
+        self.update_accessibility();
     }
 }
 
@@ -274,19 +341,40 @@ pub fn standalone() -> Result<()> {
     use winit::application::ApplicationHandler;
     use winit::event_loop::{ControlFlow, EventLoop};
 
+    enum Ev {
+        AccessKit(accesskit_winit::Event),
+    }
+    impl From<accesskit_winit::Event> for Ev {
+        fn from(ev: accesskit_winit::Event) -> Self {
+            Ev::AccessKit(ev)
+        }
+    }
     struct Run {
         t: Option<Toast>,
         t0: Instant,
+        proxy: winit::event_loop::EventLoopProxy<Ev>,
     }
-    impl ApplicationHandler for Run {
+    impl ApplicationHandler<Ev> for Run {
         fn resumed(&mut self, el: &ActiveEventLoop) {
             let cfg = crate::config::Config::load();
-            match Toast::open(el, "Extracting text…", cfg.accent_rgb(), &cfg.popup_pos) {
+            match Toast::open(
+                el,
+                "Extracting text…",
+                cfg.accent_rgb(),
+                &cfg.popup_pos,
+                self.proxy.clone(),
+            ) {
                 Ok(t) => self.t = Some(t),
                 Err(e) => {
                     log::warn!("toast: {e:#}");
                     el.exit();
                 }
+            }
+        }
+        fn user_event(&mut self, _el: &ActiveEventLoop, ev: Ev) {
+            let Ev::AccessKit(ev) = ev;
+            if self.t.as_ref().is_some_and(|t| t.win_id() == ev.window_id) {
+                self.t.as_mut().unwrap().accesskit_event(ev.window_event);
             }
         }
         fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
@@ -311,10 +399,11 @@ pub fn standalone() -> Result<()> {
             }
         }
     }
-    let el = EventLoop::new()?;
+    let el = EventLoop::<Ev>::with_user_event().build()?;
     let mut run = Run {
         t: None,
         t0: Instant::now(),
+        proxy: el.create_proxy(),
     };
     el.run_app(&mut run)?;
     Ok(())
