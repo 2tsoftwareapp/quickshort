@@ -360,7 +360,8 @@ impl RecStop {
         } else {
             format!("REC {}:{:02}", secs / 60, secs % 60)
         };
-        t.draw(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
+        // tabular digits — the clock must not shift width every second
+        t.draw_tnum(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
 
         // level meter (#123): quiet bar that fills bottom-up; a frozen
         // empty bar while audio is on tells the user the source is dead

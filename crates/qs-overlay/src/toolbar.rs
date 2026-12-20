@@ -386,6 +386,18 @@ fn paint_done(cv: &mut Canvas, r: Rect, vrect: Rect, hovered: bool, accent: u32)
 }
 
 /// Centered text inside logical rect `r`.
+/// Tabular-digit label for live numeric readouts — same centering as
+/// `label`, but digit widths are fixed so resizing readouts don't jitter.
+fn label_tnum(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool, rgb: u32) {
+    let scale = cv.scale;
+    let (w, h) = crate::annotate::text_extent_tnum(text, px, bold);
+    let pos = Point::new(
+        (r.x as f64 + (r.w as f64 - w) * 0.5).round() as i32,
+        (r.y as f64 + (r.h as f64 - h) * 0.5).round() as i32,
+    );
+    crate::annotate::render_text_tnum(cv, pos, text, px, bold, rgb, vrect, scale);
+}
+
 fn label(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool, rgb: u32) {
     let scale = cv.scale;
     let (w, h) = crate::annotate::text_extent(text, px, bold);
@@ -431,7 +443,7 @@ pub fn paint_hint(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64
 /// `at`, pushed back inside `vrect` so it never leaves the monitor.
 pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, at: Point, text: &str) {
     let px = 12.0;
-    let (w, h) = crate::annotate::text_extent(text, px, false);
+    let (w, h) = crate::annotate::text_extent_tnum(text, px, false);
     let (bw, bh) = ((w + 20.0).round() as i32, (h + 10.0).round() as i32);
     let x = at.x.min(vrect.right() - bw - 4).max(vrect.x + 4);
     let y = at.y.min(vrect.bottom() - bh - 4).max(vrect.y + 4);
@@ -445,7 +457,7 @@ pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f6
         scale,
     };
     paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
-    label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
+    label_tnum(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
 /// Sizes offered by the size bar, logical px — the units the whole
@@ -520,7 +532,7 @@ impl SizeBar {
         // measure, then center the row on the selection, on the monitor
         let widths: Vec<f64> = items
             .iter()
-            .map(|(_, t)| crate::annotate::text_extent(t, SB_PX, false).0 + 2.0 * SB_PADX)
+            .map(|(_, t)| crate::annotate::text_extent_tnum(t, SB_PX, false).0 + 2.0 * SB_PADX)
             .collect();
         let total = widths.iter().sum::<f64>() + SB_GAP * (widths.len() as f64 - 1.0).max(0.0);
         let cx = sel.x as f64 + sel.w as f64 * 0.5;
@@ -598,7 +610,7 @@ impl SizeBar {
                 SegKind::Current => p.fg_dim,
                 _ => p.fg,
             };
-            label(&mut cv, *r, vrect, text, SB_PX, false, col);
+            label_tnum(&mut cv, *r, vrect, text, SB_PX, false, col);
         }
     }
 }
