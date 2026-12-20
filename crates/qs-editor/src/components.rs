@@ -349,7 +349,7 @@ pub fn segmented_icon_bar(ui: &mut egui::Ui, items: &[(TransformIcon, &str)]) ->
             ui.scope_id().with(("seg_icon", i)),
             Sense::click(),
         );
-        a11y_button(ui, &resp, platform_shortcut(*tip));
+        a11y_button(ui, &resp, platform_shortcut(tip));
         let hovered = resp.hovered();
         if hovered {
             painter.rect_filled(seg_rect, rad(radius::XS), theme::bg_card());
