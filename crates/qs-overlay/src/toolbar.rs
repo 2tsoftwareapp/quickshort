@@ -441,6 +441,7 @@ pub fn paint_hint(
 
 /// Small dock holding `text`, its top-left at the virtual logical point
 /// `at`, pushed back inside `vrect` so it never leaves the monitor.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_badge(
     buf: &mut [u32],
     sw: usize,

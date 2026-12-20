@@ -317,8 +317,10 @@ impl RecStop {
         if let Phase::Countdown { until } = self.phase {
             let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
             let label = format!("Recording in {left}");
-            let tw = t.width(12.0, &label);
-            t.draw(
+            // countdown digit is live — tabular so the centered label
+            // doesn't wander sideways as it counts down
+            let tw = t.width_tnum(12.0, &label);
+            t.draw_tnum(
                 &mut cv,
                 (W - tw) / 2.0,
                 H / 2.0 + 4.5,
