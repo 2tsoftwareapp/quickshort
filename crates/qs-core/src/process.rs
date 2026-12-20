@@ -40,15 +40,20 @@ fn resolve_program(program: &str) -> std::path::PathBuf {
         return program.into();
     }
     let mut fallbacks: Vec<std::path::PathBuf> = Vec::new();
+    if cfg!(unix) {
+        // user-local installs first: they are the most deliberate choice
+        // a user can make, and they keep working when a package manager's
+        // dependencies rot underneath its own binary
+        if let Some(home) = std::env::var_os("HOME") {
+            fallbacks.push(Path::new(&home).join(".local/bin"));
+        }
+    }
     if cfg!(target_os = "macos") {
-        // arm64 Homebrew, intel Homebrew, user-local pipx-style installs
+        // arm64 Homebrew, intel Homebrew
         fallbacks.push("/opt/homebrew/bin".into());
         fallbacks.push("/usr/local/bin".into());
     }
     if cfg!(unix) {
-        if let Some(home) = std::env::var_os("HOME") {
-            fallbacks.push(Path::new(&home).join(".local/bin"));
-        }
         fallbacks.push("/usr/local/bin".into());
     }
     probe(program, &fallbacks).unwrap_or_else(|| program.into())
