@@ -117,8 +117,20 @@ impl Run {
     /// VoiceOver/AT actions — same routing as the resident host: each
     /// surface maps node ids onto its native action type.
     fn on_accesskit(&mut self, el: &ActiveEventLoop, ev: accesskit_winit::Event) {
-        let _ = el;
         let id = ev.window_id;
+        if self.overlay.as_ref().is_some_and(|o| o.has_window(id)) {
+            if let Some(out) = self
+                .overlay
+                .as_mut()
+                .unwrap()
+                .accesskit_event(id, ev.window_event)
+            {
+                self.overlay = None;
+                self.on_overlay_done(el, out);
+            }
+            return;
+        }
+        let _ = el;
         if self.rec.as_ref().is_some_and(|r| r.ui.win_id() == id) {
             let act = self.rec.as_mut().unwrap().ui.accesskit_event(ev.window_event);
             self.rec_action(act);
@@ -136,6 +148,25 @@ impl Run {
         }
     }
 
+    /// Overlay completion — shared by the pointer event path and
+    /// AccessKit actions so both end up in the same dispatch.
+    fn on_overlay_done(&mut self, el: &ActiveEventLoop, out: OverlayEvent) {
+        self.lock = None; // selection done — a new --capture may start
+        match out {
+            OverlayEvent::Done(sel, action, annots) => {
+                self.start_action(el, sel, action, annots)
+            }
+            OverlayEvent::Cancelled => self.frames = None,
+            OverlayEvent::ColorPicked(hex) => {
+                self.frames = None;
+                // wait: this process exits soon and would take a
+                // Linux clipboard selection with it
+                actions::copy_text(&hex, true);
+                self.notify(el, &format!("Copied color {hex}"), true);
+            }
+        }
+    }
+
 }
 
 impl ApplicationHandler<Ev> for Run {
@@ -143,20 +174,7 @@ impl ApplicationHandler<Ev> for Run {
         if let Some(ov) = &mut self.overlay {
             if let Some(out) = ov.window_event(id, ev) {
                 self.overlay = None; // dropping destroys the overlay windows
-                self.lock = None; // selection done — a new --capture may start
-                match out {
-                    OverlayEvent::Done(sel, action, annots) => {
-                        self.start_action(el, sel, action, annots)
-                    }
-                    OverlayEvent::Cancelled => self.frames = None,
-                    OverlayEvent::ColorPicked(hex) => {
-                        self.frames = None;
-                        // wait: this process exits soon and would take a
-                        // Linux clipboard selection with it
-                        actions::copy_text(&hex, true);
-                        self.notify(el, &format!("Copied color {hex}"), true);
-                    }
-                }
+                self.on_overlay_done(el, out);
             }
             return;
         }
@@ -185,7 +203,7 @@ impl ApplicationHandler<Ev> for Run {
             return;
         }
         let res = match self.frames.as_ref().zip(self.bounds) {
-            Some((f, b)) => Overlay::spawn(el, f, b, &self.prefs),
+            Some((f, b)) => Overlay::spawn(el, f, b, &self.prefs, self.proxy.clone()),
             None => return,
         };
         match res {

@@ -74,7 +74,7 @@ impl Host {
         };
         let bounds = qs_core::virtual_bounds(&frames);
         let prefs = self.cfg.overlay_prefs();
-        match Overlay::spawn(el, &frames, bounds, &prefs) {
+        match Overlay::spawn(el, &frames, bounds, &prefs, self.proxy.clone()) {
             Ok(ov) => {
                 self.frames = Some(frames);
                 self.overlay = Some(ov);
