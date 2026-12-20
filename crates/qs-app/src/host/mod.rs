@@ -780,7 +780,13 @@ impl ApplicationHandler<HostEvent> for Host {
                 // "never asked" apart from "user said no", and the two
                 // need opposite UX.
                 let mut missing: Vec<&str> = Vec::new();
+                // Only macOS can produce the denied state — the mutation
+                // lives behind cfg(macos), so the binding is mut there
+                // and immutable elsewhere (Linux clippy: unused_mut).
+                #[cfg(target_os = "macos")]
                 let mut mic_denied = false;
+                #[cfg(not(target_os = "macos"))]
+                let mic_denied = false;
                 #[cfg(target_os = "macos")]
                 let mut ask_mic_in_worker = false;
                 if opts.mic {
