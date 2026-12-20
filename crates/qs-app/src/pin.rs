@@ -326,7 +326,7 @@ impl Pin {
         // close ×, dim circle + white cross (hot = red tint)
         let (cx, cy) = (lw - CLOSE - CLOSE_PAD, CLOSE + CLOSE_PAD);
         let bg = if self.hover_close && !self.thru {
-            qs_theme::pal().danger
+            qs_theme::danger_deep()
         } else {
             qs_theme::pal().control
         };

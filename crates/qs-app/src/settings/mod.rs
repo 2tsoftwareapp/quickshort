@@ -568,7 +568,7 @@ impl Settings {
         let close_r = (W - 24.0 - 28.0, 24.0, 28.0, 28.0);
         let close_hot = v.hover == Some(Hit::Close);
         if close_hot {
-            p.fill(&mut cv, close_r, 7.0, pal().danger, 0.92);
+            p.fill(&mut cv, close_r, 7.0, qs_theme::danger_deep(), 0.92);
         } else {
             p.fill(&mut cv, close_r, 7.0, pal().surface, 0.90);
             p.stroke(&mut cv, close_r, 7.0, pal().border, 1.0, 1.0);

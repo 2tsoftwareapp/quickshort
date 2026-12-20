@@ -137,7 +137,7 @@ pub const DARK: Palette = Palette {
     popover_border: 0x4A4A4A,
     fg: 0xECEEF1,
     fg_dim: 0xA4AAB3,
-    fg_faint: 0x7D8490,
+    fg_faint: 0x868D98,
     on_accent: 0xFFFFFF,
     success: 0x30D158,
     danger: 0xFF453A,
@@ -272,6 +272,53 @@ pub fn dark_variant(rgb: u32) -> u32 {
         0x34C759 => 0x30D158,
         0x8E8E93 => 0x98989D,
         other => other,
+    }
+}
+
+/// Darken a colour until white text on it reaches WCAG AA 4.5:1 (the
+/// raw accent presets are tuned for vibrancy, not legibility — white on
+/// orange is ~2:1). At most 32 steps of 8% each; very light colours
+/// converge in fewer.
+pub fn deepen(rgb: u32) -> u32 {
+    let (mut r, mut g, mut b) = (
+        ((rgb >> 16) & 0xFF) as f64,
+        ((rgb >> 8) & 0xFF) as f64,
+        (rgb & 0xFF) as f64,
+    );
+    let pack = |r: f64, g: f64, b: f64| {
+        ((r.round() as u32) << 16) | ((g.round() as u32) << 8) | b.round() as u32
+    };
+    for _ in 0..32 {
+        if contrast(0xFFFFFF, pack(r, g, b)) >= 4.5 {
+            break;
+        }
+        r *= 0.92;
+        g *= 0.92;
+        b *= 0.92;
+    }
+    pack(r, g, b)
+}
+
+/// The active accent in the variant that may carry white text/glyphs:
+/// the dark-appearance remap first, then deepened to AA. Use this —
+/// never raw `accent()` — behind `on_accent` content.
+pub fn accent_deep() -> u32 {
+    deepen(accent())
+}
+
+/// Danger red in the variant that may carry white text/glyphs.
+pub fn danger_deep() -> u32 {
+    deepen(pal().danger)
+}
+
+/// Black or white, whichever contrasts better with `rgb` — for text on
+/// user-chosen data colours (annotation fills), where neither a token
+/// nor deepening applies: the colour is the user's content, not chrome.
+pub fn best_text(rgb: u32) -> u32 {
+    if contrast(0xFFFFFF, rgb) >= contrast(0x000000, rgb) {
+        0xFFFFFF
+    } else {
+        0x000000
     }
 }
 
@@ -430,12 +477,38 @@ mod tests {
     }
 
     #[test]
-    fn faint_text_meets_large_text_aa() {
+    fn faint_text_meets_aa_on_settings_surfaces() {
         for (name, p) in ALL {
             for (surf_name, surf) in [("surface", p.surface), ("bg_bottom", p.bg_bottom)] {
                 let c = contrast(p.fg_faint, surf);
-                assert!(c >= 3.0, "{name}: fg_faint on {surf_name} = {c:.2}");
+                assert!(c >= 4.5, "{name}: fg_faint on {surf_name} = {c:.2}");
             }
+        }
+    }
+
+    #[test]
+    fn deepened_accents_carry_white_text() {
+        for (name, rgb) in ACCENTS {
+            for variant in [*rgb, dark_variant(*rgb)] {
+                let d = deepen(variant);
+                let c = contrast(0xFFFFFF, d);
+                assert!(c >= 4.5, "{name} {variant:#x}: {c:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn best_text_picks_the_more_legible_side() {
+        assert_eq!(best_text(0xFFCC00), 0x000000);
+        assert_eq!(best_text(0xFFFFFF), 0x000000);
+        assert_eq!(best_text(0x000000), 0xFFFFFF);
+    }
+
+    #[test]
+    fn every_annotation_colour_has_an_aa_step_label() {
+        for rgb in ANNOTATION {
+            let c = contrast(best_text(rgb), rgb);
+            assert!(c >= 4.5, "{rgb:#x}: {c:.2}");
         }
     }
 
@@ -446,6 +519,8 @@ mod tests {
                 let r = contrast(c, p.surface);
                 assert!(r >= 3.0, "{name}: {n} on surface = {r:.2}");
             }
+            let r = contrast(0xFFFFFF, deepen(p.danger));
+            assert!(r >= 4.5, "{name}: white on deepened danger = {r:.2}");
         }
     }
 

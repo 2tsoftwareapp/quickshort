@@ -553,7 +553,7 @@ pub(crate) fn ghost(
     confirm: bool,
 ) -> LRect {
     if confirm {
-        p.fill(cv, r, r.3 / 2.0, pal().danger, 1.0);
+        p.fill(cv, r, r.3 / 2.0, qs_theme::danger_deep(), 1.0);
         p.text(
             cv,
             r.0 + (r.2 - p.text_w("Confirm?", 11.5)) / 2.0,
