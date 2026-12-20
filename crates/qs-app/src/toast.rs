@@ -276,12 +276,7 @@ impl Toast {
         };
         buf.fill(0);
         let scale = self.win.scale_factor();
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
 
         // softbuffer ignores per-pixel alpha — the card must fill the whole
         // window or the uncovered corners render as an opaque black frame.

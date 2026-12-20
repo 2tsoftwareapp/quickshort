@@ -648,6 +648,81 @@ pub fn text_extent(text: &str, px: f64, bold: bool) -> (f64, f64) {
     })
 }
 
+/// Widest advance of the ASCII digits at `px` — Be Vietnam Pro digits are
+/// proportional ('1' is barely half of '4'), so live numeric readouts
+/// would jump width every tick without a fixed digit cell.
+fn digit_cell(px: f64, bold: bool) -> f64 {
+    with_font(px, bold, |f| {
+        let s = f.as_scaled(px as f32);
+        ('0'..='9')
+            .map(|d| s.h_advance(s.glyph_id(d)))
+            .fold(0.0f32, f32::max) as f64
+    })
+}
+
+/// Tabular-digit variant of `text_extent` for live numeric readouts.
+pub fn text_extent_tnum(text: &str, px: f64, bold: bool) -> (f64, f64) {
+    with_font(px, bold, |f| {
+        let s = f.as_scaled(px as f32);
+        let cell = digit_cell(px, bold) as f32;
+        let mut w = 0.0f32;
+        for c in text.chars() {
+            w += if c.is_ascii_digit() {
+                cell
+            } else {
+                s.h_advance(s.glyph_id(c))
+            };
+        }
+        (w as f64, s.height() as f64)
+    })
+}
+
+/// Tabular-digit variant of `render_text` — same rasterization, but ASCII
+/// digits occupy a fixed cell (glyph centered) so the width of a numeric
+/// readout never depends on which digits it currently shows.
+#[allow(clippy::too_many_arguments)]
+pub fn render_text_tnum(
+    t: &mut impl Blend,
+    pos: Point,
+    text: &str,
+    px: f64,
+    bold: bool,
+    rgb: u32,
+    vrect: Rect,
+    scale: f64,
+) {
+    if text.is_empty() {
+        return;
+    }
+    with_font(px, bold, |f| {
+        let s = f.as_scaled((px * scale) as f32);
+        let cell = digit_cell(px * scale, bold) as f32;
+        let mut pen = point(
+            (pos.x - vrect.x) as f32 * scale as f32,
+            (pos.y - vrect.y) as f32 * scale as f32 + s.ascent(),
+        );
+        for c in text.chars() {
+            let id = s.glyph_id(c);
+            let adv = s.h_advance(id);
+            let lead = if c.is_ascii_digit() { (cell - adv) * 0.5 } else { 0.0 };
+            pen.x += lead;
+            if let Some(og) = f.outline_glyph(id.with_scale_and_position((px * scale) as f32, pen))
+            {
+                let bb = og.px_bounds();
+                og.draw(|gx, gy, cov| {
+                    t.blend(
+                        bb.min.x as i32 + gx as i32,
+                        bb.min.y as i32 + gy as i32,
+                        rgb,
+                        cov as f64,
+                    );
+                });
+            }
+            pen.x += if c.is_ascii_digit() { cell - lead } else { adv };
+        }
+    });
+}
+
 /// Rasterize text at physical res into the blend target. `pos` is the
 /// top-left in logical coords; the baseline sits at `pos.y + ascent`.
 #[allow(clippy::too_many_arguments)]

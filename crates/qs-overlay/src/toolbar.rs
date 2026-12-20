@@ -4,7 +4,7 @@
 //! surface via SDF primitives at physical resolution (crisp on HiDPI).
 
 use crate::annotate::PALETTE;
-use crate::sdf::{fill_cov, rrect_sdf, seg_sdf, stroke_cov, Canvas};
+use crate::sdf::{fill_cov, lerp_rgb, rrect_sdf, seg_sdf, stroke_cov, Canvas, Frost};
 use qs_core::{Point, Rect};
 
 /// The shared tool model — `Tool::Select/Pen/Arrow/Rect/Ellipse/
@@ -296,18 +296,15 @@ impl Toolbar {
     }
 
     /// Paint unified Liquid Glass dock + buttons into the physical surface.
-    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64) {
-        let mut cv = Canvas {
-            buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, alpha: f64) {
         let dock_x = self.rect.x as f64 - vrect.x as f64;
         let dock_y = self.rect.y as f64 - vrect.y as f64;
         let dock_w = self.rect.w as f64;
         let dock_h = self.rect.h as f64;
-        paint_dock(&mut cv, dock_x, dock_y, dock_w, dock_h);
+        let frost = capture_frost(buf, sw, sh, (dock_x, dock_y, dock_w, dock_h), scale);
+        let mut cv = Canvas::new(buf, sw, sh, scale);
+        cv.alpha = alpha;
+        paint_dock(&mut cv, dock_x, dock_y, dock_w, dock_h, Some(&frost));
 
         // Subtle vertical dividers between Tools | History | Actions (horizontal layout)
         if dock_w >= dock_h && self.buttons.len() >= MAIN.len() {
@@ -385,6 +382,18 @@ fn paint_done(cv: &mut Canvas, r: Rect, vrect: Rect, hovered: bool, accent: u32)
 }
 
 /// Centered text inside logical rect `r`.
+/// Tabular-digit label for live numeric readouts — same centering as
+/// `label`, but digit widths are fixed so resizing readouts don't jitter.
+fn label_tnum(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool, rgb: u32) {
+    let scale = cv.scale;
+    let (w, h) = crate::annotate::text_extent_tnum(text, px, bold);
+    let pos = Point::new(
+        (r.x as f64 + (r.w as f64 - w) * 0.5).round() as i32,
+        (r.y as f64 + (r.h as f64 - h) * 0.5).round() as i32,
+    );
+    crate::annotate::render_text_tnum(cv, pos, text, px, bold, rgb, vrect, scale);
+}
+
 fn label(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool, rgb: u32) {
     let scale = cv.scale;
     let (w, h) = crate::annotate::text_extent(text, px, bold);
@@ -404,7 +413,15 @@ fn label(cv: &mut Canvas, r: Rect, vrect: Rect, text: &str, px: f64, bold: bool,
 
 /// First-run style hint shown before a selection exists, centered near the
 /// top of the monitor `vrect`.
-pub fn paint_hint(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, text: &str) {
+pub fn paint_hint(
+    buf: &mut [u32],
+    sw: usize,
+    sh: usize,
+    vrect: Rect,
+    scale: f64,
+    text: &str,
+    alpha: f64,
+) {
     let px = 14.0;
     let (w, h) = crate::annotate::text_extent(text, px, false);
     let (bw, bh) = (w + 32.0, h + 16.0);
@@ -414,45 +431,39 @@ pub fn paint_hint(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64
         bw.round() as u32,
         bh.round() as u32,
     );
-    let mut cv = Canvas {
-        buf,
-        w: sw,
-        h: sh,
-        scale,
-    };
-    paint_dock(
-        &mut cv,
-        (r.x - vrect.x) as f64,
-        (r.y - vrect.y) as f64,
-        r.w as f64,
-        r.h as f64,
-    );
+    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
+    let mut cv = Canvas::new(buf, sw, sh, scale);
+    cv.alpha = alpha;
+    paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
     label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
 /// Small dock holding `text`, its top-left at the virtual logical point
 /// `at`, pushed back inside `vrect` so it never leaves the monitor.
-pub fn paint_badge(buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, at: Point, text: &str) {
+#[allow(clippy::too_many_arguments)]
+pub fn paint_badge(
+    buf: &mut [u32],
+    sw: usize,
+    sh: usize,
+    vrect: Rect,
+    scale: f64,
+    at: Point,
+    text: &str,
+    alpha: f64,
+) {
     let px = 12.0;
-    let (w, h) = crate::annotate::text_extent(text, px, false);
+    let (w, h) = crate::annotate::text_extent_tnum(text, px, false);
     let (bw, bh) = ((w + 20.0).round() as i32, (h + 10.0).round() as i32);
     let x = at.x.min(vrect.right() - bw - 4).max(vrect.x + 4);
     let y = at.y.min(vrect.bottom() - bh - 4).max(vrect.y + 4);
     let r = Rect::new(x, y, bw as u32, bh as u32);
-    let mut cv = Canvas {
-        buf,
-        w: sw,
-        h: sh,
-        scale,
-    };
-    paint_dock(
-        &mut cv,
-        (r.x - vrect.x) as f64,
-        (r.y - vrect.y) as f64,
-        r.w as f64,
-        r.h as f64,
-    );
-    label(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
+    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
+    let mut cv = Canvas::new(buf, sw, sh, scale);
+    cv.alpha = alpha;
+    paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
+    label_tnum(&mut cv, r, vrect, text, px, false, qs_theme::pal().fg);
 }
 
 /// Sizes offered by the size bar, logical px — the units the whole
@@ -527,7 +538,7 @@ impl SizeBar {
         // measure, then center the row on the selection, on the monitor
         let widths: Vec<f64> = items
             .iter()
-            .map(|(_, t)| crate::annotate::text_extent(t, SB_PX, false).0 + 2.0 * SB_PADX)
+            .map(|(_, t)| crate::annotate::text_extent_tnum(t, SB_PX, false).0 + 2.0 * SB_PADX)
             .collect();
         let total = widths.iter().sum::<f64>() + SB_GAP * (widths.len() as f64 - 1.0).max(0.0);
         let cx = sel.x as f64 + sel.w as f64 * 0.5;
@@ -573,15 +584,13 @@ impl SizeBar {
         p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
     }
 
-    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64) {
-        let mut cv = Canvas { buf, w: sw, h: sh, scale };
-        paint_dock(
-            &mut cv,
-            (self.rect.x - vrect.x) as f64,
-            (self.rect.y - vrect.y) as f64,
-            self.rect.w as f64,
-            self.rect.h as f64,
-        );
+    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, alpha: f64) {
+        let (fx, fy) = ((self.rect.x - vrect.x) as f64, (self.rect.y - vrect.y) as f64);
+        let (fw, fh) = (self.rect.w as f64, self.rect.h as f64);
+        let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
+        let mut cv = Canvas::new(buf, sw, sh, scale);
+        cv.alpha = alpha;
+        paint_dock(&mut cv, fx, fy, fw, fh, Some(&frost));
         let p = qs_theme::pal();
         for (i, (kind, r, text)) in self.segs.iter().enumerate() {
             if self.hover == Some(i) && !matches!(kind, SegKind::Current) {
@@ -608,7 +617,7 @@ impl SizeBar {
                 SegKind::Current => p.fg_dim,
                 _ => p.fg,
             };
-            label(&mut cv, *r, vrect, text, SB_PX, false, col);
+            label_tnum(&mut cv, *r, vrect, text, SB_PX, false, col);
         }
     }
 }
@@ -631,9 +640,36 @@ pub fn parse_size(w: &str, h: &str) -> Option<(i32, i32)> {
 }
 
 /// Paint the unified Apple Liquid Glass floating dock behind all toolbar items.
-fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
+/// Snapshot the backdrop under a dock rect for the frosted fill —
+/// the window buffer at this point holds exactly what the panel floats
+/// over (dimmed frame, bright selection, annotations), so the blur is
+/// truthful. Falls back to flat fill when the rect is offscreen.
+fn capture_frost(buf: &[u32], sw: usize, sh: usize, r: (f64, f64, f64, f64), scale: f64) -> Frost {
+    Frost::capture(buf, sw, sh, r, scale)
+}
+
+fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, frost: Option<&Frost>) {
     let s = cv.scale;
     let p = qs_theme::pal();
+    use std::sync::atomic::Ordering;
+    // Reduce Transparency: the glass becomes its solid fallback — the
+    // frosted sample is exactly what the user asked the system to hide
+    let frost = if crate::REDUCE_TRANSPARENCY.load(Ordering::Relaxed) {
+        None
+    } else {
+        frost
+    };
+    // Increase Contrast: hairlines double, matching how AppKit thickens
+    // its separators under the same setting
+    let hairline = if crate::INCREASE_CONTRAST.load(Ordering::Relaxed) {
+        2.0
+    } else {
+        1.0
+    };
+    // how much tint flattens the frosted backdrop: enough that white text
+    // keeps its contrast on any content, little enough that hue and
+    // brightness shifts behind the panel still read through the glass
+    let tint = if p.dark { 0.45 } else { 0.30 };
     let cx = x + w * 0.5;
     let cy = y + h * 0.5;
     let hw = w * 0.5;
@@ -659,9 +695,13 @@ fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
             let d = rrect_sdf(lx, ly, cx, cy, hw, hh, DOCK_RAD);
             let cov = fill_cov(d, s);
             if cov > 0.0 {
-                cv.blend(px, py, p.popover, cov * 0.96);
+                let fill = frost
+                    .and_then(|f| f.sample(px as f64, py as f64))
+                    .map(|f| lerp_rgb(f, p.popover, tint))
+                    .unwrap_or(p.popover);
+                cv.blend(px, py, fill, cov * 0.96);
             }
-            let bc = stroke_cov(d, 1.0, s);
+            let bc = stroke_cov(d, hairline, s);
             if bc > 0.0 {
                 cv.blend(px, py, p.popover_border, bc);
             }
@@ -1155,7 +1195,7 @@ mod tests {
         sb.hover = Some(1);
         let (sw, sh) = (1920usize, 1080usize);
         let mut buf = vec![0u32; sw * sh];
-        sb.paint(&mut buf, sw, sh, Rect::new(0, 0, 1920, 1080), 1.0);
+        sb.paint(&mut buf, sw, sh, Rect::new(0, 0, 1920, 1080), 1.0, 1.0);
         // dock pixels landed inside the bar rect
         let cx = (sb.rect.x + 4) as usize;
         let cy = (sb.rect.y + sb.rect.h as i32 / 2) as usize;

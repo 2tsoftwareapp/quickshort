@@ -47,6 +47,29 @@ Shadows: floating layers only, 1 px `popover_border` + `0 8 24 rgba(shadow)`
 — never on flat cards. In SDF renderers a shadow is a blurred dark rect
 behind the card; in egui it is `egui::Shadow`.
 
+### 3.1 Material: frosted software glass
+
+The renderer is software, so real platform vibrancy is unavailable. The
+honest approximation, in order of preference:
+
+1. **Frosted where a backdrop exists.** The capture overlay's windows
+   already hold the dimmed screen beneath them. Floating surfaces
+   (toolbar dock, size bar, hint pill, size badge) sample that region —
+   coarse grid blur, bilinear readback — and tint it toward `popover`
+   just enough to keep white strokes legible (tint 0.45 dark / 0.30
+   light; worst-case white-on-fill ≈ 7.5:1 over a white screen). Hue
+   and brightness shifts behind the panel read through the glass.
+2. **Solid popover elsewhere.** Popups without a captured backdrop
+   (toast, recording bar, quick access, pin) use the flat `popover`
+   fill and must not fake depth with glassy gradients.
+3. **Never glass on glass.** Floating controls live in exactly one
+   layer above the content; grouped rows share one dock rather than
+   stacking frosted surfaces.
+
+Reduce Transparency forces the solid fallback; Increase Contrast
+doubles hairline widths (matching AppKit); both are sampled at spawn
+from the system settings.
+
 ## 4. Spacing rules
 
 | Where | Token |
@@ -61,6 +84,7 @@ behind the card; in egui it is `egui::Shadow`.
 
 Hit targets: **≥ 28 × 28 px** everywhere, **≥ 24** only inside dense
 toolbars where the visual is smaller but the hit rect still reaches 24.
+The capture overlay's tool buttons run 30 × 30 (`R` 15 in `toolbar.rs`).
 
 ## 5. Radius rules
 
@@ -74,7 +98,14 @@ toolbars where the visual is smaller but the hit rect still reaches 24.
 | Full-height sidebar selection | `radius::MD`, inset `space::SM` from sidebar edge |
 
 Concentric rule: child radius = parent radius − padding. A 12-radius
-card with 4 px inset rows uses 8-radius rows.
+card with 4 px inset rows uses 8-radius rows. The overlay dock derives
+the same way inverted: `DOCK_RAD = button radius + dock padding`
+(15 + 6 = 21), so a one-row dock reads as a capsule.
+
+Capsule vocabulary: capsules are for standout single reads and actions —
+hint pill, size badge, size bar, Done pill, keycaps. The SDF clamps
+radius to half-extents; a radius larger than half the height degenerates
+into a lens shape and is a bug, not a style.
 
 ## 6. Borders & dividers
 
@@ -102,6 +133,14 @@ Transitions: cross-fade colours on hover in/out — in SDF surfaces store a
 `hover_t: f32` per hit target and lerp coverage each frame; in egui use
 `ctx.animate_value_with_time` or manual `Instant` lerp. No state may
 appear without its transition unless the frame rate can't sustain it.
+
+Chrome **birth** (not state change) has exactly one gesture: the intro
+fade — transparent to full over `motion::FAST` with an ease-out cubic,
+driven through the renderer's global alpha multiplier. It exists because
+instant-on chrome reads as a dialog slamming open. There is no other
+animation in the overlay: no sliding panels, no bouncing. Reduce Motion
+skips even the fade. The fade loop must self-terminate at full opacity —
+verify zero CPU growth in an idle window after touching it.
 
 ## 8. Component anatomy
 
@@ -148,7 +187,10 @@ appear without its transition unless the frame rate can't sustain it.
 - Track h 4 `radius::PILL` `track`; fill part accent; thumb 14 disc
   `on_accent` + 1 px `border_soft`, grows to 16 on drag.
 - Row anatomy: label left, slider mid, live value right `font::SMALL`
-  `fg_dim`, mono-ish tabular if available.
+  `fg_dim`, rendered through the tabular-digit path (`tnum` — fixed
+  digit cells; Be Vietnam Pro's digits are proportional, so any numeric
+  readout that updates in place would jitter without it). The same path
+  is mandatory for the REC clock, size badge, and size-bar segments.
 
 ### 8.7 Dropdown / select
 - Trigger = secondary button anatomy + right chevron (`qs-icons::CHEVRON_DOWN`),
@@ -250,7 +292,7 @@ appear without its transition unless the frame rate can't sustain it.
 |---|---|
 | Editor (egui) | `components.rs` is the reference implementation — toolbar 48 px, inspector strip 40 px, RADIUS_* already token-derived. Gaps: dropdown popups, alerts, hover transitions, and its inline toast should adopt §8.14 anatomy. |
 | Settings window (qs-app, SDF) | Currently hand-positioned pixels. Target: same anatomy via layout helpers (`row`, `section`, `card`) so the 7 pages share one rhythm. Nav = §8.11. |
-| Overlay toolbar (HUD) | Always `hud` dark (floats over screenshots); icons = `qs-icons`; hover pill `hud_hover`; hit rects already SDF. Motion: armed-tool pill cross-fade. |
+| Overlay toolbar (HUD) | Always `hud` dark (floats over screenshots); icons = `qs-icons`; hover pill `hud_hover`; hit rects already SDF. Material: frosted software glass (§3.1) with the solid fallback. Birth: intro fade. The selection outline is **two layers** — a translucent dark under-stroke 1 px wider each side (alpha 0.45 dark / 0.28 light) beneath the 1.5 px accent core, because a flat accent edge drowns on same-hue or white content. The loupe is circular: 15 cells across, 8 logical px per magnified pixel, 1.5 px antialiased rim, centre-cell ring flipped black/white by the pixel's luma; there is deliberately no full-screen crosshair — the loupe is the precision instrument. |
 | Chrome capture cards | L4 cards; hover = whole-card `control_hot` lift + reveal × (delete) at 20 %→100 % in `FAST`; keep hysteresis. |
 | Toast window | §8.14 — already close; align anatomy + TTLs. |
 | Tray menu | Native menu — OS anatomy wins, don't custom-draw. |
@@ -265,4 +307,13 @@ appear without its transition unless the frame rate can't sustain it.
 4. New component? Add its anatomy to §8 first, then implement once per
    renderer — never a one-off style.
 5. Accessibility: text roles must stay AA — `fg`/`fg_dim` on `surface`,
-   `on_accent` on accent; `fg_faint` is decorative-only.
+   `on_accent` on accent; `fg_faint` is decorative-only. White text never
+   sits on raw accent/danger fills — use `accent_deep` / `danger_deep`,
+   which darken until white measures ≥ 4.5:1; text on arbitrary colours
+   picks black or white via `best_text`. Strokes drawn over arbitrary
+   screen content must be adaptive (luma-flipped or two-layer) — "how is
+   this visible on a same-coloured background?" is a review question.
+6. Screen readers: every custom-rendered surface exposes an AccessKit
+   tree with correct roles/labels/states, attached before the window is
+   first shown, and accessibility actions route through the same code
+   paths as pointer input — never a parallel implementation.

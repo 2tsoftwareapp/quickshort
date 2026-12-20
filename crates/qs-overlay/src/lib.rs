@@ -158,6 +158,43 @@ fn frame_rect(
     }
 }
 
+/// `frame_rect` with source-over alpha — the selection outline's dark
+/// under-stroke is translucent so it reads as a shadow, not a slab.
+#[allow(clippy::too_many_arguments)]
+fn frame_rect_alpha(
+    buf: &mut [u32],
+    sw: usize,
+    sh: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thick: i32,
+    rgb: u32,
+    alpha: f64,
+) {
+    let put = |buf: &mut [u32], x: i32, y: i32| {
+        if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
+            let i = y as usize * sw + x as usize;
+            let d = buf[i];
+            let mix = |s: u32, d: u32| (s as f64 * alpha + d as f64 * (1.0 - alpha)).round() as u32;
+            buf[i] = mix((rgb >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
+                | mix((rgb >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
+                | mix(rgb & 0xFF, d & 0xFF);
+        }
+    };
+    for i in 0..thick {
+        for x in x0..x1 {
+            put(buf, x, y0 + i);
+            put(buf, x, y1 - 1 - i);
+        }
+        for y in y0..y1 {
+            put(buf, x0 + i, y);
+            put(buf, x1 - 1 - i, y);
+        }
+    }
+}
+
 /// Magnified pixels per side of the loupe; odd, so one cell is the pixel
 /// under the pointer.
 const LOUPE_CELLS: i32 = 15;
@@ -189,13 +226,43 @@ fn paint_loupe(
         ay - gap - side - below
     };
     let half = LOUPE_CELLS / 2;
+    // circular loupe — the magnified field is clipped to a disc with a
+    // crisp rim, the shape every precision picker's loupe converges on;
+    // a bare square of pixels reads as a debug view
+    let (ccx, ccy) = (x0 + side / 2, y0 + side / 2);
+    let radius = side as f64 / 2.0;
+    let rim = (1.5 * scale).round().max(1.0);
     for gy in 0..LOUPE_CELLS {
         for gx in 0..LOUPE_CELLS {
             let c = px(gx - half, gy - half);
             for y in (y0 + gy * cell).max(0)..(y0 + (gy + 1) * cell).min(sh as i32) {
                 let row = y as usize * sw;
                 for x in (x0 + gx * cell).max(0)..(x0 + (gx + 1) * cell).min(sw as i32) {
-                    buf[row + x as usize] = c;
+                    let d = ((x - ccx) as f64 + 0.5).hypot((y - ccy) as f64 + 0.5);
+                    if d <= radius - rim {
+                        buf[row + x as usize] = c;
+                    }
+                }
+            }
+        }
+    }
+    // rim ring — light on dark themes, dark on light; antialiased edge so
+    // the circle reads machined rather than pixelated
+    let ring_rgb = if qs_theme::pal().dark { 0xFFFFFF } else { 0x000000 }; // allow-hex: maximal separation from arbitrary screen pixels, not a theme colour
+    for y in (y0 - 2).max(0)..(y0 + side + 2).min(sh as i32) {
+        for x in (x0 - 2).max(0)..(x0 + side + 2).min(sw as i32) {
+            let d = ((x - ccx) as f64 + 0.5).hypot((y - ccy) as f64 + 0.5);
+            let band = radius - d.abs() + 0.5;
+            let on_ring = d <= radius + 0.5 && d >= radius - rim;
+            if on_ring {
+                let a = band.clamp(0.0, 1.0) * 0.9;
+                if a > 0.0 {
+                    let i = y as usize * sw + x as usize;
+                    let dst = buf[i];
+                    let mix = |s: u32, dd: u32| (s as f64 * a + dd as f64 * (1.0 - a)).round() as u32;
+                    buf[i] = mix((ring_rgb >> 16) & 0xFF, (dst >> 16) & 0xFF) << 16
+                        | mix((ring_rgb >> 8) & 0xFF, (dst >> 8) & 0xFF) << 8
+                        | mix(ring_rgb & 0xFF, dst & 0xFF);
                 }
             }
         }
@@ -204,8 +271,6 @@ fn paint_loupe(
     let ring = if luma(px(0, 0)) > 140 { 0x000000 } else { 0xFFFFFF }; // allow-hex: contrast with an arbitrary screen pixel, not a theme colour
     let (cx, cy) = (x0 + half * cell, y0 + half * cell);
     frame_rect(buf, sw, sh, cx - 1, cy - 1, cx + cell + 1, cy + cell + 1, 1, ring);
-    let edge = qs_theme::pal().fg;
-    frame_rect(buf, sw, sh, x0 - 1, y0 - 1, x0 + side + 1, y0 + side + 1, 1, edge);
     (x0, y0 + side)
 }
 
@@ -216,6 +281,26 @@ fn luma(rgb: u32) -> u32 {
 /// `#RRGGBB` for a canvas pixel.
 fn hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0xFF_FFFF)
+}
+
+/// System accessibility display settings, sampled once at overlay spawn.
+/// On Reduce Transparency the frosted glass becomes its solid fallback;
+/// on Increase Contrast hairlines thicken; on Reduce Motion the intro
+/// fades are skipped entirely. Non-macOS platforms report false for all
+/// three until someone wires their portal settings up.
+pub static REDUCE_TRANSPARENCY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static INCREASE_CONTRAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sample_display_a11y() {
+    use std::sync::atomic::Ordering;
+    #[cfg(target_os = "macos")]
+    let (rt, ic, rm) = macos::display_a11y();
+    #[cfg(not(target_os = "macos"))]
+    let (rt, ic, rm) = (false, false, false);
+    REDUCE_TRANSPARENCY.store(rt, Ordering::Relaxed);
+    INCREASE_CONTRAST.store(ic, Ordering::Relaxed);
+    REDUCE_MOTION.store(rm, Ordering::Relaxed);
 }
 
 /// Outcome of a finished overlay session.
@@ -247,6 +332,7 @@ impl Overlay {
         prefs: &Prefs,
         proxy: EventLoopProxy<T>,
     ) -> Result<Self> {
+        sample_display_a11y();
         let (bright, dim, cscale) = composite(frames, bounds);
         let mut s = Session {
             bounds,
@@ -544,6 +630,13 @@ struct Session {
     /// session re-read the emptied state as a spurious Cancelled
     reported: bool,
     dirty: bool,
+    /// session start — drives the hint/loupe fade-in
+    born: std::time::Instant,
+    /// first appearance of the toolbar + size bar — drives their fade-in.
+    /// Instant-on chrome reads as a system dialog slamming open; 140ms of
+    /// ease-out is what makes floating controls feel born rather than
+    /// teleported.
+    chrome_birth: Option<std::time::Instant>,
     wins: Vec<WinCtx>,
 }
 
@@ -585,8 +678,31 @@ impl Session {
             done: false,
             reported: false,
             dirty: false,
+            born: std::time::Instant::now(),
+            chrome_birth: None,
             wins: Vec::new(),
         }
+    }
+
+    /// Ease-out cubic over `motion::FAST` — long enough to read as
+    /// motion, short enough that fast users never wait on it.
+    fn fade_alpha(since: std::time::Instant) -> f64 {
+        if REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+            return 1.0;
+        }
+        let t = (since.elapsed().as_secs_f64() / (qs_theme::motion::FAST / 1000.0)).min(1.0);
+        let u = 1.0 - t;
+        1.0 - u * u * u
+    }
+
+    /// True while any chrome element is still fading in — the draw loop
+    /// re-arms itself on this, so the animation needs no timer plumbing.
+    fn intro_active(&self) -> bool {
+        if self.done {
+            return false;
+        }
+        let chrome_a = self.chrome_birth.map_or(1.0, Self::fade_alpha);
+        chrome_a < 1.0 || (self.sel.is_none() && Self::fade_alpha(self.born) < 1.0)
     }
 
     /// Smart Snap (#84): the window under the cursor from the OS when
@@ -634,6 +750,9 @@ impl Session {
             tb.layout(sel, mr, true);
         }
         self.toolbar = Some(tb);
+        if self.chrome_birth.is_none() {
+            self.chrome_birth = Some(std::time::Instant::now());
+        }
         self.relayout_sizebar();
         self.dirty = true;
     }
@@ -1357,6 +1476,8 @@ impl Session {
         // plain field, the range helper needs `&self`
         let sel_range = self.edit_range();
         let cs = self.canvas_monitor();
+        // computed before the wins borrow — the inputs don't move mid-draw
+        let intro = self.intro_active();
         let wctx = &mut self.wins[i];
         let size = wctx.win.inner_size();
         let (sw, sh) = match (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
@@ -1449,6 +1570,24 @@ impl Session {
                     (local.right() as f64 * scale) as i32,
                     (local.bottom() as f64 * scale) as i32,
                 );
+                // two-layer adaptive outline: a translucent dark
+                // under-stroke one px wider on every side separates the
+                // accent edge from same-hue or white content beneath —
+                // a flat accent edge drowns whenever the screen behind it
+                // happens to be the accent colour
+                let u = (scale).round().max(1.0) as i32;
+                frame_rect_alpha(
+                    &mut buf,
+                    sw,
+                    sh,
+                    lx0 - u,
+                    ly0 - u,
+                    lx1 + u,
+                    ly1 + u,
+                    b + 2 * u,
+                    0x000000, // allow-hex: translucent shadow under-stroke, not a theme colour
+                    if qs_theme::pal().dark { 0.45 } else { 0.28 },
+                );
                 frame_rect(&mut buf, sw, sh, lx0, ly0, lx1, ly1, b, self.prefs.accent);
             }
         }
@@ -1521,12 +1660,7 @@ impl Session {
         // in-progress stroke preview at physical res
         if let Some(an) = &self.active {
             composed.as_ref().unwrap_or(an).render_phys(
-                &mut sdf::Canvas {
-                    buf: &mut buf,
-                    w: sw,
-                    h: sh,
-                    scale,
-                },
+                &mut sdf::Canvas::new(&mut buf, sw, sh, scale),
                 wctx.vrect,
                 scale,
             );
@@ -1589,12 +1723,7 @@ impl Session {
         // the window layers on grab, so it needs live rendering
         if let Some(g) = &self.grabbed {
             g.annot.render_phys(
-                &mut sdf::Canvas {
-                    buf: &mut buf,
-                    w: sw,
-                    h: sh,
-                    scale,
-                },
+                &mut sdf::Canvas::new(&mut buf, sw, sh, scale),
                 wctx.vrect,
                 scale,
             );
@@ -1620,11 +1749,13 @@ impl Session {
                 frame_rect(&mut buf, sw, sh, x0, y0, x1, y1, b, self.prefs.accent);
             }
         }
+        let chrome_a = self.chrome_birth.map_or(1.0, Self::fade_alpha);
+        let born_a = Self::fade_alpha(self.born);
         if let Some(tb) = &self.toolbar {
-            tb.paint(&mut buf, sw, sh, wctx.vrect, scale);
+            tb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);
         }
         if let Some(sb) = &self.sizebar {
-            sb.paint(&mut buf, sw, sh, wctx.vrect, scale);
+            sb.paint(&mut buf, sw, sh, wctx.vrect, scale, chrome_a);
         }
         // Loupe + colour readout while placing the selection's corners, and
         // the output size while dragging. Only the monitor under the pointer
@@ -1665,7 +1796,7 @@ impl Session {
                     v.x + (lx as f64 / scale).round() as i32,
                     v.y + (ly as f64 / scale).round() as i32 + 6,
                 );
-                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text);
+                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text, born_a);
             }
         }
         let v = wctx.vrect;
@@ -1677,7 +1808,13 @@ impl Session {
             && c.y >= v.y
             && c.y < v.bottom()
         {
-            toolbar::paint_hint(&mut buf, sw, sh, v, scale, &select_hint(self.prefs.keys.copy));
+            toolbar::paint_hint(&mut buf, sw, sh, v, scale, &select_hint(self.prefs.keys.copy), born_a);
+        }
+        // keep the frame loop alive while any fade is still rising — the
+        // next about_to_wait coalesces this into one more redraw, which is
+        // all the timer a 140ms animation needs
+        if intro {
+            self.dirty = true;
         }
         let _ = buf.present();
     }
@@ -2397,7 +2534,10 @@ mod tests {
         let at = |x: i32, y: i32| buf[y as usize * sw + x as usize];
         let centre = 70 + (LOUPE_CELLS / 2) * cell + cell / 2;
         assert_eq!(at(centre, centre), 0xFF0000);
-        assert_eq!(at(70 + cell / 2, 70 + cell / 2), 0x00FF00);
+        // a cell one step off-centre stays inside the disc; the square's
+        // corners deliberately do not — the loupe is circular
+        assert_eq!(at(centre + cell, centre), 0x00FF00);
+        assert_eq!(at(70 + cell / 2, 70 + cell / 2), 0);
         // red is dark by luma, so the ring is white
         let ring = 70 + (LOUPE_CELLS / 2) * cell - 1;
         assert_eq!(at(ring, centre), 0xFFFFFF);

@@ -216,6 +216,57 @@ impl Txt<'_> {
             / self.scale
     }
 
+    /// Widest advance of the ASCII digits at this size — Be Vietnam Pro
+    /// digits are proportional ('1' is barely half of '4'), so a live
+    /// numeric readout would jump width every tick without a fixed cell.
+    fn digit_cell(&self, px: f32) -> f32 {
+        ('0'..='9')
+            .map(|d| face_for(self.font, d).metrics(d, px).advance_width)
+            .fold(0.0f32, f32::max)
+    }
+
+    /// Tabular-digit variant of `draw` for live numeric readouts (the REC
+    /// clock): every ASCII digit occupies the same fixed cell, glyph
+    /// centered, so the string width never depends on which digits show.
+    pub fn draw_tnum(&self, cv: &mut Canvas, x: f64, y: f64, size: f64, s: &str, rgb: u32) {
+        let px = size * self.scale;
+        let cell = self.digit_cell(px as f32) as f64;
+        let mut pen = x * self.scale;
+        let baseline = y * self.scale;
+        for ch in s.chars() {
+            let f = face_for(self.font, ch);
+            let (m, bmp) = f.rasterize(ch, px as f32);
+            let adv = m.advance_width as f64;
+            let lead = if ch.is_ascii_digit() { (cell - adv) * 0.5 } else { 0.0 };
+            let gx = (pen + lead + m.xmin as f64) as i32;
+            let gy = (baseline - m.height as f64 - m.ymin as f64) as i32;
+            for row in 0..m.height {
+                for col in 0..m.width {
+                    let a = bmp[row * m.width + col] as f64 / 255.0;
+                    if a > 0.0 {
+                        cv.blend(gx + col as i32, gy + row as i32, rgb, a);
+                    }
+                }
+            }
+            pen += if ch.is_ascii_digit() { cell } else { adv };
+        }
+    }
+
+    pub fn width_tnum(&self, size: f64, s: &str) -> f64 {
+        let px = (size * self.scale) as f32;
+        let cell = self.digit_cell(px) as f64;
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_digit() {
+                    cell
+                } else {
+                    face_for(self.font, c).metrics(c, px).advance_width as f64
+                }
+            })
+            .sum::<f64>()
+            / self.scale
+    }
+
 
 }
 
@@ -226,6 +277,29 @@ mod face_tests {
     fn bundled() -> Font {
         let bytes = include_bytes!("../../qs-render/fonts/BeVietnamPro-Regular.ttf");
         Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default()).unwrap()
+    }
+
+    #[test]
+    fn tabular_digits_have_constant_width() {
+        let f = bundled();
+        let t = Txt {
+            font: &f,
+            scale: 2.0,
+        };
+        let w1 = t.width_tnum(12.0, "REC 0:11");
+        let w2 = t.width_tnum(12.0, "REC 9:59");
+        assert!(
+            (w1 - w2).abs() < 0.01,
+            "tabular width must not depend on digits: {w1} vs {w2}"
+        );
+        // proportional digits genuinely differ in this font — otherwise
+        // the tnum path would be a no-op guarding nothing
+        let p1 = t.width(12.0, "111");
+        let p2 = t.width(12.0, "999");
+        assert!(
+            (p1 - p2).abs() > 1.0,
+            "test font must have proportional digits for this to matter"
+        );
     }
 
     #[test]

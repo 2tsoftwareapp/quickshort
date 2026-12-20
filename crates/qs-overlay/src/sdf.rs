@@ -45,6 +45,104 @@ pub fn fill_cov(sdf_l: f64, scale: f64) -> f64 {
     (0.5 - sdf_l * scale).clamp(0.0, 1.0)
 }
 
+/// Frosted backdrop — the cheap imitation of a real vibrancy material:
+/// the window buffer already holds exactly what the user sees beneath a
+/// floating dock, so copying that region and averaging it down to a coarse
+/// grid is a blur in everything but name. Sampling it back with bilinear
+/// interpolation reads smooth, and a tint pass on top sells the glass.
+///
+/// Unlike real Liquid Glass this is a still photograph — it does not
+/// update when content behind the panel moves — but overlay panels sit
+/// over a frozen captured frame, where a still *is* the truth.
+pub struct Frost {
+    /// coarse grid, row-major, 0xRRGGBB — each cell the mean of STEP²
+    /// device pixels of the source region
+    cells: Vec<u32>,
+    /// grid dimensions in cells
+    gw: usize,
+    gh: usize,
+    /// device-pixel origin of the sampled region in the source buffer
+    ox: f64,
+    oy: f64,
+}
+
+/// device px per grid cell — large enough to read as blur, small enough
+/// to keep tint fidelity over gradients
+const FROST_STEP: f64 = 10.0;
+
+impl Frost {
+    /// Copy the `buf` region under the logical rect `(x, y, w, h)` (plus a
+    /// small bleed so the blur does not cut off at the rim) and average it
+    /// into the coarse grid. `scale` = device px per logical px.
+    pub fn capture(buf: &[u32], sw: usize, sh: usize, r: (f64, f64, f64, f64), scale: f64) -> Self {
+        let (x, y, w, h) = r;
+        let bleed = FROST_STEP;
+        let (px0, py0) = ((x * scale - bleed).max(0.0), (y * scale - bleed).max(0.0));
+        let (px1, py1) = (
+            ((x + w) * scale + bleed).min(sw as f64),
+            ((y + h) * scale + bleed).min(sh as f64),
+        );
+        let (rw, rh) = (px1 - px0, py1 - py0);
+        if rw < 4.0 || rh < 4.0 {
+            return Self { cells: Vec::new(), gw: 0, gh: 0, ox: px0, oy: py0 };
+        }
+        let gw = (rw / FROST_STEP).ceil() as usize;
+        let gh = (rh / FROST_STEP).ceil() as usize;
+        let mut cells = vec![0u32; gw * gh];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let (cx0, cy0) = (px0 + gx as f64 * FROST_STEP, py0 + gy as f64 * FROST_STEP);
+                let (cx1, cy1) = ((cx0 + FROST_STEP).min(px1), (cy0 + FROST_STEP).min(py1));
+                let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+                // strided mean — every 2nd px in each axis is within 4%
+                // of the true average and 4x cheaper
+                let mut sy = cy0 as usize;
+                while sy < cy1 as usize && sy < sh {
+                    let mut sx = cx0 as usize;
+                    while sx < cx1 as usize && sx < sw {
+                        let p = buf[sy * sw + sx];
+                        r += ((p >> 16) & 0xFF) as u64;
+                        g += ((p >> 8) & 0xFF) as u64;
+                        b += (p & 0xFF) as u64;
+                        n += 1;
+                        sx += 2;
+                    }
+                    sy += 2;
+                }
+                let n = n.max(1);
+                cells[gy * gw + gx] = (((r / n) as u32) << 16) | (((g / n) as u32) << 8) | (b / n) as u32;
+            }
+        }
+        Self { cells, gw, gh, ox: px0, oy: py0 }
+    }
+
+    /// Bilinear sample at device-pixel coords in the source buffer space.
+    pub fn sample(&self, px: f64, py: f64) -> Option<u32> {
+        if self.gw == 0 || self.gh == 0 {
+            return None;
+        }
+        let fx = (px - self.ox) / FROST_STEP - 0.5;
+        let fy = (py - self.oy) / FROST_STEP - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let at = |x: i32, y: i32| -> u32 {
+            let x = x.clamp(0, self.gw as i32 - 1) as usize;
+            let y = y.clamp(0, self.gh as i32 - 1) as usize;
+            self.cells[y * self.gw + x]
+        };
+        let (x0i, y0i) = (x0 as i32, y0 as i32);
+        let (c00, c10, c01, c11) = (at(x0i, y0i), at(x0i + 1, y0i), at(x0i, y0i + 1), at(x0i + 1, y0i + 1));
+        let ch = |shift: u32| {
+            let v = |c: u32| ((c >> shift) & 0xFF) as f64;
+            (v(c00) * (1.0 - tx) * (1.0 - ty)
+                + v(c10) * tx * (1.0 - ty)
+                + v(c01) * (1.0 - tx) * ty
+                + v(c11) * tx * ty).round() as u32
+        };
+        Some((ch(16) << 16) | (ch(8) << 8) | ch(0))
+    }
+}
+
 /// Glass card — the Liquid Glass signature baked into pixels: soft drop
 /// shadow, a subtle top-to-bottom gradient fill, a hairline rim, and a
 /// brighter 1px edge along the top half (edge refraction).
@@ -95,7 +193,7 @@ pub fn glass_card(cv: &mut Canvas, r: (f64, f64, f64, f64), rad: f64, top: u32, 
 }
 
 #[inline]
-fn lerp_rgb(a: u32, b: u32, t: f64) -> u32 {
+pub fn lerp_rgb(a: u32, b: u32, t: f64) -> u32 {
     let f = |sh: u32| ((a >> sh) & 0xFF) as f64 * (1.0 - t) + ((b >> sh) & 0xFF) as f64 * t;
     (f(16) as u32) << 16 | (f(8) as u32) << 8 | f(0) as u32
 }
@@ -108,11 +206,28 @@ pub struct Canvas<'a> {
     pub h: usize,
     /// logical -> physical ratio
     pub scale: f64,
+    /// Global opacity multiplier for the intro fade — every coverage is
+    /// scaled by this, so a whole chrome layer can fade in without any
+    /// extra compositing passes.
+    pub alpha: f64,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(buf: &'a mut [u32], w: usize, h: usize, scale: f64) -> Self {
+        Self {
+            buf,
+            w,
+            h,
+            scale,
+            alpha: 1.0,
+        }
+    }
 }
 
 impl Canvas<'_> {
     #[inline]
     pub fn blend(&mut self, x: i32, y: i32, rgb: u32, a: f64) {
+        let a = a * self.alpha;
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || a <= 0.0 {
             return;
         }

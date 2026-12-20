@@ -297,12 +297,7 @@ impl RecStop {
         };
         buf.fill(0);
         let scale = self.win.scale_factor();
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
 
         card_chrome(
             &mut cv,
@@ -322,8 +317,10 @@ impl RecStop {
         if let Phase::Countdown { until } = self.phase {
             let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
             let label = format!("Recording in {left}");
-            let tw = t.width(12.0, &label);
-            t.draw(
+            // countdown digit is live — tabular so the centered label
+            // doesn't wander sideways as it counts down
+            let tw = t.width_tnum(12.0, &label);
+            t.draw_tnum(
                 &mut cv,
                 (W - tw) / 2.0,
                 H / 2.0 + 4.5,
@@ -360,7 +357,8 @@ impl RecStop {
         } else {
             format!("REC {}:{:02}", secs / 60, secs % 60)
         };
-        t.draw(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
+        // tabular digits — the clock must not shift width every second
+        t.draw_tnum(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
 
         // level meter (#123): quiet bar that fills bottom-up; a frozen
         // empty bar while audio is on tells the user the source is dead

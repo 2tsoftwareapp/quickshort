@@ -382,12 +382,7 @@ impl Pin {
                 buf[y * sw + x] = self.px[sy * self.pw + sx];
             }
         }
-        let mut cv = Canvas {
-            buf: &mut buf,
-            w: sw,
-            h: sh,
-            scale,
-        };
+        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
         // thin border ring
         for py in 0..sh as i32 {
             for px in 0..sw as i32 {
