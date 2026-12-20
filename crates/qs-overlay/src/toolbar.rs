@@ -650,6 +650,21 @@ fn capture_frost(buf: &[u32], sw: usize, sh: usize, r: (f64, f64, f64, f64), sca
 fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, frost: Option<&Frost>) {
     let s = cv.scale;
     let p = qs_theme::pal();
+    use std::sync::atomic::Ordering;
+    // Reduce Transparency: the glass becomes its solid fallback — the
+    // frosted sample is exactly what the user asked the system to hide
+    let frost = if crate::REDUCE_TRANSPARENCY.load(Ordering::Relaxed) {
+        None
+    } else {
+        frost
+    };
+    // Increase Contrast: hairlines double, matching how AppKit thickens
+    // its separators under the same setting
+    let hairline = if crate::INCREASE_CONTRAST.load(Ordering::Relaxed) {
+        2.0
+    } else {
+        1.0
+    };
     // how much tint flattens the frosted backdrop: enough that white text
     // keeps its contrast on any content, little enough that hue and
     // brightness shifts behind the panel still read through the glass
@@ -685,7 +700,7 @@ fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64, frost: Option<&Fr
                     .unwrap_or(p.popover);
                 cv.blend(px, py, fill, cov * 0.96);
             }
-            let bc = stroke_cov(d, 1.0, s);
+            let bc = stroke_cov(d, hairline, s);
             if bc > 0.0 {
                 cv.blend(px, py, p.popover_border, bc);
             }

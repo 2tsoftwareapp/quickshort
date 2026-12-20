@@ -93,3 +93,15 @@ pub fn yield_activation() {
         app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
     }
 }
+
+/// (reduce transparency, increase contrast, reduce motion) from the
+/// system-wide accessibility display settings — read once at overlay
+/// spawn; the session is short enough that live updates don't matter.
+pub fn display_a11y() -> (bool, bool, bool) {
+    let ws = NSWorkspace::sharedWorkspace();
+    (
+        ws.accessibilityDisplayShouldReduceTransparency(),
+        ws.accessibilityDisplayShouldIncreaseContrast(),
+        ws.accessibilityDisplayShouldReduceMotion(),
+    )
+}

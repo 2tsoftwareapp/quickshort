@@ -283,6 +283,26 @@ fn hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0xFF_FFFF)
 }
 
+/// System accessibility display settings, sampled once at overlay spawn.
+/// On Reduce Transparency the frosted glass becomes its solid fallback;
+/// on Increase Contrast hairlines thicken; on Reduce Motion the intro
+/// fades are skipped entirely. Non-macOS platforms report false for all
+/// three until someone wires their portal settings up.
+pub static REDUCE_TRANSPARENCY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static INCREASE_CONTRAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sample_display_a11y() {
+    use std::sync::atomic::Ordering;
+    #[cfg(target_os = "macos")]
+    let (rt, ic, rm) = macos::display_a11y();
+    #[cfg(not(target_os = "macos"))]
+    let (rt, ic, rm) = (false, false, false);
+    REDUCE_TRANSPARENCY.store(rt, Ordering::Relaxed);
+    INCREASE_CONTRAST.store(ic, Ordering::Relaxed);
+    REDUCE_MOTION.store(rm, Ordering::Relaxed);
+}
+
 /// Outcome of a finished overlay session.
 pub enum OverlayEvent {
     /// User picked an action on `sel`; annotations ride along for baking.
@@ -312,6 +332,7 @@ impl Overlay {
         prefs: &Prefs,
         proxy: EventLoopProxy<T>,
     ) -> Result<Self> {
+        sample_display_a11y();
         let (bright, dim, cscale) = composite(frames, bounds);
         let mut s = Session {
             bounds,
@@ -666,6 +687,9 @@ impl Session {
     /// Ease-out cubic over 140ms — long enough to read as motion, short
     /// enough that fast users never wait on it.
     fn fade_alpha(since: std::time::Instant) -> f64 {
+        if REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+            return 1.0;
+        }
         let t = (since.elapsed().as_secs_f64() / 0.14).min(1.0);
         let u = 1.0 - t;
         1.0 - u * u * u
@@ -2510,7 +2534,10 @@ mod tests {
         let at = |x: i32, y: i32| buf[y as usize * sw + x as usize];
         let centre = 70 + (LOUPE_CELLS / 2) * cell + cell / 2;
         assert_eq!(at(centre, centre), 0xFF0000);
-        assert_eq!(at(70 + cell / 2, 70 + cell / 2), 0x00FF00);
+        // a cell one step off-centre stays inside the disc; the square's
+        // corners deliberately do not — the loupe is circular
+        assert_eq!(at(centre + cell, centre), 0x00FF00);
+        assert_eq!(at(70 + cell / 2, 70 + cell / 2), 0);
         // red is dark by luma, so the ring is white
         let ring = 70 + (LOUPE_CELLS / 2) * cell - 1;
         assert_eq!(at(ring, centre), 0xFFFFFF);
