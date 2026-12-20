@@ -7,9 +7,15 @@ use std::process::Command;
 ///
 /// Windows otherwise opens a console window for it, which pops up over the
 /// app and, during a recording, is captured in place of the screen.
+///
+/// The program name is resolved against the well-known install locations
+/// when PATH misses it: a GUI app started by launchd / a desktop session
+/// gets a stripped PATH (`/usr/bin:/bin:…`), so a Homebrew ffmpeg or a
+/// user-local tesseract is invisible there even though the very same
+/// binary runs fine from a terminal.
 pub fn background_command(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut command = Command::new(program);
+    let mut command = Command::new(resolve_program(program));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -17,6 +23,42 @@ pub fn background_command(program: &str) -> Command {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+/// Resolve `program` to an absolute path when it is missing from PATH but
+/// present in a well-known location. PATH itself wins when it can answer —
+/// the user's environment outranks any guess of ours. Unknown programs come
+/// back unchanged so the spawn error message keeps the honest name.
+fn resolve_program(program: &str) -> std::path::PathBuf {
+    if program.contains('/') || program.contains('\\') {
+        return program.into();
+    }
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if probe(program, &on_path).is_some() {
+        return program.into();
+    }
+    let mut fallbacks: Vec<std::path::PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        // arm64 Homebrew, intel Homebrew, user-local pipx-style installs
+        fallbacks.push("/opt/homebrew/bin".into());
+        fallbacks.push("/usr/local/bin".into());
+    }
+    if cfg!(unix) {
+        if let Some(home) = std::env::var_os("HOME") {
+            fallbacks.push(Path::new(&home).join(".local/bin"));
+        }
+        fallbacks.push("/usr/local/bin".into());
+    }
+    probe(program, &fallbacks).unwrap_or_else(|| program.into())
+}
+
+/// First `dir/program` that exists as a file, scanning `dirs` in order.
+fn probe(program: &str, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    dirs.iter()
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
 }
 
 /// Spawn `command`, then reap it on a detached thread. Helpers like
@@ -86,4 +128,35 @@ pub fn reveal_in_folder(p: &Path) -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "reveal_in_folder",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_lookup_wins_over_fallbacks() {
+        // `ls` lives in /bin — on PATH everywhere — so resolution must
+        // return the bare name rather than a probed absolute path
+        #[cfg(unix)]
+        assert_eq!(resolve_program("ls"), Path::new("ls"));
+    }
+
+    #[test]
+    fn unknown_programs_come_back_unchanged() {
+        assert_eq!(
+            resolve_program("qs-definitely-not-a-real-binary-9f8d"),
+            Path::new("qs-definitely-not-a-real-binary-9f8d")
+        );
+    }
+
+    #[test]
+    fn probe_finds_files_in_order() {
+        let dir = std::env::temp_dir().join("qs-probe-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("qs-probe-ffmpeg");
+        std::fs::write(&f, b"#!/bin/sh\n").unwrap();
+        assert_eq!(probe("qs-probe-ffmpeg", std::slice::from_ref(&dir)), Some(f));
+        assert_eq!(probe("qs-probe-missing", &[dir]), None);
+    }
 }
