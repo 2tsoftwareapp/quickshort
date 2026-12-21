@@ -309,6 +309,248 @@ fn hex(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0xFF_FFFF)
 }
 
+/// Per-frame surface geometry shared by the paint phases: physical
+/// surface size, this monitor's virtual rect, canvas dims and the
+/// surface→canvas conversion factors. `colmap`/`rowmap` stay outside
+/// because only the selection undim samples through them.
+struct SurfGeom {
+    sw: usize,
+    sh: usize,
+    scale: f64,
+    k: f64,
+    oxc: f64,
+    oyc: f64,
+    cw: i32,
+    ch: i32,
+    vrect: Rect,
+}
+
+/// Undim the part of the selection inside this monitor and draw its
+/// border — a two-layer adaptive outline: the translucent dark
+/// under-stroke one px wider on every side separates the accent edge
+/// from same-hue or white content beneath, because a flat accent edge
+/// drowns whenever the screen behind it happens to be the accent colour.
+fn paint_selection_undim(
+    buf: &mut [u32],
+    g: &SurfGeom,
+    colmap: &[i32],
+    rowmap: &[i32],
+    sel: Rect,
+    bright: &[u32],
+    accent: u32,
+) {
+    let (sw, sh, scale) = (g.sw, g.sh, g.scale);
+    let vrect = g.vrect;
+    let (cw, ch) = (g.cw, g.ch);
+    if let Some(local) = sel
+        .intersection(&vrect)
+        .map(|r| r.translated(-vrect.x, -vrect.y))
+    {
+        // selection rect is logical; scale to physical px for drawing
+        let x0 = (local.x as f64 * scale).max(0.0) as usize;
+        let y0 = (local.y as f64 * scale).max(0.0) as usize;
+        let x1 = ((local.right() as f64 * scale) as usize).min(sw);
+        let y1 = ((local.bottom() as f64 * scale) as usize).min(sh);
+        // same trick: expand the canvas slice once per canvas row
+        let mut srow: Vec<u32> = Vec::new();
+        let mut srow_cy = -1i32;
+        for (y, &cy) in rowmap.iter().enumerate().take(y1).skip(y0) {
+            if !(0..ch).contains(&cy) {
+                continue;
+            }
+            if cy != srow_cy {
+                srow.clear();
+                srow.reserve(x1 - x0);
+                let src = cy as usize * cw as usize;
+                for &cx in &colmap[x0..x1] {
+                    srow.push(if (0..cw).contains(&cx) {
+                        bright[src + cx as usize]
+                    } else {
+                        0
+                    });
+                }
+                srow_cy = cy;
+            }
+            buf[y * sw + x0..y * sw + x1].copy_from_slice(&srow);
+        }
+        // accent border around the local rect (1.5 logical px)
+        let b = (1.5 * scale).round().max(1.0) as i32;
+        let (lx0, ly0) = (
+            (local.x as f64 * scale) as i32,
+            (local.y as f64 * scale) as i32,
+        );
+        let (lx1, ly1) = (
+            (local.right() as f64 * scale) as i32,
+            (local.bottom() as f64 * scale) as i32,
+        );
+        // two-layer adaptive outline: a translucent dark
+        // under-stroke one px wider on every side separates the
+        // accent edge from same-hue or white content beneath —
+        // a flat accent edge drowns whenever the screen behind it
+        // happens to be the accent colour
+        let u = (scale).round().max(1.0) as i32;
+        frame_rect_alpha(
+            buf,
+            sw,
+            sh,
+            lx0 - u,
+            ly0 - u,
+            lx1 + u,
+            ly1 + u,
+            b + 2 * u,
+            0x000000, // allow-hex: translucent shadow under-stroke, not a theme colour
+            if qs_theme::pal().dark { 0.45 } else { 0.28 },
+        );
+        frame_rect(buf, sw, sh, lx0, ly0, lx1, ly1, b, accent);
+    }
+}
+
+/// Alpha-composite the committed-stroke layer over the dimmed base,
+/// clipped to the strokes' union bbox (canvas-local physical px).
+fn composite_layer(buf: &mut [u32], g: &SurfGeom, layer: &[u32], bb: Rect) {
+    let (sw, sh, scale) = (g.sw, g.sh, g.scale);
+    let vrect = g.vrect;
+    if let Some(l) = bb
+        .intersection(&vrect)
+        .map(|r| r.translated(-vrect.x, -vrect.y))
+    {
+        let x0 = (l.x as f64 * scale).max(0.0) as usize;
+        let y0 = (l.y as f64 * scale).max(0.0) as usize;
+        let x1 = ((l.right() as f64 * scale) as usize).min(sw);
+        let y1 = ((l.bottom() as f64 * scale) as usize).min(sh);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let lp = layer[y * sw + x];
+                let a = (lp >> 24) & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                let i = y * sw + x;
+                let d = buf[i];
+                let fa = a as f64 / 255.0;
+                let mix = |s: u32, d: u32| (s as f64 * fa + d as f64 * (1.0 - fa)).round() as u32;
+                buf[i] = mix((lp >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
+                    | mix((lp >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
+                    | mix(lp & 0xFF, d & 0xFF);
+            }
+        }
+    }
+}
+
+/// Selection highlight + caret at the text-editing position — the only
+/// visible marker while the draft text is still empty. Returns the IME
+/// candidate popup anchor (caret rect in surface px) so the caller can
+/// point the window's IME cursor area at it.
+fn paint_text_edit(
+    buf: &mut [u32],
+    g: &SurfGeom,
+    active: &Option<Annotation>,
+    sel_range: Option<(usize, usize)>,
+    caret: usize,
+    preedit: &str,
+    accent: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let (sw, sh, scale) = (g.sw, g.sh, g.scale);
+    let vrect = g.vrect;
+    if let Some(Annotation::Text {
+        pos,
+        text,
+        px,
+        bold,
+        rgb,
+    }) = active
+    {
+        if let Some((a, b)) = sel_range {
+            let (wa, _) = annotate::text_extent(&text[..a], *px, *bold);
+            let (wb, _) = annotate::text_extent(&text[..b], *px, *bold);
+            let x0 = ((pos.x - vrect.x) as f64 * scale + wa * scale) as i32;
+            let x1 = ((pos.x - vrect.x) as f64 * scale + wb * scale) as i32;
+            let y0 = ((pos.y - vrect.y) as f64 * scale) as i32;
+            let y1 = y0 + (*px * scale) as i32;
+            for x in x0..x1 {
+                for y in y0..y1 {
+                    if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
+                        let i = y as usize * sw + x as usize;
+                        let d = buf[i];
+                        let f = 0.35;
+                        let mix =
+                            |s: u32, d: u32| (s as f64 * f + d as f64 * (1.0 - f)).round() as u32;
+                        let acc = accent;
+                        buf[i] = mix((acc >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
+                            | mix((acc >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
+                            | mix(acc & 0xFF, d & 0xFF);
+                    }
+                }
+            }
+        }
+        let c = floor_boundary(text, caret);
+        let (wc, _) = annotate::text_extent(&text[..c], *px, *bold);
+        let (wp, _) = annotate::text_extent(preedit, *px, *bold);
+        let x0 = ((pos.x - vrect.x) as f64 * scale + (wc + wp) * scale + scale) as i32;
+        let y0 = ((pos.y - vrect.y) as f64 * scale) as i32;
+        let y1 = y0 + (*px * scale) as i32;
+        let cw = (1.6 * scale).round().max(1.0) as i32;
+        for x in x0..x0 + cw {
+            for y in y0..y1 {
+                if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
+                    buf[y as usize * sw + x as usize] = *rgb;
+                }
+            }
+        }
+        // keep the IME candidate popup anchored under the caret
+        return Some((x0 + cw, y0, cw, y1 - y0));
+    }
+    None
+}
+
+/// Loupe + colour/size readout while placing the selection's corners.
+/// Only the monitor under the pointer draws it.
+fn paint_loupe_readout(
+    buf: &mut [u32],
+    g: &SurfGeom,
+    hover: Option<(usize, f64, f64)>,
+    bright: &[u32],
+    anchor: Option<Point>,
+    cursor: Point,
+    born_a: f64,
+) {
+    let (sw, sh, scale) = (g.sw, g.sh, g.scale);
+    let (oxc, oyc, k) = (g.oxc, g.oyc, g.k);
+    let vrect = g.vrect;
+    let (cw, ch) = (g.cw, g.ch);
+    if let Some((_, hx, hy)) = hover {
+        let (ccx, ccy) = ((oxc + hx * k) as i32, (oyc + hy * k) as i32);
+        let (cw, ch) = (cw.max(0) as usize, ch.max(0) as usize);
+        let at = |dx: i32, dy: i32| {
+            let (x, y) = (ccx + dx, ccy + dy);
+            if x >= 0 && y >= 0 && (x as usize) < cw && (y as usize) < ch {
+                bright[y as usize * cw + x as usize] & 0xFF_FFFF
+            } else {
+                qs_theme::pal().popover
+            }
+        };
+        let (lx, ly) = paint_loupe(buf, sw, sh, (hx, hy), scale, at);
+        let v = vrect;
+        let text = match anchor {
+            // physical px on this monitor = the saved image's size
+            Some(a) => {
+                let r = Rect::from_drag(a, cursor);
+                format!(
+                    "{} \u{d7} {}",
+                    (r.w as f64 * scale).round(),
+                    (r.h as f64 * scale).round()
+                )
+            }
+            None => format!("{}   {}, {}", hex(at(0, 0)), hx.round(), hy.round()),
+        };
+        let badge_at = Point::new(
+            v.x + (lx as f64 / scale).round() as i32,
+            v.y + (ly as f64 / scale).round() as i32 + 6,
+        );
+        toolbar::paint_badge(buf, sw, sh, v, scale, badge_at, &text, born_a);
+    }
+}
+
 /// System accessibility display settings, sampled once at overlay spawn.
 /// On Reduce Transparency the frosted glass becomes its solid fallback;
 /// on Increase Contrast hairlines thicken; on Reduce Motion the intro
@@ -1559,6 +1801,17 @@ impl Session {
                 scale,
             ));
         }
+        let g = SurfGeom {
+            sw,
+            sh,
+            scale,
+            k,
+            oxc,
+            oyc,
+            cw,
+            ch,
+            vrect,
+        };
         // softbuffer's buffer_mut() borrows `surf`; clone so we don't also
         // hold an imm borrow of `base_dim` on the same WinCtx.
         let base_dim = wctx.base_dim.clone().unwrap_or_default();
@@ -1575,67 +1828,15 @@ impl Session {
             .map(|a| Rect::from_drag(a, self.cursor))
             .or(self.sel);
         if let Some(sel) = sel {
-            if let Some(local) = sel
-                .intersection(&wctx.vrect)
-                .map(|r| r.translated(-wctx.vrect.x, -wctx.vrect.y))
-            {
-                // selection rect is logical; scale to physical px for drawing
-                let x0 = (local.x as f64 * scale).max(0.0) as usize;
-                let y0 = (local.y as f64 * scale).max(0.0) as usize;
-                let x1 = ((local.right() as f64 * scale) as usize).min(sw);
-                let y1 = ((local.bottom() as f64 * scale) as usize).min(sh);
-                // same trick: expand the canvas slice once per canvas row
-                let mut srow: Vec<u32> = Vec::new();
-                let mut srow_cy = -1i32;
-                for (y, &cy) in rowmap.iter().enumerate().take(y1).skip(y0) {
-                    if !(0..ch).contains(&cy) {
-                        continue;
-                    }
-                    if cy != srow_cy {
-                        srow.clear();
-                        srow.reserve(x1 - x0);
-                        let src = cy as usize * cw as usize;
-                        for &cx in &colmap[x0..x1] {
-                            srow.push(if (0..cw).contains(&cx) {
-                                self.bright[src + cx as usize]
-                            } else {
-                                0
-                            });
-                        }
-                        srow_cy = cy;
-                    }
-                    buf[y * sw + x0..y * sw + x1].copy_from_slice(&srow);
-                }
-                // accent border around the local rect (1.5 logical px)
-                let b = (1.5 * scale).round().max(1.0) as i32;
-                let (lx0, ly0) = (
-                    (local.x as f64 * scale) as i32,
-                    (local.y as f64 * scale) as i32,
-                );
-                let (lx1, ly1) = (
-                    (local.right() as f64 * scale) as i32,
-                    (local.bottom() as f64 * scale) as i32,
-                );
-                // two-layer adaptive outline: a translucent dark
-                // under-stroke one px wider on every side separates the
-                // accent edge from same-hue or white content beneath —
-                // a flat accent edge drowns whenever the screen behind it
-                // happens to be the accent colour
-                let u = (scale).round().max(1.0) as i32;
-                frame_rect_alpha(
-                    &mut buf,
-                    sw,
-                    sh,
-                    lx0 - u,
-                    ly0 - u,
-                    lx1 + u,
-                    ly1 + u,
-                    b + 2 * u,
-                    0x000000, // allow-hex: translucent shadow under-stroke, not a theme colour
-                    if qs_theme::pal().dark { 0.45 } else { 0.28 },
-                );
-                frame_rect(&mut buf, sw, sh, lx0, ly0, lx1, ly1, b, self.prefs.accent);
-            }
+            paint_selection_undim(
+                &mut buf,
+                &g,
+                &colmap,
+                &rowmap,
+                sel,
+                &self.bright,
+                self.prefs.accent,
+            );
         }
         // committed annotation layer (physical-res ARGB, 1:1 with buf) —
         // clip compositing to the strokes' union bbox
@@ -1655,32 +1856,7 @@ impl Session {
             }
         }
         if let (Some(layer), Some(bb)) = (&wctx.layer, annotate::annots_bbox(&self.annots)) {
-            if let Some(l) = bb
-                .intersection(&wctx.vrect)
-                .map(|r| r.translated(-wctx.vrect.x, -wctx.vrect.y))
-            {
-                let x0 = (l.x as f64 * scale).max(0.0) as usize;
-                let y0 = (l.y as f64 * scale).max(0.0) as usize;
-                let x1 = ((l.right() as f64 * scale) as usize).min(sw);
-                let y1 = ((l.bottom() as f64 * scale) as usize).min(sh);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let lp = layer[y * sw + x];
-                        let a = (lp >> 24) & 0xFF;
-                        if a == 0 {
-                            continue;
-                        }
-                        let i = y * sw + x;
-                        let d = buf[i];
-                        let fa = a as f64 / 255.0;
-                        let mix =
-                            |s: u32, d: u32| (s as f64 * fa + d as f64 * (1.0 - fa)).round() as u32;
-                        buf[i] = mix((lp >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
-                            | mix((lp >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
-                            | mix(lp & 0xFF, d & 0xFF);
-                    }
-                }
-            }
+            composite_layer(&mut buf, &g, layer, bb);
         }
         // in-flight IME composition spliced at the caret — built once,
         // shared by the preview render and the caret position below
@@ -1713,56 +1889,18 @@ impl Session {
         }
         // selection highlight + caret at the editing position — the only
         // visible marker while the draft text is still empty
-        if let Some(Annotation::Text {
-            pos,
-            text,
-            px,
-            bold,
-            rgb,
-        }) = &self.active
-        {
-            if let Some((a, b)) = sel_range {
-                let (wa, _) = annotate::text_extent(&text[..a], *px, *bold);
-                let (wb, _) = annotate::text_extent(&text[..b], *px, *bold);
-                let x0 = ((pos.x - wctx.vrect.x) as f64 * scale + wa * scale) as i32;
-                let x1 = ((pos.x - wctx.vrect.x) as f64 * scale + wb * scale) as i32;
-                let y0 = ((pos.y - wctx.vrect.y) as f64 * scale) as i32;
-                let y1 = y0 + (*px * scale) as i32;
-                for x in x0..x1 {
-                    for y in y0..y1 {
-                        if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
-                            let i = y as usize * sw + x as usize;
-                            let d = buf[i];
-                            let f = 0.35;
-                            let mix = |s: u32, d: u32| {
-                                (s as f64 * f + d as f64 * (1.0 - f)).round() as u32
-                            };
-                            let acc = self.prefs.accent;
-                            buf[i] = mix((acc >> 16) & 0xFF, (d >> 16) & 0xFF) << 16
-                                | mix((acc >> 8) & 0xFF, (d >> 8) & 0xFF) << 8
-                                | mix(acc & 0xFF, d & 0xFF);
-                        }
-                    }
-                }
-            }
-            let c = floor_boundary(text, self.caret);
-            let (wc, _) = annotate::text_extent(&text[..c], *px, *bold);
-            let (wp, _) = annotate::text_extent(&self.preedit, *px, *bold);
-            let x0 = ((pos.x - wctx.vrect.x) as f64 * scale + (wc + wp) * scale + scale) as i32;
-            let y0 = ((pos.y - wctx.vrect.y) as f64 * scale) as i32;
-            let y1 = y0 + (*px * scale) as i32;
-            let cw = (1.6 * scale).round().max(1.0) as i32;
-            for x in x0..x0 + cw {
-                for y in y0..y1 {
-                    if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
-                        buf[y as usize * sw + x as usize] = *rgb;
-                    }
-                }
-            }
-            // keep the IME candidate popup anchored under the caret
+        if let Some((ix, iy, iw, ih)) = paint_text_edit(
+            &mut buf,
+            &g,
+            &self.active,
+            sel_range,
+            self.caret,
+            &self.preedit,
+            self.prefs.accent,
+        ) {
             wctx.win.set_ime_cursor_area(
-                PhysicalPosition::new(x0 + cw, y0),
-                PhysicalSize::new(cw as u32, (y1 - y0) as u32),
+                PhysicalPosition::new(ix, iy),
+                PhysicalSize::new(iw as u32, ih as u32),
             );
         }
         // grabbed annotation rides the preview path — it left `annots` and
@@ -1814,38 +1952,15 @@ impl Session {
         // the output size while dragging. Only the monitor under the pointer
         // draws them.
         if self.sel.is_none() {
-            if let Some((_, hx, hy)) = self.hover_px.filter(|h| h.0 == i) {
-                let (ccx, ccy) = ((oxc + hx * k) as i32, (oyc + hy * k) as i32);
-                let (cw, ch) = (cw.max(0) as usize, ch.max(0) as usize);
-                let bright = &self.bright;
-                let at = |dx: i32, dy: i32| {
-                    let (x, y) = (ccx + dx, ccy + dy);
-                    if x >= 0 && y >= 0 && (x as usize) < cw && (y as usize) < ch {
-                        bright[y as usize * cw + x as usize] & 0xFF_FFFF
-                    } else {
-                        qs_theme::pal().popover
-                    }
-                };
-                let (lx, ly) = paint_loupe(&mut buf, sw, sh, (hx, hy), scale, at);
-                let v = wctx.vrect;
-                let text = match self.anchor {
-                    // physical px on this monitor = the saved image's size
-                    Some(a) => {
-                        let r = Rect::from_drag(a, self.cursor);
-                        format!(
-                            "{} \u{d7} {}",
-                            (r.w as f64 * scale).round(),
-                            (r.h as f64 * scale).round()
-                        )
-                    }
-                    None => format!("{}   {}, {}", hex(at(0, 0)), hx.round(), hy.round()),
-                };
-                let badge_at = Point::new(
-                    v.x + (lx as f64 / scale).round() as i32,
-                    v.y + (ly as f64 / scale).round() as i32 + 6,
-                );
-                toolbar::paint_badge(&mut buf, sw, sh, v, scale, badge_at, &text, born_a);
-            }
+            paint_loupe_readout(
+                &mut buf,
+                &g,
+                self.hover_px.filter(|h| h.0 == i),
+                &self.bright,
+                self.anchor,
+                self.cursor,
+                born_a,
+            );
         }
         let v = wctx.vrect;
         let c = self.cursor;
