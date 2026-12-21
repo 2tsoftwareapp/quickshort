@@ -11,14 +11,18 @@ use qs_core::{CapturedFrame, MonitorGeometry, Rect};
 use screencapturekit::prelude::*;
 use screencapturekit::screenshot_manager::{CGImageExt, SCScreenshotManager};
 
-use crate::ScreenCapture;
+use crate::{CaptureOptions, ScreenCapture};
 
-pub struct ScreenCaptureKit;
+/// The backend carries its recording options — re-read on every grab,
+/// so windows appearing mid-recording are excluded too.
+pub struct ScreenCaptureKit {
+    pub opts: CaptureOptions,
+}
 
 /// Our own on-screen windows — while a recording runs, the RecStop
 /// card, toasts and popups must not land in the video (#125).
-fn own_windows(content: &SCShareableContent) -> Vec<SCWindow> {
-    if !crate::exclude_own() {
+fn own_windows(content: &SCShareableContent, exclude_own: bool) -> Vec<SCWindow> {
+    if !exclude_own {
         return Vec::new();
     }
     let pid = std::process::id() as i32;
@@ -36,7 +40,12 @@ fn own_windows(content: &SCShareableContent) -> Vec<SCWindow> {
 
 /// One display → one CapturedFrame. `shows_cursor` is on for the
 /// recording path — a screencast without a cursor is useless.
-fn grab(display: &SCDisplay, shows_cursor: bool, exclude: &[SCWindow]) -> Result<CapturedFrame> {
+fn grab(
+    display: &SCDisplay,
+    shows_cursor: bool,
+    exclude: &[SCWindow],
+    show_clicks: bool,
+) -> Result<CapturedFrame> {
     let frame = display.frame();
     let filter = SCContentFilter::create()
         .with_display(display)
@@ -71,7 +80,7 @@ fn grab(display: &SCDisplay, shows_cursor: bool, exclude: &[SCWindow]) -> Result
     // #127 — SCK draws a ring at each click while recording. macOS 15+
     // only; on older systems the setter errors and the clip records as
     // before rather than failing.
-    if shows_cursor && crate::show_clicks() {
+    if shows_cursor && show_clicks {
         let _ = config.set_shows_mouse_clicks(true);
     }
     let image =
@@ -109,11 +118,11 @@ impl ScreenCapture for ScreenCaptureKit {
     fn capture_all(&self) -> Result<Vec<CapturedFrame>> {
         ensure_screen_permission()?;
         let content = SCShareableContent::get().context("shareable content")?;
-        let own = own_windows(&content);
+        let own = own_windows(&content, self.opts.exclude_own_windows);
         content
             .displays()
             .iter()
-            .map(|d| grab(d, false, &own))
+            .map(|d| grab(d, false, &own, self.opts.show_clicks))
             .collect()
     }
 
@@ -131,7 +140,12 @@ impl ScreenCapture for ScreenCaptureKit {
                     .unwrap_or(0)
             })
             .context("no display overlaps the selection")?;
-        grab(&display, true, &own_windows(&content))
+        grab(
+            &display,
+            true,
+            &own_windows(&content, self.opts.exclude_own_windows),
+            self.opts.show_clicks,
+        )
     }
 }
 

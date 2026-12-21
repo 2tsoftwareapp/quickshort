@@ -32,12 +32,19 @@ pub(crate) struct Parts {
 
 /// The first grab resolves the target monitor (and fails fast before the
 /// UI shows REC); the worker then polls until `stop` or a capture error.
-pub(crate) fn start(sel: Rect) -> Result<Parts> {
-    crate::begin_excluding_own();
-    let first = match crate::backend()?.capture_monitor(sel) {
+pub(crate) fn start(sel: Rect, opts: crate::CaptureOptions) -> Result<Parts> {
+    // Windows consumes exclusion eagerly via display affinity on the
+    // HWNDs that exist now — per the CaptureOptions docs, a toast
+    // created mid-recording is a known gap.
+    #[cfg(target_os = "windows")]
+    if opts.exclude_own_windows {
+        crate::windows::apply_display_affinity(true);
+    }
+    let first = match crate::backend_with(opts)?.capture_monitor(sel) {
         Ok(f) => f,
         Err(e) => {
-            crate::end_excluding_own();
+            #[cfg(target_os = "windows")]
+            crate::windows::apply_display_affinity(false);
             return Err(e).context("record: first frame");
         }
     };
@@ -49,7 +56,7 @@ pub(crate) fn start(sel: Rect) -> Result<Parts> {
     let handle = std::thread::spawn(move || {
         let _ = tx.send(first.pixels);
         // the trait object isn't Send — build a backend inside the thread
-        let backend = match crate::backend() {
+        let backend = match crate::backend_with(opts) {
             Ok(b) => b,
             Err(e) => {
                 log::warn!("record poll: {e:#}");
@@ -109,8 +116,10 @@ impl PollStream {
 impl Drop for PollStream {
     fn drop(&mut self) {
         self.stop();
-        crate::end_excluding_own();
-        crate::set_show_clicks(false);
+        // restore the default (capture-everything) affinity — harmless
+        // when exclusion was never applied, since off is the default
+        #[cfg(target_os = "windows")]
+        crate::windows::apply_display_affinity(false);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -120,8 +129,8 @@ impl Drop for PollStream {
 /// The first grab resolves the target monitor (and fails fast before the
 /// UI shows REC); the worker then polls until `stop` or a capture error.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn record_start(sel: Rect) -> Result<PollStream> {
-    let p = start(sel)?;
+pub fn record_start(sel: Rect, opts: crate::CaptureOptions) -> Result<PollStream> {
+    let p = start(sel, opts)?;
     Ok(PollStream {
         logical: p.logical,
         scale: p.scale,

@@ -93,8 +93,13 @@ pub enum RecOutcome {
 /// shows a still during the pause.
 pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutcome> {
     let t0 = std::time::Instant::now();
-    qs_capture::set_show_clicks(opts.clicks);
-    let live = qs_capture::record_start(sel)?;
+    let live = qs_capture::record_start(
+        sel,
+        qs_capture::CaptureOptions {
+            exclude_own_windows: true,
+            show_clicks: opts.clicks,
+        },
+    )?;
     let crop = crop_px(sel, live.logical, live.scale);
     let enc = Encoder::spawn(dir, crop.2, crop.3, opts, ctl.cancel.clone())?;
     // Screen+Cam (#128): a `None` cam just means "no webcam reached" —

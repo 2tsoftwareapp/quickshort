@@ -4,51 +4,22 @@
 
 use anyhow::{Context, Result};
 use qs_core::{CapturedFrame, Rect};
-use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Set while a recording wants every Quickshort window out of the
-/// frames (#125). Read by backends that support per-window exclusion
-/// (macOS SCK filter, Windows display affinity); still captures are
-/// unaffected — the flag only lives for the recording's duration.
-static EXCLUDE_OWN_WINDOWS: AtomicBool = AtomicBool::new(false);
-
-// Only macOS reads it per-grab; Windows consumes the flag eagerly via
-// display affinity inside begin_/end_excluding_own.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn exclude_own() -> bool {
-    EXCLUDE_OWN_WINDOWS.load(Ordering::Acquire)
-}
-
-/// Recording start: ask backends to hide our windows from the frames.
-/// Windows applies it eagerly to the HWNDs that exist now (a toast
-/// created mid-recording is a known gap); macOS re-reads the flag on
-/// every grab, so windows appearing later are excluded too.
-pub(crate) fn begin_excluding_own() {
-    EXCLUDE_OWN_WINDOWS.store(true, Ordering::Release);
-    #[cfg(target_os = "windows")]
-    windows::apply_display_affinity(true);
-}
-
-/// Recording end: back to capturing everything.
-pub(crate) fn end_excluding_own() {
-    EXCLUDE_OWN_WINDOWS.store(false, Ordering::Release);
-    #[cfg(target_os = "windows")]
-    windows::apply_display_affinity(false);
-}
-
-/// Whether the running recording wants click highlights drawn (#127).
-/// macOS reads it per grab (SCK `showsMouseClicks`, 15.0+); other
-/// platforms don't have a native equivalent yet and ignore it.
-static SHOW_CLICKS: AtomicBool = AtomicBool::new(false);
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn show_clicks() -> bool {
-    SHOW_CLICKS.load(Ordering::Acquire)
-}
-
-/// Recording streams set/clear this around their lifetime.
-pub fn set_show_clicks(on: bool) {
-    SHOW_CLICKS.store(on, Ordering::Release);
+/// Per-recording capture behavior, threaded explicitly from the caller
+/// into stream creation — the replacement for the hidden globals that
+/// used to couple qs-app to the backends. Each backend applies what its
+/// platform can: macOS re-reads its copy on every grab (windows appearing
+/// mid-recording are excluded too); Windows consumes exclusion eagerly
+/// via display affinity at stream start (a toast created mid-recording
+/// is a known gap); Linux has no native equivalent for either yet and
+/// ignores them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureOptions {
+    /// Keep every Quickshort window out of the frames (#125) — the RecStop
+    /// card, toasts and popups must not land in the video.
+    pub exclude_own_windows: bool,
+    /// Draw a ring at each click while recording (#127) — macOS 15+ only.
+    pub show_clicks: bool,
 }
 
 pub mod bubble;
@@ -115,19 +86,29 @@ pub use linux::live::{record_start, LiveStream};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use poll::{record_start, PollStream};
 
-/// Pick the right backend for the current platform/session.
+/// Pick the right backend for the current platform/session — still
+/// captures use this: default options, nothing excluded.
 pub fn backend() -> Result<Box<dyn ScreenCapture>> {
+    backend_with(CaptureOptions::default())
+}
+
+/// Backend carrying a recording's explicit options. Only macOS reads
+/// them per grab; Windows exclusion is eager (applied at stream start,
+/// not here) and Linux ignores both — see `CaptureOptions`.
+pub fn backend_with(opts: CaptureOptions) -> Result<Box<dyn ScreenCapture>> {
     #[cfg(target_os = "linux")]
     {
+        let _ = opts;
         linux::backend()
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = opts;
         Ok(Box::new(windows::GdiCapture))
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(Box::new(macos::ScreenCaptureKit))
+        Ok(Box::new(macos::ScreenCaptureKit { opts }))
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
@@ -137,15 +118,6 @@ pub fn backend() -> Result<Box<dyn ScreenCapture>> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn exclusion_flag_lives_only_for_the_recording() {
-        assert!(!crate::exclude_own());
-        crate::begin_excluding_own();
-        assert!(crate::exclude_own());
-        crate::end_excluding_own();
-        assert!(!crate::exclude_own());
-    }
-
     /// Live capture — needs Screen Recording permission for the test host:
     /// `cargo test -p qs-capture -- --ignored`
     #[test]

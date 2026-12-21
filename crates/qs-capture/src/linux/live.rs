@@ -60,8 +60,6 @@ impl LiveStream {
 impl Drop for LiveStream {
     fn drop(&mut self) {
         self.stop();
-        crate::end_excluding_own();
-        crate::set_show_clicks(false);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -72,14 +70,16 @@ impl Drop for LiveStream {
 }
 
 /// Screencast of the monitor overlapping `sel` the most.
-pub fn record_start(sel: Rect) -> Result<LiveStream> {
+pub fn record_start(sel: Rect, opts: crate::CaptureOptions) -> Result<LiveStream> {
     match session_kind()? {
+        // the Wayland backends have no native exclusion/click-highlight
+        // equivalent — they ignore `opts` (see CaptureOptions docs)
         SessionKind::Mutter => wayland::record_start(sel),
         SessionKind::Portal => portal::record_start(sel),
         SessionKind::Hyprland | SessionKind::X11 => {
             // X11 has no push frame API — the poll worker doubles as the
             // producer and needs no session teardown.
-            let p = crate::poll::start(sel)?;
+            let p = crate::poll::start(sel, opts)?;
             Ok(LiveStream {
                 logical: p.logical,
                 scale: p.scale,
