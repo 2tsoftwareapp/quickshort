@@ -309,6 +309,236 @@ fn arrow_geometry(a: PointF, b: PointF, w: f32) -> Option<(f32, [PointF; 2])> {
     Some((hl, [wing(1.0), wing(-1.0)]))
 }
 
+/// Shaft + head for all three [`ArrowHead`] styles. `Open` strokes two
+/// wings; `Filled` ends the shaft at the wing base and paints a triangle;
+/// `Curved` bows the shaft through a quadratic Bezier and aligns the head
+/// with the curve's tangent at the tip.
+fn draw_arrow(pm: &mut Pixmap, xf: &Xf, a: PointF, b: PointF, stroke: &Stroke, head: &ArrowHead) {
+    let Some((hl, wings)) = arrow_geometry(a, b, stroke.width) else {
+        return;
+    };
+    match head {
+        ArrowHead::Open => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(a.x, a.y);
+            pb.line_to(b.x, b.y);
+            for w in wings {
+                pb.move_to(b.x, b.y);
+                pb.line_to(w.x, w.y);
+            }
+            if let Some(path) = pb.finish() {
+                stroke_path(pm, xf, &path, stroke, LineJoin::Round);
+            }
+        }
+        ArrowHead::Filled => {
+            let mid = PointF::new((wings[0].x + wings[1].x) / 2.0, (wings[0].y + wings[1].y) / 2.0);
+            let _ = hl;
+            if let Some(path) = poly_path(&[a, mid], false) {
+                stroke_path(pm, xf, &path, stroke, LineJoin::Round);
+            }
+            if let Some(tri) = poly_path(&[b, wings[0], wings[1]], true) {
+                pm.fill_path(
+                    &tri,
+                    &paint(stroke.rgb, stroke.alpha),
+                    FillRule::Winding,
+                    xf.ts(),
+                    None,
+                );
+                stroke_path(pm, xf, &tri, stroke, LineJoin::Round);
+            }
+        }
+        ArrowHead::Curved => {
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len = dx.hypot(dy).max(1.0);
+            // Graceful perpendicular arc control point (22% bow).
+            let bow = (len * 0.22).clamp(14.0, 96.0);
+            let ctrl = PointF::new(
+                (a.x + b.x) * 0.5 - (dy / len) * bow,
+                (a.y + b.y) * 0.5 + (dx / len) * bow,
+            );
+            // Align arrowhead with the Bezier tangent at `b` (ctrl -> b).
+            let Some((_, cw)) = arrow_geometry(ctrl, b, stroke.width) else {
+                return;
+            };
+            let tip_base = PointF::new((cw[0].x + cw[1].x) * 0.5, (cw[0].y + cw[1].y) * 0.5);
+            let mut pb = PathBuilder::new();
+            pb.move_to(a.x, a.y);
+            pb.quad_to(ctrl.x, ctrl.y, tip_base.x, tip_base.y);
+            if let Some(path) = pb.finish() {
+                stroke_path(pm, xf, &path, stroke, LineJoin::Round);
+            }
+            if let Some(tri) = poly_path(&[b, cw[0], cw[1]], true) {
+                pm.fill_path(
+                    &tri,
+                    &paint(stroke.rgb, stroke.alpha),
+                    FillRule::Winding,
+                    xf.ts(),
+                    None,
+                );
+                stroke_path(pm, xf, &tri, stroke, LineJoin::Round);
+            }
+        }
+    }
+}
+
+/// Zoom lens: copies the composite under `rect` scaled by `zoom` from the
+/// lens centre, then strokes the lens outline. Samples a frozen snapshot,
+/// so the lens cannot feed its own pixels back into the source.
+fn draw_magnify(pm: &mut Pixmap, xf: &Xf, rect: &RectF, zoom: f32, shape: &qs_doc::MagnifyShape, stroke: &Stroke) {
+    let r = rect.normalized();
+    let (x0, y0, x1, y1) = (
+        xf.px(r.x).round() as i32,
+        xf.py(r.y).round() as i32,
+        xf.px(r.right()).round() as i32,
+        xf.py(r.bottom()).round() as i32,
+    );
+    if x1 <= x0 || y1 <= y0 { return; }
+    let source = pm.data().to_vec();
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+    let (rx, ry) = ((x1 - x0) as f32 / 2.0, (y1 - y0) as f32 / 2.0);
+    for y in y0.max(0)..y1.min(h) {
+        for x in x0.max(0)..x1.min(w) {
+            if *shape == qs_doc::MagnifyShape::Ellipse {
+                let nx = (x as f32 + 0.5 - cx) / rx;
+                let ny = (y as f32 + 0.5 - cy) / ry;
+                if nx * nx + ny * ny > 1.0 { continue; }
+            }
+            let sx = (cx + (x as f32 + 0.5 - cx) / zoom).floor() as i32;
+            let sy = (cy + (y as f32 + 0.5 - cy) / zoom).floor() as i32;
+            if sx < 0 || sy < 0 || sx >= w || sy >= h { continue; }
+            let si = ((sy * w + sx) * 4) as usize;
+            let di = ((y * w + x) * 4) as usize;
+            pm.data_mut()[di..di + 4].copy_from_slice(&source[si..si + 4]);
+        }
+    }
+    let path = match shape {
+        qs_doc::MagnifyShape::Rect => poly_path(&rrect_poly(*rect, 3.0), true),
+        qs_doc::MagnifyShape::Ellipse => poly_path(&ellipse_poly(*rect), true),
+    };
+    if let Some(path) = path { stroke_path(pm, xf, &path, stroke, LineJoin::Round); }
+}
+
+/// Black overlay over the whole canvas with `rect` punched out;
+/// `blur` feathers the hole outward. Premultiplied: c *= 1 - a.
+fn draw_spotlight(pm: &mut Pixmap, xf: &Xf, rect: &RectF, dim_opacity: f32, blur: f32) {
+    let r = rect.normalized();
+    let (x0, y0) = (xf.px(r.x), xf.py(r.y));
+    let (x1, y1) = (xf.px(r.right()), xf.py(r.bottom()));
+    let feather = (blur * xf.s).max(0.0);
+    let dim = dim_opacity.clamp(0.0, 1.0);
+    let w = pm.width() as usize;
+    for (i, px) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let dx = (x0 - x).max(x - x1).max(0.0);
+        let dy = (y0 - y).max(y - y1).max(0.0);
+        let d = dx.hypot(dy);
+        let hole = if d <= 0.0 { 1.0 } else if feather > 0.0 { (1.0 - d / feather).max(0.0) } else { 0.0 };
+        let a = dim * (1.0 - hole);
+        if a <= 0.0 { continue; }
+        let keep = 1.0 - a;
+        for c in &mut px[..3] { *c = (*c as f32 * keep).round() as u8; }
+        px[3] = (255.0 * a + px[3] as f32 * keep).round().min(255.0) as u8;
+    }
+}
+
+/// Redaction fill or blur over `r` — pixelate / gaussian scramble the
+/// existing canvas pixels; `Solid` paints an opaque dark slab instead.
+fn draw_blur(pm: &mut Pixmap, xf: &Xf, r: &RectF, mode: &BlurMode, strength: f32) {
+    let (x0, y0) = (xf.px(r.x).round() as i32, xf.py(r.y).round() as i32);
+    let (x1, y1) = (xf.px(r.right()).round() as i32, xf.py(r.bottom()).round() as i32);
+    let amount = (strength * xf.s).round().max(2.0) as usize;
+    match mode {
+        BlurMode::Pixelate => pixelate(pm, x0, y0, x1, y1, amount),
+        BlurMode::Gaussian => gaussian(pm, x0, y0, x1, y1, amount),
+        BlurMode::Solid => {
+            if let Some((cx0, cy0, cx1, cy1)) = clip(pm, x0, y0, x1, y1) {
+                let stride = pm.width() as usize * 4;
+                let raw = pm.data_mut();
+                for y in cy0..cy1 {
+                    for x in cx0..cx1 {
+                        let i = y * stride + x * 4;
+                        raw[i..i + 4].copy_from_slice(&[20, 20, 24, 255]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Freehand stroke for pen and highlighter alike — a lone point draws as
+/// a dot (a tap without a drag), two or more as a round-joined polyline.
+fn draw_freehand(pm: &mut Pixmap, xf: &Xf, pts: &[PointF], stroke: &Stroke) {
+    match pts {
+        [] => {}
+        [p] => {
+            if let Some(path) = PathBuilder::from_circle(p.x, p.y, stroke.width / 2.0) {
+                pm.fill_path(
+                    &path,
+                    &paint(stroke.rgb, stroke.alpha),
+                    FillRule::Winding,
+                    xf.ts(),
+                    None,
+                );
+            }
+        }
+        _ => {
+            if let Some(path) = poly_path(pts, false) {
+                stroke_path(pm, xf, &path, stroke, LineJoin::Round);
+            }
+        }
+    }
+}
+
+/// Standalone text, with an optional rounded backing plate inflated
+/// around the laid-out bounds when `fill` is set.
+fn draw_text_object(pm: &mut Pixmap, xf: &Xf, pos: PointF, text: &str, style: &TextStyle, wrap_w: Option<f32>, fill: &Fill) {
+    let lay = text::layout(text, style, wrap_w);
+    if !fill.is_none() {
+        let bg = RectF::new(pos.x, pos.y, lay.width, lay.height).inflate(6.0);
+        if let Some(path) = poly_path(&rrect_poly(bg, 6.0), true) {
+            fill_path(pm, xf, &path, fill);
+        }
+    }
+    draw_text(pm, xf, pos, text, style, &lay);
+}
+
+/// Speech bubble: body+tail outline painted first, then the label
+/// centred inside the body by [`callout_layout`].
+fn draw_callout(pm: &mut Pixmap, xf: &Xf, shape: qs_doc::CalloutShape, body: RectF, tail: PointF, stroke: &Stroke, fill: &Fill, text: &str, style: &TextStyle) {
+    if let Some(path) = poly_path(&callout_poly(shape, body, tail), true) {
+        fill_path(pm, xf, &path, fill);
+        stroke_path(pm, xf, &path, stroke, LineJoin::Miter);
+    }
+    let (pos, lay) = callout_layout(body, text, style);
+    draw_text(pm, xf, pos, text, style, &lay);
+}
+
+/// Numbered step badge: solid circle with the ordinal centred in it.
+/// Digits have no descenders, so the baseline is nudged optically rather
+/// than vertically centred by the layout box.
+fn draw_step(pm: &mut Pixmap, xf: &Xf, center: PointF, radius: f32, rgb: u32, text_rgb: u32, step_no: u32) {
+    if let Some(path) = PathBuilder::from_circle(center.x, center.y, radius) {
+        pm.fill_path(&path, &paint(rgb, 1.0), FillRule::Winding, xf.ts(), None);
+    }
+    let st = TextStyle {
+        px: radius * 1.15,
+        bold: true,
+        rgb: text_rgb,
+        ..Default::default()
+    };
+    let label = step_no.to_string();
+    let lay = text::layout(&label, &st, None);
+    // Digits have no descenders; adjust optical baseline vertically
+    let optical_y_offset = (lay.height * 0.08).round().max(1.0);
+    let pos = PointF::new(
+        center.x - lay.width / 2.0,
+        center.y - lay.height / 2.0 - optical_y_offset,
+    );
+    draw_text(pm, xf, pos, &label, &st, &lay);
+}
+
 /// Final-quality rasterizer for document objects — the sibling of
 /// `qs_overlay::annotate_image`, which bakes the quick-capture path onto a
 /// raw u32 canvas. They are deliberately separate renderers, but shape
@@ -316,100 +546,13 @@ fn arrow_geometry(a: PointF, b: PointF, w: f32) -> Option<(f32, [PointF; 2])> {
 /// change one, check the other.
 fn draw_object(pm: &mut Pixmap, xf: &Xf, kind: &ObjectKind, step_no: u32, snap: &[u8]) {
     match kind {
-        ObjectKind::Pen { pts, stroke } | ObjectKind::Highlighter { pts, stroke } => {
-            match pts.as_slice() {
-                [] => {}
-                [p] => {
-                    if let Some(path) = PathBuilder::from_circle(p.x, p.y, stroke.width / 2.0) {
-                        pm.fill_path(
-                            &path,
-                            &paint(stroke.rgb, stroke.alpha),
-                            FillRule::Winding,
-                            xf.ts(),
-                            None,
-                        );
-                    }
-                }
-                _ => {
-                    if let Some(path) = poly_path(pts, false) {
-                        stroke_path(pm, xf, &path, stroke, LineJoin::Round);
-                    }
-                }
-            }
-        }
+        ObjectKind::Pen { pts, stroke } | ObjectKind::Highlighter { pts, stroke } => draw_freehand(pm, xf, pts, stroke),
         ObjectKind::Line { a, b, stroke } => {
             if let Some(path) = poly_path(&[*a, *b], false) {
                 stroke_path(pm, xf, &path, stroke, LineJoin::Round);
             }
         }
-        ObjectKind::Arrow { a, b, stroke, head } => {
-            let Some((hl, wings)) = arrow_geometry(*a, *b, stroke.width) else {
-                return;
-            };
-            match head {
-                ArrowHead::Open => {
-                    let mut pb = PathBuilder::new();
-                    pb.move_to(a.x, a.y);
-                    pb.line_to(b.x, b.y);
-                    for w in wings {
-                        pb.move_to(b.x, b.y);
-                        pb.line_to(w.x, w.y);
-                    }
-                    if let Some(path) = pb.finish() {
-                        stroke_path(pm, xf, &path, stroke, LineJoin::Round);
-                    }
-                }
-                ArrowHead::Filled => {
-                    let mid = PointF::new((wings[0].x + wings[1].x) / 2.0, (wings[0].y + wings[1].y) / 2.0);
-                    let _ = hl;
-                    if let Some(path) = poly_path(&[*a, mid], false) {
-                        stroke_path(pm, xf, &path, stroke, LineJoin::Round);
-                    }
-                    if let Some(tri) = poly_path(&[*b, wings[0], wings[1]], true) {
-                        pm.fill_path(
-                            &tri,
-                            &paint(stroke.rgb, stroke.alpha),
-                            FillRule::Winding,
-                            xf.ts(),
-                            None,
-                        );
-                        stroke_path(pm, xf, &tri, stroke, LineJoin::Round);
-                    }
-                }
-                ArrowHead::Curved => {
-                    let dx = b.x - a.x;
-                    let dy = b.y - a.y;
-                    let len = dx.hypot(dy).max(1.0);
-                    // Graceful perpendicular arc control point (22% bow).
-                    let bow = (len * 0.22).clamp(14.0, 96.0);
-                    let ctrl = PointF::new(
-                        (a.x + b.x) * 0.5 - (dy / len) * bow,
-                        (a.y + b.y) * 0.5 + (dx / len) * bow,
-                    );
-                    // Align arrowhead with the Bezier tangent at `b` (ctrl -> b).
-                    let Some((_, cw)) = arrow_geometry(ctrl, *b, stroke.width) else {
-                        return;
-                    };
-                    let tip_base = PointF::new((cw[0].x + cw[1].x) * 0.5, (cw[0].y + cw[1].y) * 0.5);
-                    let mut pb = PathBuilder::new();
-                    pb.move_to(a.x, a.y);
-                    pb.quad_to(ctrl.x, ctrl.y, tip_base.x, tip_base.y);
-                    if let Some(path) = pb.finish() {
-                        stroke_path(pm, xf, &path, stroke, LineJoin::Round);
-                    }
-                    if let Some(tri) = poly_path(&[*b, cw[0], cw[1]], true) {
-                        pm.fill_path(
-                            &tri,
-                            &paint(stroke.rgb, stroke.alpha),
-                            FillRule::Winding,
-                            xf.ts(),
-                            None,
-                        );
-                        stroke_path(pm, xf, &tri, stroke, LineJoin::Round);
-                    }
-                }
-            }
-        }
+        ObjectKind::Arrow { a, b, stroke, head } => draw_arrow(pm, xf, *a, *b, stroke, head),
         ObjectKind::Rect { r, stroke, fill, radius } => {
             if let Some(path) = poly_path(&rrect_poly(*r, *radius), true) {
                 fill_path(pm, xf, &path, fill);
@@ -428,125 +571,16 @@ fn draw_object(pm: &mut Pixmap, xf: &Xf, kind: &ObjectKind, step_no: u32, snap: 
                 stroke_path(pm, xf, &path, stroke, LineJoin::Round);
             }
         }
-        ObjectKind::Text { pos, text, style, wrap_w, fill } => {
-            let lay = text::layout(text, style, *wrap_w);
-            if !fill.is_none() {
-                let bg = RectF::new(pos.x, pos.y, lay.width, lay.height).inflate(6.0);
-                if let Some(path) = poly_path(&rrect_poly(bg, 6.0), true) {
-                    fill_path(pm, xf, &path, fill);
-                }
-            }
-            draw_text(pm, xf, *pos, text, style, &lay);
-        }
+        ObjectKind::Text { pos, text, style, wrap_w, fill } => draw_text_object(pm, xf, *pos, text, style, *wrap_w, fill),
         ObjectKind::Callout { shape, body, tail, stroke, fill, text, style } => {
-            if let Some(path) = poly_path(&callout_poly(*shape, *body, *tail), true) {
-                fill_path(pm, xf, &path, fill);
-                stroke_path(pm, xf, &path, stroke, LineJoin::Miter);
-            }
-            let (pos, lay) = callout_layout(*body, text, style);
-            draw_text(pm, xf, pos, text, style, &lay);
+            draw_callout(pm, xf, *shape, *body, *tail, stroke, fill, text, style);
         }
-        ObjectKind::Step { center, radius, rgb, text_rgb } => {
-            if let Some(path) = PathBuilder::from_circle(center.x, center.y, *radius) {
-                pm.fill_path(&path, &paint(*rgb, 1.0), FillRule::Winding, xf.ts(), None);
-            }
-            let st = TextStyle {
-                px: radius * 1.15,
-                bold: true,
-                rgb: *text_rgb,
-                ..Default::default()
-            };
-            let label = step_no.to_string();
-            let lay = text::layout(&label, &st, None);
-            // Digits have no descenders; adjust optical baseline vertically
-            let optical_y_offset = (lay.height * 0.08).round().max(1.0);
-            let pos = PointF::new(
-                center.x - lay.width / 2.0,
-                center.y - lay.height / 2.0 - optical_y_offset,
-            );
-            draw_text(pm, xf, pos, &label, &st, &lay);
-        }
-        ObjectKind::Magnify { rect, zoom, shape, stroke } => {
-            let r = rect.normalized();
-            let (x0, y0, x1, y1) = (
-                xf.px(r.x).round() as i32,
-                xf.py(r.y).round() as i32,
-                xf.px(r.right()).round() as i32,
-                xf.py(r.bottom()).round() as i32,
-            );
-            if x1 <= x0 || y1 <= y0 { return; }
-            // Sample a frozen snapshot of the current composite: the lens itself
-            // cannot feed its own pixels back into the source.
-            let source = pm.data().to_vec();
-            let (w, h) = (pm.width() as i32, pm.height() as i32);
-            let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
-            let (rx, ry) = ((x1 - x0) as f32 / 2.0, (y1 - y0) as f32 / 2.0);
-            for y in y0.max(0)..y1.min(h) {
-                for x in x0.max(0)..x1.min(w) {
-                    if *shape == qs_doc::MagnifyShape::Ellipse {
-                        let nx = (x as f32 + 0.5 - cx) / rx;
-                        let ny = (y as f32 + 0.5 - cy) / ry;
-                        if nx * nx + ny * ny > 1.0 { continue; }
-                    }
-                    let sx = (cx + (x as f32 + 0.5 - cx) / zoom).floor() as i32;
-                    let sy = (cy + (y as f32 + 0.5 - cy) / zoom).floor() as i32;
-                    if sx < 0 || sy < 0 || sx >= w || sy >= h { continue; }
-                    let si = ((sy * w + sx) * 4) as usize;
-                    let di = ((y * w + x) * 4) as usize;
-                    pm.data_mut()[di..di + 4].copy_from_slice(&source[si..si + 4]);
-                }
-            }
-            let path = match shape {
-                qs_doc::MagnifyShape::Rect => poly_path(&rrect_poly(*rect, 3.0), true),
-                qs_doc::MagnifyShape::Ellipse => poly_path(&ellipse_poly(*rect), true),
-            };
-            if let Some(path) = path { stroke_path(pm, xf, &path, stroke, LineJoin::Round); }
-        }
+        ObjectKind::Step { center, radius, rgb, text_rgb } => draw_step(pm, xf, *center, *radius, *rgb, *text_rgb, step_no),
+        ObjectKind::Magnify { rect, zoom, shape, stroke } => draw_magnify(pm, xf, rect, *zoom, shape, stroke),
         ObjectKind::Stamp { rect, kind, rgb } => draw_stamp(pm, xf, rect, *kind, *rgb),
         ObjectKind::Eraser { pts, width } => erase_stroke(pm, xf, pts, *width, snap),
-        ObjectKind::Spotlight { rect, dim_opacity, blur } => {
-            // Black overlay over the whole canvas with `rect` punched out;
-            // `blur` feathers the hole outward. Premultiplied: c *= 1 - a.
-            let r = rect.normalized();
-            let (x0, y0) = (xf.px(r.x), xf.py(r.y));
-            let (x1, y1) = (xf.px(r.right()), xf.py(r.bottom()));
-            let feather = (blur * xf.s).max(0.0);
-            let dim = dim_opacity.clamp(0.0, 1.0);
-            let w = pm.width() as usize;
-            for (i, px) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
-                let dx = (x0 - x).max(x - x1).max(0.0);
-                let dy = (y0 - y).max(y - y1).max(0.0);
-                let d = dx.hypot(dy);
-                let hole = if d <= 0.0 { 1.0 } else if feather > 0.0 { (1.0 - d / feather).max(0.0) } else { 0.0 };
-                let a = dim * (1.0 - hole);
-                if a <= 0.0 { continue; }
-                let keep = 1.0 - a;
-                for c in &mut px[..3] { *c = (*c as f32 * keep).round() as u8; }
-                px[3] = (255.0 * a + px[3] as f32 * keep).round().min(255.0) as u8;
-            }
-        }
-        ObjectKind::Blur { r, mode, strength } => {
-            let (x0, y0) = (xf.px(r.x).round() as i32, xf.py(r.y).round() as i32);
-            let (x1, y1) = (xf.px(r.right()).round() as i32, xf.py(r.bottom()).round() as i32);
-            let amount = (strength * xf.s).round().max(2.0) as usize;
-            match mode {
-                BlurMode::Pixelate => pixelate(pm, x0, y0, x1, y1, amount),
-                BlurMode::Gaussian => gaussian(pm, x0, y0, x1, y1, amount),
-                BlurMode::Solid => {
-                    if let Some((cx0, cy0, cx1, cy1)) = clip(pm, x0, y0, x1, y1) {
-                        let stride = pm.width() as usize * 4;
-                        let raw = pm.data_mut();
-                        for y in cy0..cy1 {
-                            for x in cx0..cx1 {
-                                let i = y * stride + x * 4;
-                                raw[i..i + 4].copy_from_slice(&[20, 20, 24, 255]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        ObjectKind::Spotlight { rect, dim_opacity, blur } => draw_spotlight(pm, xf, rect, *dim_opacity, *blur),
+        ObjectKind::Blur { r, mode, strength } => draw_blur(pm, xf, r, mode, *strength),
         ObjectKind::Fill { seed, rgb, tolerance } => {
             let (sx, sy) = (xf.px(seed.x).round() as i32, xf.py(seed.y).round() as i32);
             flood_fill(pm, sx, sy, *rgb, *tolerance);
