@@ -46,6 +46,41 @@ pub enum Item {
     More,
 }
 
+/// Lucide icon geometry for a tool glyph — the overlay's copy of the
+/// tool→icon mapping (the editor keeps its own in `qs_editor::icons`;
+/// both matches are total, so a new `Tool` variant fails to compile in
+/// both places until each surface picks its glyph). `Step` returns an
+/// empty path: its numbered badge is drawn procedurally (circle + digit),
+/// not an icon path.
+pub fn tool_icon(tool: Tool) -> &'static [qs_icons::StrokePath] {
+    match tool {
+        Tool::Select => qs_icons::MOUSE_POINTER_2,
+        Tool::Pen => qs_icons::PENCIL,
+        Tool::Fill => qs_icons::PAINT_BUCKET,
+        Tool::SmartMove => qs_icons::MOVE,
+        Tool::Highlighter => qs_icons::HIGHLIGHTER,
+        Tool::Arrow => qs_icons::ARROW_UP_RIGHT,
+        Tool::Line => qs_icons::LINE,
+        Tool::Rect => qs_icons::SQUARE,
+        Tool::Ellipse => qs_icons::CIRCLE,
+        Tool::Eraser => qs_icons::ERASER,
+        Tool::Stamp => qs_icons::STAMP,
+        Tool::Spotlight => qs_icons::SUN,
+        Tool::Magnify => qs_icons::ZOOM_IN,
+        Tool::Text => qs_icons::TYPE,
+        Tool::Callout => qs_icons::MESSAGE_SQUARE,
+        Tool::Step => &[],
+        Tool::Blur => qs_icons::PLUS,
+        Tool::Crop => qs_icons::CROP,
+        Tool::Cutout => qs_icons::SCISSORS,
+        Tool::SelectRegion => qs_icons::SQUARE_DASHED,
+        Tool::Triangle => qs_icons::TRIANGLE,
+        Tool::Diamond => qs_icons::DIAMOND,
+        Tool::Star => qs_icons::STAR,
+        Tool::Hexagon => qs_icons::HEXAGON,
+    }
+}
+
 /// Letter that arms the tool — the editor's letters (`Tool::key`) except
 /// where they collide with this toolbar's own action keys: S/C/E are
 /// Save/Copy/Edit here, so Step takes 'n' instead of 's'.
@@ -118,8 +153,8 @@ const GAP: f64 = qs_theme::space::XS; // 4px grid between buttons
 const PAD: f64 = 6.0; // dock inner padding
 const EDGE_GAP: f64 = qs_theme::space::SM; // 8px between selection edge and dock
 const STROKE: f64 = 1.6; // SF-Symbol-weight icon stroke, logical px
-// macOS 26 HUD: round buttons in a dock whose corners are concentric with
-// them (button radius + dock padding), so a one-row dock reads as a capsule.
+                         // macOS 26 HUD: round buttons in a dock whose corners are concentric with
+                         // them (button radius + dock padding), so a one-row dock reads as a capsule.
 const BTN_RAD: f64 = R;
 const DOCK_RAD: f64 = R + PAD;
 
@@ -296,7 +331,15 @@ impl Toolbar {
     }
 
     /// Paint unified Liquid Glass dock + buttons into the physical surface.
-    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, alpha: f64) {
+    pub fn paint(
+        &self,
+        buf: &mut [u32],
+        sw: usize,
+        sh: usize,
+        vrect: Rect,
+        scale: f64,
+        alpha: f64,
+    ) {
         let dock_x = self.rect.x as f64 - vrect.x as f64;
         let dock_y = self.rect.y as f64 - vrect.y as f64;
         let dock_w = self.rect.w as f64;
@@ -454,7 +497,12 @@ pub fn paint_hint(
         bw.round() as u32,
         bh.round() as u32,
     );
-    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let (fx, fy, fw, fh) = (
+        (r.x - vrect.x) as f64,
+        (r.y - vrect.y) as f64,
+        r.w as f64,
+        r.h as f64,
+    );
     let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
     let mut cv = Canvas::new(buf, sw, sh, scale);
     cv.alpha = alpha;
@@ -481,7 +529,12 @@ pub fn paint_badge(
     let x = at.x.min(vrect.right() - bw - 4).max(vrect.x + 4);
     let y = at.y.min(vrect.bottom() - bh - 4).max(vrect.y + 4);
     let r = Rect::new(x, y, bw as u32, bh as u32);
-    let (fx, fy, fw, fh) = ((r.x - vrect.x) as f64, (r.y - vrect.y) as f64, r.w as f64, r.h as f64);
+    let (fx, fy, fw, fh) = (
+        (r.x - vrect.x) as f64,
+        (r.y - vrect.y) as f64,
+        r.w as f64,
+        r.h as f64,
+    );
     let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
     let mut cv = Canvas::new(buf, sw, sh, scale);
     cv.alpha = alpha;
@@ -540,7 +593,10 @@ impl SizeBar {
             } else {
                 format!("{w}\u{2579}\u{d7}{h}")
             };
-            items.push((SegKind::Current, format!("{text}   Enter applies, Esc cancels")));
+            items.push((
+                SegKind::Current,
+                format!("{text}   Enter applies, Esc cancels"),
+            ));
         } else {
             items.push((SegKind::Current, format!("{}\u{d7}{}", sel.w, sel.h)));
             let mut sizes: Vec<(i32, i32)> = PRESETS.to_vec();
@@ -565,9 +621,10 @@ impl SizeBar {
             .collect();
         let total = widths.iter().sum::<f64>() + SB_GAP * (widths.len() as f64 - 1.0).max(0.0);
         let cx = sel.x as f64 + sel.w as f64 * 0.5;
-        let x0 = (cx - total * 0.5)
-            .round()
-            .clamp(mr.x as f64 + 4.0, (mr.right() as f64 - total - 4.0).max(mr.x as f64 + 4.0));
+        let x0 = (cx - total * 0.5).round().clamp(
+            mr.x as f64 + 4.0,
+            (mr.right() as f64 - total - 4.0).max(mr.x as f64 + 4.0),
+        );
         // above the selection, flipping inside its top edge when the
         // monitor leaves no room
         let y = if sel.y as f64 - SB_EDGE - SB_H >= mr.y as f64 {
@@ -578,7 +635,11 @@ impl SizeBar {
         let mut segs = Vec::new();
         let mut x = x0;
         for ((kind, text), w) in items.into_iter().zip(widths) {
-            segs.push((kind, Rect::new(x as i32, y as i32, w as u32, SB_H as u32), text));
+            segs.push((
+                kind,
+                Rect::new(x as i32, y as i32, w as u32, SB_H as u32),
+                text,
+            ));
             x += w + SB_GAP;
         }
         Self {
@@ -590,9 +651,9 @@ impl SizeBar {
 
     /// Segment index at `p` — drives both hit testing and hover.
     pub fn seg_at(&self, p: Point) -> Option<usize> {
-        self.segs.iter().position(|(_, r, _)| {
-            p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
-        })
+        self.segs
+            .iter()
+            .position(|(_, r, _)| p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom())
     }
 
     /// Clickable segment at `p` — the size readout itself is inert.
@@ -607,8 +668,19 @@ impl SizeBar {
         p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
     }
 
-    pub fn paint(&self, buf: &mut [u32], sw: usize, sh: usize, vrect: Rect, scale: f64, alpha: f64) {
-        let (fx, fy) = ((self.rect.x - vrect.x) as f64, (self.rect.y - vrect.y) as f64);
+    pub fn paint(
+        &self,
+        buf: &mut [u32],
+        sw: usize,
+        sh: usize,
+        vrect: Rect,
+        scale: f64,
+        alpha: f64,
+    ) {
+        let (fx, fy) = (
+            (self.rect.x - vrect.x) as f64,
+            (self.rect.y - vrect.y) as f64,
+        );
         let (fw, fh) = (self.rect.w as f64, self.rect.h as f64);
         let frost = capture_frost(buf, sw, sh, (fx, fy, fw, fh), scale);
         let mut cv = Canvas::new(buf, sw, sh, scale);
@@ -628,7 +700,15 @@ impl SizeBar {
                     for px in x0..x1 {
                         let lx = (px as f64 + 0.5) / scale;
                         let ly = (py as f64 + 0.5) / scale;
-                        let d = rrect_sdf(lx, ly, hx + hw * 0.5, hy + hh * 0.5, hw * 0.5, hh * 0.5, 8.0);
+                        let d = rrect_sdf(
+                            lx,
+                            ly,
+                            hx + hw * 0.5,
+                            hy + hh * 0.5,
+                            hw * 0.5,
+                            hh * 0.5,
+                            8.0,
+                        );
                         let cov = fill_cov(d, scale);
                         if cov > 0.0 {
                             cv.blend(px, py, p.control, cov * 0.8);
@@ -868,7 +948,7 @@ fn draw_icon(
     // glyphs. Step's badge, the option swatches and the capture actions
     // keep bespoke shapes below.
     let paths: &[qs_icons::StrokePath] = match item {
-        Item::Tool(t) => t.icon(),
+        Item::Tool(t) => tool_icon(t),
         Item::Undo => qs_icons::UNDO_2,
         Item::Redo => qs_icons::REDO_2,
         Item::Act(Action::Copy) => qs_icons::COPY,
@@ -915,7 +995,11 @@ fn draw_icon(
             let cov = sample_mask_box(m, n, u, v, half);
             // Gentle gamma lift keeps 1px strokes crisp against both light and
             // accent-blue pills without blooming.
-            let a = if cov > 0.0 { cov.powf(0.85) * fg_a } else { 0.0 };
+            let a = if cov > 0.0 {
+                cov.powf(0.85) * fg_a
+            } else {
+                0.0
+            };
             if a > 0.0 {
                 cv.blend(x, y, fg_col, a);
             }
@@ -1106,7 +1190,6 @@ mod tests {
         }
     }
 
-
     fn bounds() -> Rect {
         Rect::new(0, 0, 1920, 1080)
     }
@@ -1152,7 +1235,10 @@ mod tests {
         let mr = Rect::new(0, 0, 1920, 1080);
         let sel = Rect::new(400, 400, 800, 600);
         let sb = SizeBar::layout(sel, mr, None, None);
-        assert!(sb.rect.y + sb.rect.h as i32 <= sel.y, "bar above the selection");
+        assert!(
+            sb.rect.y + sb.rect.h as i32 <= sel.y,
+            "bar above the selection"
+        );
         assert!(sb.rect.x >= mr.x);
         assert!(sb.rect.right() <= mr.right());
         // idle segments: current + 4 presets + custom
@@ -1164,7 +1250,10 @@ mod tests {
         let mr = Rect::new(0, 0, 1920, 1080);
         let sel = Rect::new(400, 0, 800, 600);
         let sb = SizeBar::layout(sel, mr, None, None);
-        assert!(sb.rect.y >= sel.y, "no room above: bar inside the selection");
+        assert!(
+            sb.rect.y >= sel.y,
+            "no room above: bar inside the selection"
+        );
     }
 
     #[test]
@@ -1195,7 +1284,10 @@ mod tests {
         // a size that is not a preset: appended as a segment
         let sb = SizeBar::layout(sel, mr, None, Some((640, 480)));
         assert_eq!(sb.segs.len(), 7);
-        assert!(sb.segs.iter().any(|(k, _, _)| *k == SegKind::Size(640, 480)));
+        assert!(sb
+            .segs
+            .iter()
+            .any(|(k, _, _)| *k == SegKind::Size(640, 480)));
         // a size that IS a preset: not duplicated
         let sb = SizeBar::layout(sel, mr, None, Some((1280, 720)));
         assert_eq!(sb.segs.len(), 6);
@@ -1203,11 +1295,9 @@ mod tests {
         let inp = ("128".to_string(), "72".to_string(), true);
         let sb = SizeBar::layout(sel, mr, Some(&inp), None);
         assert_eq!(sb.segs.len(), 1);
-        assert!(sb.hit(Point::new(
-            sb.segs[0].1.x + 2,
-            sb.segs[0].1.y + 2
-        ))
-        .is_none());
+        assert!(sb
+            .hit(Point::new(sb.segs[0].1.x + 2, sb.segs[0].1.y + 2))
+            .is_none());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! The drawing-tool model shared by every surface: the overlay's floating
-//! dock and the editor's palette arm the same enum, so a tool's key, label,
-//! icon and drag gesture are defined exactly once.
+//! dock and the editor's palette arm the same enum, so a tool's key, label
+//! and drag gesture are defined exactly once. Icon geometry is presentation:
+//! each paint adapter (`qs-overlay::toolbar`, `qs-editor::icons`) owns its
+//! tool→glyph mapping — the document model does not know it is drawn.
 
 use crate::draft::Gesture;
 
@@ -134,38 +136,6 @@ impl Tool {
     /// and shortcut hints.
     pub fn tooltip(self) -> String {
         format!("{} ({})", self.label(), self.key().to_ascii_uppercase())
-    }
-
-    /// Lucide icon geometry for this tool — shared so every surface draws
-    /// the same glyph. `Step` returns an empty path: its numbered badge is
-    /// drawn procedurally (circle + digit), not an icon path.
-    pub fn icon(self) -> &'static [qs_icons::StrokePath] {
-        match self {
-            Tool::Select => qs_icons::MOUSE_POINTER_2,
-            Tool::Pen => qs_icons::PENCIL,
-            Tool::Fill => qs_icons::PAINT_BUCKET,
-            Tool::SmartMove => qs_icons::MOVE,
-            Tool::Highlighter => qs_icons::HIGHLIGHTER,
-            Tool::Arrow => qs_icons::ARROW_UP_RIGHT,
-            Tool::Line => qs_icons::LINE,
-            Tool::Rect => qs_icons::SQUARE,
-            Tool::Ellipse => qs_icons::CIRCLE,
-            Tool::Eraser => qs_icons::ERASER,
-            Tool::Stamp => qs_icons::STAMP,
-            Tool::Spotlight => qs_icons::SUN,
-            Tool::Magnify => qs_icons::ZOOM_IN,
-            Tool::Text => qs_icons::TYPE,
-            Tool::Callout => qs_icons::MESSAGE_SQUARE,
-            Tool::Step => &[],
-            Tool::Blur => qs_icons::PLUS,
-            Tool::Crop => qs_icons::CROP,
-            Tool::Cutout => qs_icons::SCISSORS,
-            Tool::SelectRegion => qs_icons::SQUARE_DASHED,
-            Tool::Triangle => qs_icons::TRIANGLE,
-            Tool::Diamond => qs_icons::DIAMOND,
-            Tool::Star => qs_icons::STAR,
-            Tool::Hexagon => qs_icons::HEXAGON,
-        }
     }
 
     /// The drag gesture this tool drives on the canvas, if any — the shared
