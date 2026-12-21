@@ -10,8 +10,8 @@ use qs_core::{Point, Rect};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Palette for drawing tools — the shared annotation palette (same values
-/// as `qs_doc::PALETTE`; the parity test keeps them equal).
+/// Palette for drawing tools — the shared annotation palette, single-sourced
+/// in `qs-theme` (`qs_doc::PALETTE` is the same constant).
 pub const PALETTE: [u32; 8] = qs_theme::ANNOTATION;
 
 /// Stroke widths S/M/L, marker widths S/M/L, text presets and pixelate /
@@ -67,7 +67,11 @@ pub enum Annotation {
         rgb: u32,
     },
     /// Numbered badge centred on `c`.
-    Step { c: Point, n: u32, rgb: u32 },
+    Step {
+        c: Point,
+        n: u32,
+        rgb: u32,
+    },
 }
 
 impl Annotation {
@@ -319,8 +323,8 @@ impl Annotation {
             let r = STEP_R as f64 * scale;
             for py in (cy - r - 2.0) as i32..=(cy + r + 2.0) as i32 {
                 for px in (cx - r - 2.0) as i32..=(cx + r + 2.0) as i32 {
-                    let d = (px as f64 + 0.5 - cx).hypot(py as f64 + 0.5 - cy) / scale
-                        - STEP_R as f64;
+                    let d =
+                        (px as f64 + 0.5 - cx).hypot(py as f64 + 0.5 - cy) / scale - STEP_R as f64;
                     let a = crate::sdf::fill_cov(d, scale);
                     if a > 0.0 {
                         t.blend(px, py, *rgb, a);
@@ -333,7 +337,16 @@ impl Annotation {
                 (c.x as f64 - w / 2.0).round() as i32,
                 (c.y as f64 - h / 2.0).round() as i32,
             );
-            render_text(t, pos, &label, STEP_PX, true, qs_theme::best_text(*rgb), vrect, scale);
+            render_text(
+                t,
+                pos,
+                &label,
+                STEP_PX,
+                true,
+                qs_theme::best_text(*rgb),
+                vrect,
+                scale,
+            );
             return;
         }
         if let Self::Text {
@@ -617,13 +630,17 @@ fn with_font<T>(_px: f64, bold: bool, f: impl FnOnce(&FontVec) -> T) -> T {
     static BOLD: OnceLock<FontVec> = OnceLock::new();
     let font = if bold {
         BOLD.get_or_init(|| {
-            FontVec::try_from_vec(include_bytes!("../../qs-render/fonts/BeVietnamPro-Bold.ttf").to_vec())
-                .expect("bundled BeVietnamPro-Bold.ttf must parse")
+            FontVec::try_from_vec(
+                include_bytes!("../../qs-render/fonts/BeVietnamPro-Bold.ttf").to_vec(),
+            )
+            .expect("bundled BeVietnamPro-Bold.ttf must parse")
         })
     } else {
         REG.get_or_init(|| {
-            FontVec::try_from_vec(include_bytes!("../../qs-render/fonts/BeVietnamPro-Regular.ttf").to_vec())
-                .expect("bundled BeVietnamPro-Regular.ttf must parse")
+            FontVec::try_from_vec(
+                include_bytes!("../../qs-render/fonts/BeVietnamPro-Regular.ttf").to_vec(),
+            )
+            .expect("bundled BeVietnamPro-Regular.ttf must parse")
         })
     };
     f(font)
@@ -704,7 +721,11 @@ pub fn render_text_tnum(
         for c in text.chars() {
             let id = s.glyph_id(c);
             let adv = s.h_advance(id);
-            let lead = if c.is_ascii_digit() { (cell - adv) * 0.5 } else { 0.0 };
+            let lead = if c.is_ascii_digit() {
+                (cell - adv) * 0.5
+            } else {
+                0.0
+            };
             pen.x += lead;
             if let Some(og) = f.outline_glyph(id.with_scale_and_position((px * scale) as f32, pen))
             {

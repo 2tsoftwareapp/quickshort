@@ -31,11 +31,9 @@ use serde::{Deserialize, Serialize};
 /// [`Document::migrate`] when the schema changes incompatibly.
 pub const DOC_VERSION: u32 = 4;
 
-/// Annotation palette — must equal `qs_theme::ANNOTATION` (the qs-render
-/// parity test asserts it).
-pub const PALETTE: [u32; 8] = [
-    0xFF3B30, 0xFF9500, 0xFFCC00, 0x34C759, 0x007AFF, 0xAF52DE, 0xFFFFFF, 0x1C1E24,
-];
+/// Annotation palette — single-sourced in `qs-theme` so the document model,
+/// the overlay and the editor chrome cannot drift apart.
+pub const PALETTE: [u32; 8] = qs_theme::ANNOTATION;
 /// Stroke widths S/M/L and highlighter widths S/M/L, logical px.
 pub const SIZES: [f32; 3] = [2.0, 3.6, 6.0];
 pub const MARKER_SIZES: [f32; 3] = [6.0, 9.5, 14.0];
