@@ -1240,7 +1240,11 @@ impl Session {
             tb.hover = None;
         }
         self.dirty = true;
-        self.wins[i].win.set_cursor(self.cursor_icon());
+        // `get` not indexing: a headless session has no windows, and the
+        // state machine must not require one — the icon is cosmetic
+        if let Some(w) = self.wins.get(i) {
+            w.win.set_cursor(self.cursor_icon());
+        }
     }
 
     /// Pointer shape for the current zone: toolbar button beats annotation
@@ -2162,27 +2166,11 @@ impl Session {
         }
     }
 
-    /// Pointer moved over window `i` (position in its physical px) — tracks the
-    /// virtual cursor, feeds the pre-selection loupe, drags grabbed annotations
-    /// and in-progress strokes, and hovers the toolbar/sizebar.
-    fn on_cursor_moved(&mut self, i: usize, position: PhysicalPosition<f64>) {
-        // position is physical px; virtual coords are logical
-        let v = self.wins[i].vrect;
-        let l = PhysicalPoint::new(position.x, position.y)
-            .to_logical(&MonitorScale::new(self.wins[i].win.scale_factor()));
-        self.cursor = Point::new(v.x + l.x, v.y + l.y);
-        // before a selection the loupe follows the pointer: repaint
-        // the monitor it is on, and the one it just left
-        let prev = self.hover_px.map(|h| h.0);
-        self.hover_px = Some((i, position.x, position.y));
-        if self.sel.is_none() && self.anchor.is_none() {
-            self.wins[i].win.request_redraw();
-            if let Some(p) = prev.filter(|&p| p != i) {
-                if let Some(w) = self.wins.get(p) {
-                    w.win.request_redraw();
-                }
-            }
-        }
+    /// Drag motion for the active gesture — grabbed annotations ride the
+    /// pointer with incremental integer deltas (no drift, no per-frame
+    /// clone of `before`); in-progress strokes feed the draft machine.
+    /// Pure over session state: headless tests drive this directly.
+    fn drag_motion(&mut self) {
         if let Some(g) = &mut self.grabbed {
             // incremental integer delta — no drift, no per-frame
             // clone of `before`
@@ -2222,6 +2210,32 @@ impl Session {
                 }
             }
             self.dirty = true;
+        }
+    }
+
+    /// Pointer moved over window `i` (position in its physical px) — tracks the
+    /// virtual cursor, feeds the pre-selection loupe, drags grabbed annotations
+    /// and in-progress strokes, and hovers the toolbar/sizebar.
+    fn on_cursor_moved(&mut self, i: usize, position: PhysicalPosition<f64>) {
+        // position is physical px; virtual coords are logical
+        let v = self.wins[i].vrect;
+        let l = PhysicalPoint::new(position.x, position.y)
+            .to_logical(&MonitorScale::new(self.wins[i].win.scale_factor()));
+        self.cursor = Point::new(v.x + l.x, v.y + l.y);
+        // before a selection the loupe follows the pointer: repaint
+        // the monitor it is on, and the one it just left
+        let prev = self.hover_px.map(|h| h.0);
+        self.hover_px = Some((i, position.x, position.y));
+        if self.sel.is_none() && self.anchor.is_none() {
+            self.wins[i].win.request_redraw();
+            if let Some(p) = prev.filter(|&p| p != i) {
+                if let Some(w) = self.wins.get(p) {
+                    w.win.request_redraw();
+                }
+            }
+        }
+        if self.grabbed.is_some() || self.anchor.is_some() || self.active.is_some() {
+            self.drag_motion();
         } else if let Some(tb) = &mut self.toolbar {
             let h = tb.hit(self.cursor);
             if h != tb.hover {
@@ -2779,5 +2793,238 @@ mod tests {
         assert_eq!(ly, 390 - 20 - side - 40 + side);
         // nothing was drawn right of or below the pointer
         assert!(buf[395 * sw + 395] == 0);
+    }
+    // ---- headless interaction-machine tests (R1 slice 3) ----
+    // The input state machine (on_mouse_input / editing / undo) never
+    // touches windows, so a Session with `wins: vec![]` is fully
+    // driveable from tests — no event loop, no monitor, no GPU.
+
+    fn headless() -> Session {
+        let mut s = Session::default_state();
+        // a non-empty bounds gives sel_monitor a sane fallback rect
+        s.bounds = Rect::new(0, 0, 1920, 1080);
+        s
+    }
+
+    fn press(s: &mut Session, x: i32, y: i32) {
+        s.cursor = Point::new(x, y);
+        s.on_mouse_input(0, ElementState::Pressed);
+    }
+
+    fn release(s: &mut Session, x: i32, y: i32) {
+        s.cursor = Point::new(x, y);
+        s.on_mouse_input(0, ElementState::Released);
+    }
+
+    fn drag(s: &mut Session, x0: i32, y0: i32, x1: i32, y1: i32) {
+        press(s, x0, y0);
+        release(s, x1, y1);
+    }
+
+    #[test]
+    fn drag_of_min_size_enters_toolbar_phase() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 200, 200);
+        assert_eq!(s.sel, Some(Rect::new(100, 100, 100, 100)));
+        assert!(s.toolbar.is_some());
+        assert!(!s.done);
+    }
+
+    #[test]
+    fn step_badges_commit_on_click_and_count_up() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        // a click well inside the selection, away from the chrome edges
+        drag(&mut s, 200, 200, 200, 200);
+        assert_eq!(s.annots.len(), 1);
+        assert!(matches!(s.annots[0], Annotation::Step { n: 1, .. }));
+        drag(&mut s, 250, 250, 250, 250);
+        assert_eq!(s.annots.len(), 2);
+        assert!(matches!(s.annots[1], Annotation::Step { n: 2, .. }));
+    }
+
+    #[test]
+    fn pen_stroke_with_real_motion_commits() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Pen);
+        press(&mut s, 200, 200);
+        for (x, y) in [(210, 205), (220, 210), (230, 220)] {
+            s.cursor = Point::new(x, y);
+            s.drag_motion();
+        }
+        release(&mut s, 230, 220);
+        assert_eq!(s.annots.len(), 1);
+        match &s.annots[0] {
+            Annotation::Pen { pts, .. } => assert!(pts.len() >= 2),
+            _ => panic!("expected pen stroke"),
+        }
+        assert_eq!(s.ops.len(), 1);
+    }
+
+    #[test]
+    fn degenerate_pen_stroke_is_dropped_on_commit() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Pen);
+        // no motion between press and release — a zero-length stroke
+        // is noise, not ink: the commit must reject it
+        drag(&mut s, 200, 200, 200, 200);
+        assert!(s.annots.is_empty());
+        assert!(s.ops.is_empty());
+    }
+
+    #[test]
+    fn undo_pops_add_and_redo_replays_it() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        drag(&mut s, 200, 200, 200, 200);
+        assert_eq!(s.annots.len(), 1);
+        s.undo();
+        assert!(s.annots.is_empty());
+        assert_eq!(s.redo.len(), 1);
+        s.redo();
+        assert_eq!(s.annots.len(), 1);
+        assert!(matches!(s.annots[0], Annotation::Step { n: 1, .. }));
+        // redo re-applied as a fresh op — undo history stays consistent
+        assert_eq!(s.ops.len(), 1);
+    }
+
+    #[test]
+    fn a_fresh_edit_invalidates_the_redo_stack() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        drag(&mut s, 200, 200, 200, 200);
+        s.undo();
+        assert_eq!(s.redo.len(), 1);
+        drag(&mut s, 250, 250, 250, 250);
+        assert!(s.redo.is_empty());
+    }
+
+    #[test]
+    fn dragging_an_annotation_records_a_move_op() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        drag(&mut s, 200, 200, 200, 200);
+        s.tool = None;
+        // grab the badge at its centre and drag it 30px right/down —
+        // the motion itself goes through drag_motion exactly like the
+        // production cursor_moved path drives it
+        press(&mut s, 200, 200);
+        assert!(s.grabbed.is_some());
+        // it leaves `annots` while dragged so the preview path owns it
+        assert!(s.annots.is_empty());
+        s.cursor = Point::new(230, 230);
+        s.drag_motion();
+        release(&mut s, 230, 230);
+        assert_eq!(s.annots.len(), 1);
+        match &s.annots[0] {
+            Annotation::Step { c, .. } => assert_eq!(*c, Point::new(230, 230)),
+            _ => panic!("expected step"),
+        }
+        assert!(matches!(s.ops.last(), Some(Op::Move { .. })));
+    }
+
+    #[test]
+    fn a_bare_click_on_an_annotation_selects_without_a_move_op() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        drag(&mut s, 200, 200, 200, 200);
+        s.tool = None;
+        let ops_before = s.ops.len();
+        drag(&mut s, 200, 200, 200, 200);
+        assert_eq!(s.selected, Some(0));
+        assert_eq!(s.ops.len(), ops_before, "bare click must not record ops");
+    }
+
+    #[test]
+    fn undo_is_blocked_while_an_annotation_is_grabbed() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Step);
+        drag(&mut s, 200, 200, 200, 200);
+        s.tool = None;
+        press(&mut s, 200, 200);
+        // mid-drag the op indexes into `annots` would desync — the
+        // undo must refuse rather than corrupt the log
+        s.undo();
+        release(&mut s, 200, 200);
+        assert_eq!(s.annots.len(), 1);
+    }
+
+    #[test]
+    fn text_editing_is_unicode_safe_end_to_end() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Text);
+        press(&mut s, 200, 200);
+        assert!(matches!(s.active, Some(Annotation::Text { .. })));
+        s.edit_insert("việt");
+        s.edit_insert(" nam");
+        if let Some(Annotation::Text { text, .. }) = &s.active {
+            assert_eq!(text, "việt nam");
+        } else {
+            panic!("text draft lost");
+        }
+        // caret sits at end; backspace eats a whole char, never half of 'ệ'
+        s.caret = 5; // after 'ệ' (v,i,ệ = bytes 0,1,2..5)
+        s.edit_backspace();
+        if let Some(Annotation::Text { text, .. }) = &s.active {
+            assert_eq!(text, "vit nam");
+        } else {
+            panic!("text draft lost");
+        }
+        assert_eq!(s.caret, 2);
+    }
+
+    #[test]
+    fn selected_text_is_replaced_as_a_whole() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Text);
+        press(&mut s, 200, 200);
+        s.edit_insert("hello");
+        s.edit_select_all();
+        s.edit_insert("bye");
+        if let Some(Annotation::Text { text, .. }) = &s.active {
+            assert_eq!(text, "bye");
+        } else {
+            panic!("text draft lost");
+        }
+    }
+
+    #[test]
+    fn empty_text_drops_on_commit_but_real_text_stays() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        s.tool = Some(Tool::Text);
+        press(&mut s, 200, 200);
+        // whitespace-only drafts are noise — committing must drop them
+        s.edit_insert("   ");
+        s.commit_annot();
+        assert!(s.annots.is_empty());
+        // a second draft with real content survives the same path
+        s.begin_annot(Tool::Text, Point::new(200, 200));
+        s.edit_insert("note");
+        s.commit_annot();
+        assert_eq!(s.annots.len(), 1);
+    }
+
+    #[test]
+    fn clicking_outside_chrome_restarts_the_selection() {
+        let mut s = headless();
+        drag(&mut s, 100, 100, 400, 400);
+        assert!(s.toolbar.is_some());
+        // a press far outside the selection wipes the phase and re-anchors
+        press(&mut s, 900, 900);
+        assert!(s.toolbar.is_none());
+        assert!(s.sel.is_none());
+        assert!(s.annots.is_empty());
+        assert_eq!(s.anchor, Some(Point::new(900, 900)));
     }
 }
