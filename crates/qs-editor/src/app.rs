@@ -680,14 +680,14 @@ Self {
             // the copy holds the base image before any redaction — keep
             // it owner-only like the other sensitive files
             if let Some(d) = slot.parent() {
-                let _ = qs_core::fs::ensure_private_dir(d);
+                let _ = qs_platform::fs::ensure_private_dir(d);
             }
             // base.png only needs re-encoding when the base was replaced
             // (load/flatten/filmstrip swap); between those the recovery
             // copy refreshes just its doc.json sidecar.
             if autosaved_base.load(Ordering::Acquire) != base_seq {
                 if qsdoc::write(&slot, &doc, &base, None).is_ok() {
-                    let _ = qs_core::fs::restrict_file(&slot);
+                    let _ = qs_platform::fs::restrict_file(&slot);
                     autosaved_base.store(base_seq, Ordering::Release);
                     let _ = std::fs::remove_file(recovery::doc_sidecar(&slot));
                 }
@@ -854,8 +854,8 @@ Self {
         let (_file, tmp) = tmp.keep()?;
         #[cfg(target_os = "macos")]
         {
-            qs_core::process::spawn_detached(
-                qs_core::process::background_command("open")
+            qs_platform::process::spawn_detached(
+                qs_platform::process::background_command("open")
                     .args(["-a", "Preview"])
                     .arg(&tmp),
             )?;
@@ -864,7 +864,7 @@ Self {
         // that avoids `cmd /c start`, which mangles paths containing & or ^
         #[cfg(not(target_os = "macos"))]
         {
-            qs_core::process::open_path(&tmp)?;
+            qs_platform::process::open_path(&tmp)?;
         }
         self.show_toast("Opened in system print viewer");
         Ok(())

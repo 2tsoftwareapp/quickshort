@@ -145,7 +145,7 @@ fn candidate_dirs(active_dir: Option<&Path>) -> Vec<PathBuf> {
     if let Some(d) = active_dir {
         push(d.to_path_buf());
     }
-    for root in qs_core::paths::picture_roots() {
+    for root in qs_platform::paths::picture_roots() {
         capture_folders(&root).into_iter().for_each(&mut push);
     }
     out

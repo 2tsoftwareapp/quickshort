@@ -6,7 +6,7 @@
 
 use crate::components;
 use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions};
-use qs_core::video::{self, Range};
+use qs_platform::video::{self, Range};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;

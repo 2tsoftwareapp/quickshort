@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     .unwrap_or_default()
             });
             let out = cli.dir.join("REPORT.md");
-            qs_core::fs::write_private(&out, md.as_bytes())
+            qs_platform::fs::write_private(&out, md.as_bytes())
                 .with_context(|| format!("write {}", out.display()))?;
             println!("wrote {} ({shots} screenshots)", out.display());
         }

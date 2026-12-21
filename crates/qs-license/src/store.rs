@@ -44,7 +44,7 @@ impl Saved {
 }
 
 pub fn path() -> Option<PathBuf> {
-    qs_core::paths::config_base().map(|b| b.join("quickshort").join("license.json"))
+    qs_platform::paths::config_base().map(|b| b.join("quickshort").join("license.json"))
 }
 
 pub fn load() -> Option<Saved> {
@@ -76,7 +76,7 @@ fn load_from(p: &std::path::Path) -> Option<Saved> {
 fn save_to(p: &std::path::Path, saved: &Saved) -> Result<()> {
     let text = serde_json::to_string_pretty(saved)?;
     // license key + buyer email: owner-only, atomic
-    qs_core::fs::write_private(p, text.as_bytes())
+    qs_platform::fs::write_private(p, text.as_bytes())
         .with_context(|| format!("write {}", p.display()))
 }
 

@@ -37,7 +37,7 @@ fn secs_flag(args: &[String], name: &str) -> Result<Option<f64>> {
 
 /// `trim` (mp4) and `gif`: both read the optional `--start`/`--end` range.
 pub fn video(args: &[String], gif: bool) -> Result<()> {
-    use qs_core::video::{self, Range};
+    use qs_platform::video::{self, Range};
     let inp = path_arg(args, 0, "an input video FILE as the first argument")?;
     ensure!(inp.exists(), "{} does not exist", inp.display());
     let (start, end) = (secs_flag(args, "--start")?, secs_flag(args, "--end")?);
@@ -153,14 +153,14 @@ pub fn translate(args: &[String]) -> Result<()> {
         }
     };
     ensure!(!text.trim().is_empty(), "no text to translate");
-    let (sent, cut) = qs_core::translate::clip(&text);
-    let target = flag(args, "--target").or_else(qs_core::translate::target_from_env);
-    let url = qs_core::translate::url(sent, target.as_deref());
+    let (sent, cut) = qs_platform::translate::clip(&text);
+    let target = flag(args, "--target").or_else(qs_platform::translate::target_from_env);
+    let url = qs_platform::translate::url(sent, target.as_deref());
     if cut {
-        eprintln!("text was cut to {} characters", qs_core::translate::MAX_CHARS);
+        eprintln!("text was cut to {} characters", qs_platform::translate::MAX_CHARS);
     }
     if has_flag(args, "--open") {
-        qs_core::translate::open(&url).context("open the browser")?;
+        qs_platform::translate::open(&url).context("open the browser")?;
     }
     if wants_json(args) {
         println!("{}", serde_json::json!({"url": url, "truncated": cut}));

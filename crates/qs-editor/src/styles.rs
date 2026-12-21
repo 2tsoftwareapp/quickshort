@@ -306,7 +306,7 @@ pub struct Library {
 }
 
 fn config_dir() -> Option<PathBuf> {
-    Some(qs_core::paths::config_base()?.join("quickshort"))
+    Some(qs_platform::paths::config_base()?.join("quickshort"))
 }
 
 /// `quickshort/styles.json` in the user's config directory.

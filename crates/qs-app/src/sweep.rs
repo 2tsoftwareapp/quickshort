@@ -49,11 +49,11 @@ pub fn breakdown(library_dir: &Path) -> Breakdown {
 /// writes to (the constant is duplicated rather than shared because the
 /// cache is, by design, safe to wipe from anywhere).
 fn thumb_cache_dir() -> Option<PathBuf> {
-    Some(qs_core::paths::cache_base()?.join("quickshort").join("thumbs"))
+    Some(qs_platform::paths::cache_base()?.join("quickshort").join("thumbs"))
 }
 
 fn recovery_dir() -> Option<PathBuf> {
-    Some(qs_core::paths::state_base()?.join("quickshort").join("editor"))
+    Some(qs_platform::paths::state_base()?.join("quickshort").join("editor"))
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -81,7 +81,7 @@ pub struct SweepReport {
 /// Run the sweep if it has not run in the last 24 h. The marker lives in
 /// the state dir, not the config — this is machine state, not a setting.
 pub fn maybe_sweep() -> Option<SweepReport> {
-    let state = qs_core::paths::state_base()?.join("quickshort");
+    let state = qs_platform::paths::state_base()?.join("quickshort");
     let marker = state.join("last_sweep");
     let stale = std::fs::metadata(&marker)
         .and_then(|m| m.modified())

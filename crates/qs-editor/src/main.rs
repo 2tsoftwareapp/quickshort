@@ -25,11 +25,11 @@ fn document_lock(path: &Path) -> DocLock {
     let hash = qs_editor::recovery::path_hash(&canonical);
     // per-user runtime/state dir, not shared /tmp: another user squatting
     // on /tmp/quickshort would break the duplicate-open lock for everyone
-    let Some(base) = qs_core::paths::runtime_base() else {
+    let Some(base) = qs_platform::paths::runtime_base() else {
         return DocLock::Failed;
     };
     let dir = base.join("quickshort");
-    if qs_core::fs::ensure_private_dir(&dir).is_err() {
+    if qs_platform::fs::ensure_private_dir(&dir).is_err() {
         return DocLock::Failed;
     }
     sweep_stale_locks(&dir);
@@ -97,7 +97,7 @@ fn sweep_print_temps() {
 }
 
 fn main() -> anyhow::Result<()> {
-    qs_core::init_log();
+    qs_platform::init_log();
     sweep_print_temps();
     let args: Vec<String> = env::args().collect();
     if args.len() > 1 {

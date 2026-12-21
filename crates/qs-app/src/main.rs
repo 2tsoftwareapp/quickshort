@@ -122,7 +122,7 @@ fn parse_args() -> Result<Args> {
 }
 
 fn main() -> Result<()> {
-    qs_core::init_log();
+    qs_platform::init_log();
     // `quickshort report <dir> …` is pure CLI — no window, no event loop.
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).is_some_and(|a| a == "report") {

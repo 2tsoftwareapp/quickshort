@@ -69,7 +69,7 @@ fn save(s: &Store) -> Result<()> {
     let p = store_path();
     // refresh token: owner-only, atomic — and a pre-existing file
     // written before the 0600 rule gets tightened too (rename replaces)
-    qs_core::fs::write_private(&p, serde_json::to_string(s)?.as_bytes())
+    qs_platform::fs::write_private(&p, serde_json::to_string(s)?.as_bytes())
         .with_context(|| format!("write {}", p.display()))
 }
 

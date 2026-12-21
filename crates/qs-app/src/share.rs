@@ -427,7 +427,7 @@ impl ShareStore {
         if let Ok(s) = serde_json::to_string_pretty(&self.entries) {
             // delete keys for live links: owner-only, atomic (a crash
             // mid-write must not leave an empty ledger)
-            let _ = qs_core::fs::write_private(&p, s.as_bytes());
+            let _ = qs_platform::fs::write_private(&p, s.as_bytes());
         }
         self.dirty = false;
     }

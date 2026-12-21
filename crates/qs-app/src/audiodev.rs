@@ -27,7 +27,7 @@ mod imp {
     pub fn list() -> Result<Vec<MicDevice>> {
         // ffmpeg prints the device list on stderr and exits non-zero —
         // both expected here.
-        let out = qs_core::process::background_command("ffmpeg")
+        let out = qs_platform::process::background_command("ffmpeg")
             .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
             .output()
             .context("spawn ffmpeg to list devices")?;
@@ -82,7 +82,7 @@ mod imp {
         // `pactl list short sources` → index\tname\tmodule\tsample\tstate;
         // monitor sources are the sinks' loopback (system audio), not
         // microphones — skip them so the picker lists real inputs.
-        let out = qs_core::process::background_command("pactl")
+        let out = qs_platform::process::background_command("pactl")
             .args(["list", "short", "sources"])
             .output()
             .context("spawn pactl to list sources")?;
@@ -137,7 +137,7 @@ mod imp {
     pub fn list() -> Result<Vec<MicDevice>> {
         // ffmpeg exits non-zero after listing — expected, same as
         // avfoundation. stderr carries the device table.
-        let out = qs_core::process::background_command("ffmpeg")
+        let out = qs_platform::process::background_command("ffmpeg")
             .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
             .output()
             .context("spawn ffmpeg to list dshow devices")?;

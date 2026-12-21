@@ -44,7 +44,7 @@ impl Memory {
 
     /// The default index location: `<state>/quickshort`.
     pub fn open_default() -> Result<Self> {
-        let dir = qs_core::paths::state_base()
+        let dir = qs_platform::paths::state_base()
             .context("no state dir")?
             .join("quickshort");
         Self::open(&dir)

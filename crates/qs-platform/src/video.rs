@@ -201,7 +201,7 @@ mod tests {
     }
 
     /// ffmpeg's synthetic source → 3s mp4 → trim/GIF/frame. Needs ffmpeg:
-    /// `cargo test -p qs-core video -- --ignored`
+    /// `cargo test -p qs-platform video -- --ignored`
     #[test]
     #[ignore]
     fn ffmpeg_round_trip() {

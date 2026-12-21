@@ -32,7 +32,7 @@ pub fn state_dir() -> Option<PathBuf> {
     if let Some(dir) = TEST_STATE_DIR.with_borrow(Clone::clone) {
         return Some(dir);
     }
-    Some(qs_core::paths::state_base()?.join("quickshort").join("editor"))
+    Some(qs_platform::paths::state_base()?.join("quickshort").join("editor"))
 }
 
 /// Stable 64-bit FNV-1a hash of a document's absolute path.
@@ -156,7 +156,7 @@ pub fn doc_sidecar(slot: &Path) -> PathBuf {
 pub fn write_doc(slot: &Path, doc: &qs_doc::Document) -> anyhow::Result<()> {
     // doc.json can hold source text and paths — same 0600 treatment as
     // the .qsdoc it stands in for.
-    qs_core::fs::write_private(&doc_sidecar(slot), doc.to_json()?.as_bytes())?;
+    qs_platform::fs::write_private(&doc_sidecar(slot), doc.to_json()?.as_bytes())?;
     Ok(())
 }
 

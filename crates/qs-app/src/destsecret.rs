@@ -13,7 +13,7 @@
 //! pattern already drives ffmpeg probes elsewhere in the app.
 
 use anyhow::{Context, Result};
-use qs_core::process::background_command;
+use qs_platform::process::background_command;
 
 const SERVICE: &str = "quickshort-dest";
 

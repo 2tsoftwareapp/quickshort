@@ -98,7 +98,10 @@ mod tests {
         let mut px = canvas(w, h, 0x101010);
         fill_rect(&mut px, w, (20, 30, 50, 40), 0xE0E0E0);
         // a click anywhere inside the window lands its exact bounds
-        assert_eq!(snap_rect(&px, w, h, 40, 50), Some(Rect::new(20, 30, 50, 40)));
+        assert_eq!(
+            snap_rect(&px, w, h, 40, 50),
+            Some(Rect::new(20, 30, 50, 40))
+        );
     }
 
     #[test]
@@ -107,10 +110,16 @@ mod tests {
         let mut px = canvas(w, h, 0x101010);
         fill_rect(&mut px, w, (10, 10, 180, 180), 0x808080); // window
         fill_rect(&mut px, w, (60, 60, 80, 80), 0x202020); // inner panel
-        // inside the inner panel → its edges win
-        assert_eq!(snap_rect(&px, w, h, 100, 100), Some(Rect::new(60, 60, 80, 80)));
+                                                           // inside the inner panel → its edges win
+        assert_eq!(
+            snap_rect(&px, w, h, 100, 100),
+            Some(Rect::new(60, 60, 80, 80))
+        );
         // between panel edge and window edge → window
-        assert_eq!(snap_rect(&px, w, h, 30, 30), Some(Rect::new(10, 10, 180, 180)));
+        assert_eq!(
+            snap_rect(&px, w, h, 30, 30),
+            Some(Rect::new(10, 10, 180, 180))
+        );
     }
 
     #[test]

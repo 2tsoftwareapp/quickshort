@@ -136,7 +136,7 @@ fn cache_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("QS_THUMB_CACHE_DIR") {
         return Some(PathBuf::from(dir));
     }
-    Some(qs_core::paths::cache_base()?.join("quickshort").join("thumbs"))
+    Some(qs_platform::paths::cache_base()?.join("quickshort").join("thumbs"))
 }
 
 /// `<cache>/quickshort/thumbs/<path>-<version>-<w>x<h>.png`: an edited file

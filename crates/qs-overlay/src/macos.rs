@@ -42,7 +42,10 @@ pub fn prepare_overlay_window(win: &Window, m: &MonitorHandle) {
         // None must not clobber the real capture.
         let prev = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
-            .filter(|app| app.bundleIdentifier().is_none_or(|id| id.to_string() != "ai.quickshort"));
+            .filter(|app| {
+                app.bundleIdentifier()
+                    .is_none_or(|id| id.to_string() != "ai.quickshort")
+            });
         if let Some(app) = prev {
             *PREV_FRONTMOST.lock().unwrap() = Some(app);
         }

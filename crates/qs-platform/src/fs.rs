@@ -74,7 +74,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Unique throwaway dir in the shared temp dir — qs-core has no
+    /// Unique throwaway dir in the shared temp dir — qs-platform has no
     /// tempfile dependency.
     fn tmpdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("qs-fs-{tag}-{}", std::process::id()));

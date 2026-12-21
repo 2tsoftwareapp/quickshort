@@ -84,7 +84,13 @@ impl Frost {
         );
         let (rw, rh) = (px1 - px0, py1 - py0);
         if rw < 4.0 || rh < 4.0 {
-            return Self { cells: Vec::new(), gw: 0, gh: 0, ox: px0, oy: py0 };
+            return Self {
+                cells: Vec::new(),
+                gw: 0,
+                gh: 0,
+                ox: px0,
+                oy: py0,
+            };
         }
         let gw = (rw / FROST_STEP).ceil() as usize;
         let gh = (rh / FROST_STEP).ceil() as usize;
@@ -110,10 +116,17 @@ impl Frost {
                     sy += 2;
                 }
                 let n = n.max(1);
-                cells[gy * gw + gx] = (((r / n) as u32) << 16) | (((g / n) as u32) << 8) | (b / n) as u32;
+                cells[gy * gw + gx] =
+                    (((r / n) as u32) << 16) | (((g / n) as u32) << 8) | (b / n) as u32;
             }
         }
-        Self { cells, gw, gh, ox: px0, oy: py0 }
+        Self {
+            cells,
+            gw,
+            gh,
+            ox: px0,
+            oy: py0,
+        }
     }
 
     /// Bilinear sample at device-pixel coords in the source buffer space.
@@ -131,13 +144,19 @@ impl Frost {
             self.cells[y * self.gw + x]
         };
         let (x0i, y0i) = (x0 as i32, y0 as i32);
-        let (c00, c10, c01, c11) = (at(x0i, y0i), at(x0i + 1, y0i), at(x0i, y0i + 1), at(x0i + 1, y0i + 1));
+        let (c00, c10, c01, c11) = (
+            at(x0i, y0i),
+            at(x0i + 1, y0i),
+            at(x0i, y0i + 1),
+            at(x0i + 1, y0i + 1),
+        );
         let ch = |shift: u32| {
             let v = |c: u32| ((c >> shift) & 0xFF) as f64;
             (v(c00) * (1.0 - tx) * (1.0 - ty)
                 + v(c10) * tx * (1.0 - ty)
                 + v(c01) * (1.0 - tx) * ty
-                + v(c11) * tx * ty).round() as u32
+                + v(c11) * tx * ty)
+                .round() as u32
         };
         Some((ch(16) << 16) | (ch(8) << 8) | ch(0))
     }

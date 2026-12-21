@@ -4,7 +4,7 @@
 
 use anyhow::{bail, Context, Result};
 use image::RgbaImage;
-use qs_core::process::background_command;
+use qs_platform::process::background_command;
 use qs_core::Rect;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -173,7 +173,7 @@ pub type GifResult = Option<Result<PathBuf, String>>;
 /// the UI thread never waits on ffmpeg.
 pub fn gif_for(rec: &Result<RecOutcome, String>, want: bool) -> GifResult {
     match rec {
-        Ok(RecOutcome::Done(_, mp4, _)) if want => Some(qs_core::video::gif(mp4, None)),
+        Ok(RecOutcome::Done(_, mp4, _)) if want => Some(qs_platform::video::gif(mp4, None)),
         _ => None,
     }
 }

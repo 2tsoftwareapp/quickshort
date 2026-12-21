@@ -70,7 +70,7 @@ impl AppPrefs {
     }
 
     pub fn read() -> std::io::Result<Self> {
-        match qs_core::config::read(&qs_core::config::path()) {
+        match qs_platform::config::read(&qs_platform::config::path()) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             result => result,
         }
@@ -87,15 +87,15 @@ impl AppPrefs {
     }
 
     pub fn save_theme(theme: &str) -> std::io::Result<()> {
-        qs_core::config::update(
-            &qs_core::config::path(),
+        qs_platform::config::update(
+            &qs_platform::config::path(),
             &std::collections::BTreeMap::from([("theme", theme)]),
         )
     }
 
     pub fn save_watermark(text: &str) -> std::io::Result<()> {
-        qs_core::config::update(
-            &qs_core::config::path(),
+        qs_platform::config::update(
+            &qs_platform::config::path(),
             &std::collections::BTreeMap::from([("watermark_text", text)]),
         )
     }
@@ -117,8 +117,8 @@ impl AppPrefs {
     /// so toggling the effect off loses nothing.
     pub fn save_watermark_cfg(w: &qs_doc::WatermarkEffect) -> std::io::Result<()> {
         let json = serde_json::to_string(w).unwrap_or_default();
-        qs_core::config::update(
-            &qs_core::config::path(),
+        qs_platform::config::update(
+            &qs_platform::config::path(),
             &std::collections::BTreeMap::from([
                 ("watermark_cfg", json.as_str()),
                 ("watermark_text", w.text.as_str()),
@@ -127,8 +127,8 @@ impl AppPrefs {
     }
 
     pub fn save_index_text(on: bool) -> std::io::Result<()> {
-        qs_core::config::update(
-            &qs_core::config::path(),
+        qs_platform::config::update(
+            &qs_platform::config::path(),
             &std::collections::BTreeMap::from([("index_text", if on { "true" } else { "false" })]),
         )
     }
@@ -146,7 +146,7 @@ impl AppPrefs {
 /// read + parsed the whole file twice a second and forced a repaint
 /// every 500ms just to notice a Settings change.
 pub fn watch(ctx: eframe::egui::Context, dirty: Arc<AtomicBool>) {
-    let path = qs_core::config::path();
+    let path = qs_platform::config::path();
     let mut last = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(500));

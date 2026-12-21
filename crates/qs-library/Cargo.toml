@@ -10,7 +10,7 @@ log.workspace = true
 anyhow.workspace = true
 image.workspace = true
 jiff = "1"
-qs-core.workspace = true
+qs-platform.workspace = true
 qs-doc.workspace = true
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

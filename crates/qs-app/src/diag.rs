@@ -70,9 +70,9 @@ fn system_info() -> String {
 /// design, but license keys and legacy tokens may still be in there, so it
 /// goes through the same redactor as the logs.
 fn redacted_config() -> Option<String> {
-    let path = qs_core::config::path();
+    let path = qs_platform::config::path();
     let raw = std::fs::read_to_string(path).ok()?;
-    Some(qs_core::logredact::redact(&raw))
+    Some(qs_platform::logredact::redact(&raw))
 }
 
 /// The current log plus up to three previous generations, newest first.
@@ -90,7 +90,7 @@ fn recent_logs() -> Vec<(String, Vec<u8>)> {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             // Cap each generation at the last 256 KB — the tail is where
             // the failure is, and the bundle stays attachable.
-            let redacted = qs_core::logredact::redact(&raw);
+            let redacted = qs_platform::logredact::redact(&raw);
             let tail = tail_str(&redacted, 256 * 1024).to_string();
             out.push((name, tail.into_bytes()));
         }
@@ -113,7 +113,7 @@ fn tail_str(s: &str, max: usize) -> &str {
 }
 
 fn log_dir_file() -> PathBuf {
-    qs_core::config::path()
+    qs_platform::config::path()
         .parent()
         .map(|d| d.join("quickshort.log"))
         .unwrap_or_else(|| PathBuf::from("quickshort.log"))

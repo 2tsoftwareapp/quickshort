@@ -6,7 +6,7 @@
 //! a capture once a selection exists (keyboard nudging, size presets and
 //! smart-snap all create selections without pixel hunting).
 
-use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate, Toggled};
+use accesskit::{Action, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
 
 use crate::toolbar::{Action as TbAction, Item, SegKind, SizeBar, Tool, Toolbar};
 
@@ -171,11 +171,15 @@ fn item_node(item: Item, tb: &Toolbar, r: Rect) -> Node {
             } else {
                 "More tools and capture actions".to_string()
             },
-            "Shows pen, ellipse, highlighter and the scrolling, recording, OCR and share actions".to_string(),
+            "Shows pen, ellipse, highlighter and the scrolling, recording, OCR and share actions"
+                .to_string(),
         ),
         Item::Size(s) => (
             Role::RadioButton,
-            format!("Stroke size {}", ["small", "medium", "large"][s.min(2) as usize]),
+            format!(
+                "Stroke size {}",
+                ["small", "medium", "large"][s.min(2) as usize]
+            ),
             "Stroke thickness for the next annotation".to_string(),
         ),
         Item::Color(c) => (

@@ -542,7 +542,7 @@ fn url_encode(s: &str) -> String {
 /// explorer.exe treats URLs containing ? or & as file paths and opens
 /// File Explorer instead of the browser.
 pub fn open_url(url: &str) {
-    if let Err(e) = qs_core::process::open_url(url) {
+    if let Err(e) = qs_platform::process::open_url(url) {
         log::warn!("open {url}: {e}");
     }
 }
@@ -565,7 +565,7 @@ pub fn save_to_dir(img: &RgbaImage, dir: &Path) -> Result<PathBuf> {
 
 /// Reveal `p` in the OS file manager / image viewer.
 pub fn open_path(p: &Path) {
-    if let Err(e) = qs_core::process::open_path(p) {
+    if let Err(e) = qs_platform::process::open_path(p) {
         log::warn!("open {}: {e}", p.display());
     }
 }
@@ -612,7 +612,7 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
             .to_string()
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
-        let ok = qs_core::process::background_command("osascript")
+        let ok = qs_platform::process::background_command("osascript")
             .args(["-e", &format!("set the clipboard to POSIX file \"{p}\"")])
             .status()
             .map(|s| s.success())
@@ -627,7 +627,7 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
     #[cfg(target_os = "windows")]
     {
         let p = path.display().to_string().replace('\'', "''");
-        let ok = qs_core::process::background_command("powershell")
+        let ok = qs_platform::process::background_command("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -833,7 +833,7 @@ pub fn open_editor(p: &Path) {
     let cfg = crate::config::Config::load();
     let accent_hex = format!("{:06x}", cfg.accent_rgb());
     let spawn = |bin: &Path| {
-        qs_core::process::spawn_detached(
+        qs_platform::process::spawn_detached(
             std::process::Command::new(bin)
                 .arg(p)
                 .env("QS_THEME", &cfg.theme)

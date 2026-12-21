@@ -251,7 +251,7 @@ fn legacy_hotkeys() -> (&'static str, &'static str) {
 /// generation 2 so it takes the new defaults.
 fn pin_legacy_hotkeys() {
     let (region, full) = legacy_hotkeys();
-    if let Err(error) = qs_core::config::stamp_defaults(
+    if let Err(error) = qs_platform::config::stamp_defaults(
         &Config::path(),
         "defaults_gen",
         DEFAULTS_GEN,
@@ -325,11 +325,11 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
-        qs_core::config::path()
+        qs_platform::config::path()
     }
 
     pub fn read() -> std::io::Result<Self> {
-        match qs_core::config::read(&Self::path()) {
+        match qs_platform::config::read(&Self::path()) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             result => result,
         }
@@ -348,7 +348,7 @@ impl Config {
     /// `recrod_fps` otherwise silently does nothing.
     pub fn load_with_status() -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
-        match qs_core::config::migrate(&Self::path()) {
+        match qs_platform::config::migrate(&Self::path()) {
             Ok(Some(backup)) => {
                 log::info!("config migrated to current schema; backup at {}", backup.display());
             }
@@ -392,7 +392,7 @@ impl Config {
     }
 
     pub fn save_changes(&self, before: &Self) {
-        if let Err(error) = qs_core::config::save_changes(&Self::path(), before, self) {
+        if let Err(error) = qs_platform::config::save_changes(&Self::path(), before, self) {
             log::warn!("config write: {error}");
         }
     }
@@ -497,7 +497,7 @@ impl ConfigWatch {
         if self.seen.as_ref() == Some(&text) {
             return None;
         }
-        let config = qs_core::config::read(&self.path).ok()?;
+        let config = qs_platform::config::read(&self.path).ok()?;
         self.seen = Some(text);
         Some(config)
     }
@@ -563,7 +563,7 @@ pub fn accent_deep(name: &str) -> u32 {
 /// Log every key present in config.toml that this build does not know.
 /// Deliberately warn-only: keys written by a newer build must survive.
 fn warn_unknown_keys() {
-    for key in qs_core::config::unknown_keys(&Config::path(), &Config::default()) {
+    for key in qs_platform::config::unknown_keys(&Config::path(), &Config::default()) {
         log::warn!("config.toml: unknown key `{key}` — typo or written by a newer build?");
     }
 }

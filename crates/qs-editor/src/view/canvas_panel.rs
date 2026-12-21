@@ -804,7 +804,7 @@ fn handle_cursor(h: HandleId) -> CursorIcon {
 /// Reveal a capture in the platform's file manager, selecting it where the
 /// platform supports it.
 fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
-    qs_core::process::reveal_in_folder(path)
+    qs_platform::process::reveal_in_folder(path)
 }
 
 #[cfg(test)]

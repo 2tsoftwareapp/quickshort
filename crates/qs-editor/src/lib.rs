@@ -20,7 +20,7 @@ mod state;
 pub mod styles;
 pub mod templates;
 pub mod theme;
-pub use qs_core::translate;
+pub use qs_platform::translate;
 pub mod trim;
 pub mod toolbar;
 
