@@ -1236,3 +1236,68 @@
         assert!(e.undo());
         assert!(e.doc().objects.is_empty(), "one undo removes the move");
     }
+    /// Tight line spacing: the box may reach into the neighbouring line, but
+    /// only by the margin. Shrinking it to spare the neighbour would expose
+    /// the ascenders and descenders of the text being hidden.
+    #[test]
+    fn redaction_covers_the_ocr_box_plus_margin_on_tight_lines() {
+        for scale in [0.5, 1.0, 2.0, 3.0] {
+            // two words on consecutive lines, one unit apart at 1x
+            let words = [
+                RectF::new(10.0, 10.0, 40.0, 12.0),
+                RectF::new(10.0, 23.0, 40.0, 12.0),
+            ]
+            .map(|r| RectF::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale));
+            let mut e = editor();
+            assert_eq!(e.add_redactions(&words, qs_doc::BlurMode::Solid), 2);
+            for (o, word) in e.doc().objects.iter().zip(words) {
+                let ObjectKind::Blur { r, .. } = o.kind else {
+                    panic!("{:?}", o.kind)
+                };
+                assert_eq!(r, word.inflate(2.0), "scale {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_return_to_the_same_revision() {
+        let mut e = drawn_rect();
+        let saved = e.revision();
+        e.rotate_cw();
+        let rotated = e.revision();
+        assert_ne!(rotated, saved);
+        assert!(e.undo());
+        assert_eq!(e.revision(), saved, "back on the saved state");
+        assert!(e.redo());
+        assert_eq!(e.revision(), rotated);
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_never_reuses_a_revision() {
+        let mut e = drawn_rect();
+        e.rotate_cw();
+        let saved = e.revision();
+        assert!(e.undo());
+        e.flip_h();
+        assert_ne!(e.revision(), saved, "different content, different id");
+    }
+
+    #[test]
+    fn a_change_outside_the_history_cannot_be_undone_away() {
+        let mut e = drawn_rect();
+        let saved = e.revision();
+        e.mark_modified();
+        e.rotate_cw();
+        assert!(e.undo());
+        assert_ne!(e.revision(), saved);
+        assert!(e.undo());
+        assert_ne!(e.revision(), saved);
+    }
+
+    #[test]
+    fn a_replacement_editor_never_repeats_a_saved_revision() {
+        let saved = drawn_rect().revision();
+        let mut other = editor();
+        other.mark_modified();
+        assert_ne!(other.revision(), saved);
+    }

@@ -80,6 +80,17 @@ impl EditorApp {
                         self.tools.resize_w = self.doc.base.width().max(1);
                         self.tools.resize_h = self.doc.base.height().max(1);
                     }
+                    // a crop drag applies on release, with no confirm step
+                    if self.doc.editor.tool() == qs_edit::Tool::Crop {
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new(crate::components::platform_shortcut(
+                                "Drag to crop — applies on release, Ctrl+Z undoes",
+                            ))
+                            .size(qs_theme::font::SMALL as f32)
+                            .color(theme::text_secondary()),
+                        );
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Mockup `.right`: selInfo at the edge, cursorPos before it.

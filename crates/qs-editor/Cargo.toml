@@ -26,3 +26,6 @@ tempfile = "3"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = "0.3.2"

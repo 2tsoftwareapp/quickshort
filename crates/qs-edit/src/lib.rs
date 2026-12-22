@@ -165,9 +165,9 @@ pub struct Editor {
     effects_pre: Option<Snap>,
     /// Hit slack in logical px (UI sets `6.0 / zoom`).
     pub hit_tol: f32,
-    /// Bumped on every document change, undo and redo. Editors compare it
-    /// against the value they last wrote to disk to know whether the document
-    /// still has unsaved edits.
+    /// Id of the current document state: new on every change, restored by
+    /// undo and redo. Editors compare it against the value they last wrote to
+    /// disk to know whether the document still has unsaved edits.
     rev: u64,
     /// Keep Crop, Cutout and SelectRegion active after committing.
     pub sticky_tools: bool,
@@ -225,7 +225,7 @@ impl Editor {
         }
     }
 
-    /// Monotonic counter of document edits; see [`Editor::rev`].
+    /// Id of the current document state; equal ids mean equal content.
     pub fn revision(&self) -> u64 {
         self.rev
     }

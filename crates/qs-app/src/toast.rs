@@ -2,20 +2,10 @@
 //! reports long-running action progress (OCR) and auto-dismisses.
 
 use anyhow::{Context, Result};
-#[cfg(target_os = "macos")]
-use block2::RcBlock;
 use fontdue::Font;
-#[cfg(target_os = "macos")]
-use objc2::rc::Retained;
-#[cfg(target_os = "macos")]
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSView, NSWindow};
 use qs_overlay::sdf::{fill_cov, rrect_sdf, stroke_cov, Canvas};
-#[cfg(target_os = "macos")]
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use softbuffer::{Context as SbContext, Surface};
 use std::num::NonZeroU32;
-#[cfg(target_os = "macos")]
-use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
@@ -115,41 +105,13 @@ impl Toast {
             a11y_dirty: false,
             show_after_init: true,
         };
-        // start invisible; draw() fades in once the card is rendered
-        #[cfg(target_os = "macos")]
-        if let Some(w) = t.ns_window() {
-            w.setAlphaValue(0.0);
-        }
+        // start invisible; draw() reveals it once the card is rendered
+        crate::motion::prepare(&t.win);
         Ok(t)
     }
 
     pub fn win_id(&self) -> WindowId {
         self.win.id()
-    }
-
-    /// AppKit window behind winit's view, for native alpha fades.
-    #[cfg(target_os = "macos")]
-    fn ns_window(&self) -> Option<Retained<NSWindow>> {
-        let RawWindowHandle::AppKit(h) = self.win.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let view: &NSView = unsafe { &*(h.ns_view.as_ptr() as *const NSView) };
-        view.window()
-    }
-
-    /// Animate the window's alpha through AppKit — WindowServer runs
-    /// the fade, so it stays smooth even while the main thread works.
-    #[cfg(target_os = "macos")]
-    fn fade_window(&self, alpha: f64, secs: f64) {
-        let Some(w) = self.ns_window() else {
-            return;
-        };
-        let animator = w.animator();
-        let block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
-            unsafe { ctx.as_ref() }.setDuration(secs);
-            animator.setAlphaValue(alpha);
-        });
-        NSAnimationContext::runAnimationGroup(&block);
     }
 
     /// Switch to the finished look; the toast lingers for `DONE_TTL`.
@@ -162,7 +124,7 @@ impl Toast {
         // a late completion can land while the window is fading out
         #[cfg(target_os = "macos")]
         if self.closing.take().is_some() {
-            self.fade_window(1.0, 0.12);
+            crate::motion::fade(&self.win, 1.0);
         }
         self.win.request_redraw();
     }
@@ -184,8 +146,8 @@ impl Toast {
             {
                 let now = Instant::now();
                 if self.closing.is_none() {
-                    self.fade_window(0.0, 0.14);
-                    self.closing = Some(now + Duration::from_millis(150));
+                    crate::motion::fade(&self.win, 0.0);
+                    self.closing = Some(now + crate::motion::EXIT);
                 }
                 if let Some(end) = self.closing {
                     if now < end {
@@ -325,7 +287,7 @@ impl Toast {
         #[cfg(target_os = "macos")]
         if !self.faded_in {
             self.faded_in = true;
-            self.fade_window(1.0, 0.16);
+            crate::motion::enter(&self.win);
         }
         self.update_accessibility();
     }

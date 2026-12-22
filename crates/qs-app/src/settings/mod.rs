@@ -227,6 +227,8 @@ pub struct Settings {
     last_pos: (f64, f64),
     /// switch knob positions 0..1, eased toward the config values
     sw_t: [f64; 5],
+    /// when the knobs were last advanced
+    sw_at: std::time::Instant,
     /// recording pulse phase (advanced per frame)
     pulse: f64,
     /// a bare key was pressed while recording — hint a modifier is required
@@ -339,6 +341,7 @@ impl Settings {
             thumbs,
             update_ver: None,
             last_pos: (0.0, 0.0),
+            sw_at: std::time::Instant::now(),
             sw_t: [
                 cfg.launch_at_login as u8 as f64,
                 cfg.auto_update as u8 as f64,
@@ -437,11 +440,19 @@ impl Settings {
             cfg.index_text as u8 as f64,
         ];
         let mut animating = self.recording.is_some();
+        let now = std::time::Instant::now();
+        let step = crate::motion::ease_step((now - self.sw_at).as_secs_f64());
+        self.sw_at = now;
+        let still = crate::motion::reduced();
         for (t, &want) in self.sw_t.iter_mut().zip(&targets) {
             if (*t - want).abs() > 0.001 {
                 animating = true;
             }
-            *t += (want - *t) * 0.28;
+            *t = if still {
+                want
+            } else {
+                *t + (want - *t) * step
+            };
         }
         self.pulse += 0.08;
         self.dirty = animating;

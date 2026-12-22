@@ -477,7 +477,7 @@ fn beautify_ui(ui: &mut egui::Ui, editor: &mut Editor, lib: &mut crate::styles::
             }
         }
         if ui
-            .small_button("Save look")
+            .button("Save look")
             .on_hover_text("Save background + border + shadow as a look")
             .clicked()
         {

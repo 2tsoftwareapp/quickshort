@@ -18,8 +18,20 @@ pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 const UNTITLED_PREFIX: &str = "untitled-";
 
+// Redirects `state_dir` for the current test thread, so a test never touches
+// the user's recovery copies.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_STATE_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `quickshort/editor` in the user's state directory, holding recovery copies.
 pub fn state_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_STATE_DIR.with_borrow(Clone::clone) {
+        return Some(dir);
+    }
     Some(qs_core::paths::state_base()?.join("quickshort").join("editor"))
 }
 

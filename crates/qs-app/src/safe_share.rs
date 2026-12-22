@@ -1,6 +1,6 @@
 //! Safe Share: scan an image for sensitive data before it leaves the
 //! machine (link share, card share), warn with a count ("2 API keys,
-//! 1 email"), and offer to pixelate the hits first.
+//! 1 email"), and offer to cover the hits first.
 //!
 //! The detector is `qs_ocr::sensitive` — the same scan the editor's
 //! Auto-Redact applies. Geometry is word-level when the engine reports
@@ -24,25 +24,28 @@ pub struct Hit {
 /// What the user picked in the warning dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// Pixelate the hits, then share.
+    /// Cover the hits, then share.
     Redact,
     /// Share the untouched image.
     Original,
     Cancel,
 }
 
-/// Run OCR + the sensitive detector over `img`. Returns an empty vec
-/// when nothing looks sensitive — and also when OCR fails: an engine
-/// outage must not block sharing (the editor surfaces the same error
-/// in its Smart Move hints instead).
+/// [`try_scan`] for the share gate. Returns an empty vec when nothing
+/// looks sensitive — and also when OCR fails: an engine outage must not
+/// block sharing (the editor surfaces the same error in its Smart Move
+/// hints instead).
 pub fn scan(img: &RgbaImage, lang: &str) -> Vec<Hit> {
-    let lines = match qs_ocr::extract_lines(img, lang) {
-        Ok(l) => l,
-        Err(e) => {
-            log::warn!("safe share scan: {e:#}");
-            return Vec::new();
-        }
-    };
+    try_scan(img, lang).unwrap_or_else(|e| {
+        log::warn!("safe share scan: {e:#}");
+        Vec::new()
+    })
+}
+
+/// Run OCR + the sensitive detector over `img`. An explicit redaction
+/// uses this, so a failed scan never yields an image that looks redacted.
+pub fn try_scan(img: &RgbaImage, lang: &str) -> anyhow::Result<Vec<Hit>> {
+    let lines = qs_ocr::extract_lines(img, lang)?;
     let mut hits = Vec::new();
     for l in &lines {
         if l.w < 1.0 || l.h < 1.0 || l.text.trim().is_empty() {
@@ -60,7 +63,7 @@ pub fn scan(img: &RgbaImage, lang: &str) -> Vec<Hit> {
             }
         }
     }
-    hits
+    Ok(hits)
 }
 
 /// Pixel rects of the words overlapping `range` inside the line's text —
@@ -113,30 +116,24 @@ pub fn describe(hits: &[Hit]) -> String {
         .join(", ")
 }
 
-/// Pixelate every hit region in place — a real redaction baked into the
-/// pixels before upload/copy, not an overlay. A little padding covers
-/// OCR boxes that sit tight on the glyphs.
-pub fn pixelate(img: &mut RgbaImage, hits: &[Hit]) {
+/// Paint every hit region opaque, baked into the pixels before upload or
+/// copy. Solid on purpose: a mosaic or blur is computed from the text and
+/// can stay readable or be reconstructed. A little padding covers OCR
+/// boxes that sit tight on the glyphs.
+pub fn cover(img: &mut RgbaImage, hits: &[Hit]) {
     const PAD: f32 = 3.0;
-    // Block size relative to the region height: glyphs get ~4-6 blocks
-    // vertically — unrecognizable, still visibly "this was hidden".
-    const BLOCK: f32 = 6.0;
+    const FILL: image::Rgba<u8> = image::Rgba([0, 0, 0, 255]);
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     for hit in hits {
-        let x0 = (hit.x - PAD).max(0.0) as u32;
-        let y0 = (hit.y - PAD).max(0.0) as u32;
-        let x1 = (hit.x + hit.w + PAD).min(iw) as u32;
-        let y1 = (hit.y + hit.h + PAD).min(ih) as u32;
-        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-        if w == 0 || h == 0 {
-            continue;
+        let x0 = (hit.x - PAD).max(0.0).floor() as u32;
+        let y0 = (hit.y - PAD).max(0.0).floor() as u32;
+        let x1 = (hit.x + hit.w + PAD).min(iw).ceil() as u32;
+        let y1 = (hit.y + hit.h + PAD).min(ih).ceil() as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, FILL);
+            }
         }
-        let small_w = ((w as f32 / (hit.h + 2.0 * PAD) * BLOCK).max(1.0)) as u32;
-        let small_h = ((h as f32 / (hit.h + 2.0 * PAD) * BLOCK).max(1.0)) as u32;
-        let sub = image::imageops::crop_imm(img, x0, y0, w, h).to_image();
-        let tiny = image::imageops::resize(&sub, small_w, small_h, image::imageops::FilterType::Nearest);
-        let blocky = image::imageops::resize(&tiny, w, h, image::imageops::FilterType::Nearest);
-        image::imageops::overlay(img, &blocky, x0 as i64, y0 as i64);
     }
 }
 
@@ -147,7 +144,7 @@ pub fn confirm(hits: &[Hit]) -> Choice {
         .set_title("Sensitive data detected")
         .set_description(format!(
             "This capture looks like it contains {}.\n\n\
-             \"Redact & share\" pixelates those regions before uploading; \
+             \"Redact & share\" blacks out those regions before uploading; \
              \"Share anyway\" publishes the original.",
             describe(hits)
         ))
@@ -189,25 +186,36 @@ mod tests {
         assert_eq!(describe(&hits), "2 API keys, 1 email");
     }
 
+    /// Nothing inside the covered area may depend on what was there, and
+    /// nothing outside it may change.
     #[test]
-    fn pixelate_blurs_the_region() {
-        // gradient: block-resample must not leave pixels as-is
-        let mut img = RgbaImage::new(64, 16);
-        for y in 0..16u32 {
-            for x in 0..64u32 {
-                img.put_pixel(x, y, image::Rgba([(x * 4) as u8, (y * 8) as u8, 128, 255]));
+    fn cover_is_opaque_and_keeps_nothing_of_the_original() {
+        let strokes = RgbaImage::from_fn(64, 32, |x, y| {
+            image::Rgba([(x % 4 * 60) as u8, (y * 8) as u8, 200, 128])
+        });
+        let word = Hit {
+            x: 10.4,
+            y: 8.6,
+            w: 20.0,
+            h: 10.0,
+            kind: Kind::Email,
+        };
+        let mut img = strokes.clone();
+        cover(&mut img, &[word]);
+        // PAD 3, rounded outwards: x 7..34, y 5..22
+        for (x, y, px) in img.enumerate_pixels() {
+            if (7..34).contains(&x) && (5..22).contains(&y) {
+                assert_eq!(px.0, [0, 0, 0, 255], "({x},{y})");
+            } else {
+                assert_eq!(px, strokes.get_pixel(x, y), "({x},{y})");
             }
         }
-        let before = img.clone();
-        pixelate(&mut img, &[hit(Kind::Secret)]);
-        // a sizeable share of hit pixels changed (nearest resampling can
-        // leave a sampled source pixel at its value)
-        let changed = (0..13)
-            .flat_map(|y| (0..13).map(move |x| (x, y)))
-            .filter(|&(x, y)| img.get_pixel(x, y) != before.get_pixel(x, y))
-            .count();
-        assert!(changed > 40, "only {changed}/169 hit pixels changed");
-        // pixels outside it did not
-        assert_eq!(img.get_pixel(50, 5), before.get_pixel(50, 5));
+    }
+
+    #[test]
+    fn cover_stays_inside_a_small_image() {
+        let mut img = RgbaImage::new(8, 8);
+        cover(&mut img, &[hit(Kind::Secret)]);
+        assert_eq!(img.get_pixel(7, 7).0, [0, 0, 0, 255]);
     }
 }

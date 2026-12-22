@@ -3,6 +3,49 @@
 
 use super::*;
 
+/// What a finished recording worker means for the live session.
+#[derive(Debug, PartialEq, Eq)]
+enum RecDoneStep {
+    /// superseded worker: leave the newer session alone
+    Ignore,
+    Discarded,
+    Saved,
+    Failed,
+}
+
+/// `current` is the live bar's generation — `None` once Stop or Cancel
+/// has already closed it, so a `Done` or error arriving then still counts.
+fn rec_done_step(
+    current: Option<u64>,
+    gen: u64,
+    res: &Result<crate::record::RecOutcome, String>,
+) -> RecDoneStep {
+    // a stale worker (replaced via Restart) must not touch the new run
+    let stale = current.is_some_and(|c| c != gen);
+    match res {
+        Ok(crate::record::RecOutcome::Cancelled) if current == Some(gen) => RecDoneStep::Discarded,
+        Ok(crate::record::RecOutcome::Cancelled) => RecDoneStep::Ignore,
+        _ if stale => RecDoneStep::Ignore,
+        Ok(_) => RecDoneStep::Saved,
+        Err(_) => RecDoneStep::Failed,
+    }
+}
+
+/// Classifies a finished worker and releases the session it ended. The
+/// session owns the control bar, so dropping it is what closes the bar.
+fn settle_rec<S>(
+    slot: &mut Option<S>,
+    gen_of: impl Fn(&S) -> u64,
+    gen: u64,
+    res: &Result<crate::record::RecOutcome, String>,
+) -> RecDoneStep {
+    let step = rec_done_step(slot.as_ref().map(gen_of), gen, res);
+    if matches!(step, RecDoneStep::Discarded | RecDoneStep::Failed) {
+        *slot = None;
+    }
+    step
+}
+
 impl Host {
     pub(super) fn on_revoke_done(&mut self, el: &ActiveEventLoop, res: Result<(), String>, e: crate::share::ShareEntry) {
 
@@ -47,18 +90,14 @@ impl Host {
 
     pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<crate::record::RecOutcome, String>, gif: crate::record::GifResult, sel: qs_core::Rect, gen: u64) {
 
-        // a stale worker (replaced via Restart) must not touch the new run
-        let current = self.rec.as_ref().map(|r| r.gen);
-        let stale = current.is_some() && Some(gen) != current;
         let _ = sel;
-        match res {
-            Ok(crate::record::RecOutcome::Cancelled) => {
-                if Some(gen) == current {
-                    self.rec = None;
-                    self.toast_done(el, "Recording discarded".to_string(), true);
-                }
+        match settle_rec(&mut self.rec, |r| r.gen, gen, &res) {
+            RecDoneStep::Ignore => {}
+            RecDoneStep::Discarded => {
+                self.toast_done(el, "Recording discarded".to_string(), true);
             }
-            Ok(crate::record::RecOutcome::Done(img, path, _dur_s)) if !stale => {
+            RecDoneStep::Saved => {
+                let Ok(crate::record::RecOutcome::Done(img, path, _dur_s)) = res else { return };
                 self.rebuild_menu();
                 let note = format!("{}{}", crate::record::gif_note(&gif), crate::record::audio_note());
                 let msg = format!("Recording saved {}{note}", file_label(&path));
@@ -68,10 +107,12 @@ impl Host {
                     c.set_video();
                 }
             }
-            Err(e) if !stale => self.toast_done(el, format!("Recording failed: {e}"), false),
-            _ => {}
+            RecDoneStep::Failed => {
+                if let Err(e) = res {
+                    self.toast_done(el, format!("Recording failed: {e}"), false);
+                }
+            }
         }
-
     }
 
     pub(super) fn on_scroll_done(&mut self, el: &ActiveEventLoop, res: Result<image::RgbaImage, String>, sel: qs_core::Rect) {
@@ -331,7 +372,7 @@ match res {
                 std::thread::spawn(move || {
                     let mut img = img;
                     if choice == Choice::Redact {
-                        crate::safe_share::pixelate(&mut img, &hits);
+                        crate::safe_share::cover(&mut img, &hits);
                     }
                     let res = sm
                         .share(&img)
@@ -374,7 +415,7 @@ match res {
                 std::thread::spawn(move || {
                     let mut img = img;
                     if choice == Choice::Redact {
-                        crate::safe_share::pixelate(&mut img, &hits);
+                        crate::safe_share::cover(&mut img, &hits);
                     }
                     let res = sm.share(&img).map_err(|e| e.to_string());
                     let _ = px.send_event(HostEvent::QuickShare(res));
@@ -399,5 +440,77 @@ match res {
             let res = sm.revoke(&e).map_err(|err| format!("{err:#}"));
             let _ = px.send_event(HostEvent::RevokeDone(res, e));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::RecOutcome;
+
+    fn done() -> Result<RecOutcome, String> {
+        Ok(RecOutcome::Done(image::RgbaImage::new(1, 1), PathBuf::from("a.mp4"), 1))
+    }
+
+    fn failed() -> Result<RecOutcome, String> {
+        Err("write frame to ffmpeg".into())
+    }
+
+    #[test]
+    fn current_failure_closes_the_bar() {
+        assert_eq!(rec_done_step(Some(1), 1, &failed()), RecDoneStep::Failed);
+    }
+
+    #[test]
+    fn stale_completion_leaves_the_newer_session_alone() {
+        let cancelled = Ok(RecOutcome::Cancelled);
+        for res in [failed(), done(), cancelled] {
+            assert_eq!(rec_done_step(Some(2), 1, &res), RecDoneStep::Ignore);
+        }
+    }
+
+    #[test]
+    fn retry_after_a_failure_completes_normally() {
+        // gen 1 fails and clears the session, gen 2 is the retry
+        assert_eq!(rec_done_step(Some(1), 1, &failed()), RecDoneStep::Failed);
+        assert_eq!(rec_done_step(Some(2), 2, &done()), RecDoneStep::Saved);
+    }
+
+    #[test]
+    fn completion_after_stop_still_reports() {
+        assert_eq!(rec_done_step(None, 1, &done()), RecDoneStep::Saved);
+        assert_eq!(rec_done_step(None, 1, &failed()), RecDoneStep::Failed);
+    }
+
+    #[test]
+    fn only_the_live_session_reports_a_discard() {
+        let cancelled = Ok(RecOutcome::Cancelled);
+        assert_eq!(rec_done_step(Some(1), 1, &cancelled), RecDoneStep::Discarded);
+        assert_eq!(rec_done_step(None, 1, &cancelled), RecDoneStep::Ignore);
+    }
+
+    /// Stands in for `RecState`, whose bar needs a live event loop.
+    struct Session {
+        gen: u64,
+        /// held only so the test can see the session being dropped
+        _bar: std::rc::Rc<()>,
+    }
+
+    fn session(gen: u64) -> (Option<Session>, std::rc::Weak<()>) {
+        let owned = std::rc::Rc::new(());
+        let alive = std::rc::Rc::downgrade(&owned);
+        (Some(Session { gen, _bar: owned }), alive)
+    }
+
+    #[test]
+    fn current_failure_drops_the_session_and_a_retry_keeps_its_own() {
+        let (mut slot, first) = session(1);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &failed()), RecDoneStep::Failed);
+        assert!(slot.is_none() && first.upgrade().is_none());
+
+        let (mut slot, retry) = session(2);
+        // a late report from the failed worker must not close the retry
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &failed()), RecDoneStep::Ignore);
+        assert!(slot.is_some() && retry.upgrade().is_some());
     }
 }

@@ -1,5 +1,6 @@
 //! Main standalone editor application implementing `eframe::App`.
 
+use anyhow::Context as _;
 use crate::{
     canvas::CanvasView,
     clipboard,
@@ -48,6 +49,9 @@ pub struct EditorApp {
     pub(crate) tools: ToolState,
     pub(crate) render_state: RenderState,
     pub(crate) dialogs: Dialogs,
+    /// Documents saved under a new name next to a PNG that was already
+    /// there; Save must not overwrite that PNG.
+    unrelated_pngs: std::collections::HashSet<PathBuf>,
     /// Title currently pushed to the viewport, to avoid re-sending it.
     pub(crate) window_title: Option<String>,
     pub(crate) toast: Option<(String, std::time::Instant)>,
@@ -123,6 +127,7 @@ impl EditorApp {
                 autosave_busy: Arc::new(AtomicBool::new(false)),
                 autosave_thread: None,
                 autosave_at: None,
+                autosaved_slot: None,
                 pre_flatten: None,
             },
             viewport: ViewportState {
@@ -153,6 +158,7 @@ impl EditorApp {
                 needs_render: true,
                 ..Default::default()
             },
+            unrelated_pngs: Default::default(),
             dialogs: Dialogs {
                 pending_recovery: pending,
                 ..Default::default()
@@ -359,6 +365,7 @@ Self {
                 autosave_busy: Arc::new(AtomicBool::new(false)),
                 autosave_thread: None,
                 autosave_at: None,
+                autosaved_slot: None,
                 pre_flatten: None,
             },
             viewport: ViewportState {
@@ -389,6 +396,7 @@ Self {
                 needs_render: true,
                 ..Default::default()
             },
+            unrelated_pngs: Default::default(),
             dialogs: Dialogs::default(),
             window_title: None,
             toast: None,
@@ -555,7 +563,23 @@ Self {
         let flat = qs_render::render(self.doc.editor.doc(), &self.doc.base);
         let thumb = qsdoc::make_thumb(&flat);
         qsdoc::write(path, self.doc.editor.doc(), &self.doc.base, Some(&thumb))?;
+        // `name.png` beside `name.qsdoc` is its flattened copy (capture → Edit;
+        // opening the PNG loads the document). Left alone it keeps showing what
+        // was since redacted.
+        let png = path.with_extension("png");
+        if self.doc.path.as_deref() != Some(path) && png.exists() {
+            self.unrelated_pngs.insert(path.to_path_buf());
+        }
         self.doc.path = Some(path.to_path_buf());
+        if png.exists() && !self.unrelated_pngs.contains(path) {
+            if let Err(e) = replace_png(&png, &flat) {
+                let file = png.file_name().unwrap_or_default().to_string_lossy();
+                let e = e.context(format!("{file} was not updated and still shows the old picture"));
+                log::warn!("save: {e:#}");
+                self.show_toast(format!("{e}"));
+                return Err(e);
+            }
+        }
         self.mark_saved();
         self.clear_autosave();
         let name = self.display_name().to_string();
@@ -602,6 +626,9 @@ Self {
         if let Some(handle) = self.doc.autosave_thread.take() {
             let _ = handle.join();
         }
+        // the next copy needs its base image written again
+        self.doc.autosaved_base.store(u64::MAX, Ordering::Release);
+        self.doc.autosaved_slot = None;
         if let Some(slot) = recovery::slot_path(self.doc.path.as_deref()) {
             recovery::clear(&slot);
         }
@@ -612,6 +639,13 @@ Self {
     /// and fsync never stall the UI thread.
     pub(crate) fn autosave_tick(&mut self) {
         if !self.doc.unsaved {
+            // undone back to the saved state: a copy written meanwhile would
+            // offer the discarded edits on the next open
+            if self.doc.autosaved_slot.is_some()
+                && self.doc.autosaved_slot == recovery::slot_path(self.doc.path.as_deref())
+            {
+                self.clear_autosave();
+            }
             return;
         }
         let now = std::time::Instant::now();
@@ -636,6 +670,7 @@ Self {
         if let Some(handle) = self.doc.autosave_thread.take() {
             let _ = handle.join();
         }
+        self.doc.autosaved_slot = Some(slot.clone());
         let doc = self.doc.editor.doc().clone();
         let base = Arc::clone(&self.doc.base);
         let base_seq = self.doc.base_seq;
@@ -757,6 +792,8 @@ Self {
             let beside = self.doc.path.as_ref().map(|p| p.with_extension("png"));
             free_path(beside.unwrap_or_else(|| PathBuf::from("export.png")))
         });
+        // whatever this replaces may show what has since been redacted
+        qs_library::thumbs::forget(&out_path);
         flat.save(&out_path)?;
         let name = out_path
             .file_name()
@@ -781,6 +818,7 @@ Self {
             return Ok(());
         };
         let flat = qs_render::render(self.doc.editor.doc(), &self.doc.base);
+        qs_library::thumbs::forget(&out_path);
         match fmt {
             ExportFormat::Png => flat.save(&out_path)?,
             ExportFormat::Jpeg => {
@@ -1147,6 +1185,24 @@ pub(crate) fn load_document(p: &Path) -> anyhow::Result<(Document, RgbaImage, Pa
 }
 
 
+/// Overwrite `png` with `img` through a temp file, so a failure leaves the old
+/// file whole. Does nothing when the pixels already match.
+fn replace_png(png: &Path, img: &RgbaImage) -> anyhow::Result<()> {
+    if image::open(png).is_ok_and(|old| old.to_rgba8() == *img) {
+        return Ok(());
+    }
+    // a symlink's target is what holds the picture
+    let target = png.canonicalize()?;
+    let dir = target.parent().context("the PNG has no parent folder")?;
+    let mut tmp = tempfile::Builder::new().suffix(".png").tempfile_in(dir)?;
+    img.write_to(&mut tmp, image::ImageFormat::Png)?;
+    tmp.as_file()
+        .set_permissions(std::fs::metadata(&target)?.permissions())?;
+    qs_library::thumbs::forget(&target);
+    tmp.persist(&target)?;
+    Ok(())
+}
+
 /// `path`, or the first `name (n).ext` next to it that is not taken yet.
 fn free_path(path: PathBuf) -> PathBuf {
     if !path.exists() {
@@ -1205,6 +1261,42 @@ mod tests {
     }
 
     #[test]
+    fn undo_to_the_saved_state_is_clean_and_drops_the_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.qsdoc");
+        recovery::TEST_STATE_DIR.set(Some(dir.path().join("state")));
+        let base = RgbaImage::from_pixel(20, 10, image::Rgba([30, 60, 90, 255]));
+        let mut app = EditorApp::for_tests(Document::new(20, 10, 1.0), base);
+        app.save_to(&path).unwrap();
+        let slot = recovery::slot_path(Some(&path)).unwrap();
+        assert!(slot.starts_with(dir.path()), "{slot:?}");
+
+        app.doc.editor.rotate_cw();
+        app.sync_unsaved();
+        assert!(app.has_unsaved_edits(), "a real edit still warns");
+        app.autosave_tick();
+        app.doc.autosave_thread.take().unwrap().join().unwrap();
+        assert!(slot.exists());
+
+        assert!(app.doc.editor.undo());
+        app.sync_unsaved();
+        assert!(!app.has_unsaved_edits());
+        app.autosave_tick();
+        assert!(!slot.exists(), "no stale copy to offer on the next open");
+
+        assert!(app.doc.editor.redo());
+        app.sync_unsaved();
+        assert!(app.has_unsaved_edits());
+        // the copy is written whole again, not as a sidecar with no base
+        app.doc.autosave_at = None;
+        app.autosave_tick();
+        app.doc.autosave_thread.take().unwrap().join().unwrap();
+        assert!(slot.exists());
+        app.clear_autosave();
+        recovery::TEST_STATE_DIR.set(None);
+    }
+
+    #[test]
     fn saving_live_effects_finalizes_undo_before_recording_saved_revision() {
         let base = RgbaImage::from_pixel(20, 10, image::Rgba([30, 60, 90, 255]));
         let mut app = EditorApp::for_tests(Document::new(20, 10, 1.0), base);
@@ -1231,6 +1323,81 @@ mod tests {
         assert_eq!(app.doc.editor.doc().effects, qs_doc::Effects::default());
         assert!(!app.doc.editor.undo());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn exporting_over_a_capture_drops_its_cached_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::env::set_var("QS_THUMB_CACHE_DIR", &cache);
+        let capture = dir.path().join("shot.png");
+        let secret = RgbaImage::from_pixel(640, 480, image::Rgba([19, 209, 39, 255]));
+        secret.save(&capture).unwrap();
+        qs_library::thumbs::thumbnail(&capture, false, (120, 76)).unwrap();
+        let shows_secret = || {
+            std::fs::read_dir(&cache)
+                .unwrap()
+                .flatten()
+                .filter_map(|e| image::open(e.path()).ok())
+                .any(|i| i.to_rgb8().pixels().any(|p| p.0 == [19, 209, 39]))
+        };
+        assert!(shows_secret());
+
+        // the document now renders something else over the same file
+        let mut app = EditorApp::for_tests(
+            Document::new(640, 480, 1.0),
+            RgbaImage::from_pixel(640, 480, image::Rgba([0, 0, 0, 255])),
+        );
+        app.export_png(Some(&capture)).unwrap();
+        assert!(!shows_secret());
+        std::env::remove_var("QS_THUMB_CACHE_DIR");
+    }
+
+    /// An editor showing a black 40x30 capture, beside a PNG of another colour.
+    fn app_beside_a_png(dir: &Path) -> (EditorApp, PathBuf) {
+        let png = dir.join("shot.png");
+        RgbaImage::from_pixel(40, 30, image::Rgba([200, 10, 10, 255]))
+            .save(&png)
+            .unwrap();
+        let app = EditorApp::for_tests(
+            Document::new(40, 30, 1.0),
+            RgbaImage::from_pixel(40, 30, image::Rgba([0, 0, 0, 255])),
+        );
+        (app, png)
+    }
+
+    #[test]
+    fn saving_rewrites_the_flattened_png_beside_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, png) = app_beside_a_png(dir.path());
+        app.doc.path = Some(dir.path().join("shot.qsdoc"));
+        app.save().unwrap();
+        let saved = image::open(&png).unwrap().to_rgba8();
+        assert_eq!(saved, qs_render::render(app.doc.editor.doc(), &app.doc.base));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "no temp files left");
+    }
+
+    #[test]
+    fn saving_under_a_new_name_leaves_a_png_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, png) = app_beside_a_png(dir.path());
+        let before = std::fs::read(&png).unwrap();
+        app.save_to(&dir.path().join("shot.qsdoc")).unwrap();
+        app.save().unwrap();
+        assert_eq!(std::fs::read(&png).unwrap(), before);
+    }
+
+    #[test]
+    fn a_png_that_cannot_be_rewritten_fails_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, png) = app_beside_a_png(dir.path());
+        std::fs::remove_file(&png).unwrap();
+        std::fs::create_dir_all(png.join("in-the-way")).unwrap();
+        app.doc.path = Some(dir.path().join("shot.qsdoc"));
+        app.doc.unsaved = true;
+        let err = app.save().unwrap_err();
+        assert!(format!("{err:#}").contains("shot.png"), "{err:#}");
+        assert!(app.doc.unsaved, "closing must still warn");
     }
 
     #[test]

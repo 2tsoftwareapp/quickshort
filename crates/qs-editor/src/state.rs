@@ -43,6 +43,8 @@ pub(crate) struct DocumentState {
     pub autosave_thread: Option<std::thread::JoinHandle<()>>,
     /// When the recovery copy was last written.
     pub autosave_at: Option<Instant>,
+    /// Recovery slot written this session and not yet removed.
+    pub autosaved_slot: Option<std::path::PathBuf>,
     /// Document and base image before "Flatten all", so undo can bring
     /// the layers back.
     pub pre_flatten: Option<(Document, Arc<RgbaImage>)>,

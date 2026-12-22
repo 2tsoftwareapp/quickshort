@@ -7,28 +7,20 @@ use qs_doc::{poly_points, Document, Fill, ObjectKind, PolyKind, PointF, RectF, S
 use qs_edit::{Editor, Tool};
 use qs_editor::{theme, toolbar};
 
-const PALETTE_H: f32 = 40.0;
+const PALETTE_H: f32 = theme::PALETTE_HEIGHT;
 
-/// Mirror of `render_tool_palette`'s layout so a click lands on a real
-/// button — if the layout formula changes, this helper must too.
+/// Centre of the `idx`-th button of a group, from the palette's own layout
+/// (`Select` active, as in a fresh editor).
 fn tool_center(win_w: f32, group: usize, idx: usize) -> Pos2 {
-    const GROUP_LEN: [usize; 6] = [3, 3, 9, 4, 4, 1];
-    const CHROME_PAD_X: f32 = 12.0; // qs_theme::space::MD
-    let n_tools: usize = GROUP_LEN.iter().sum();
-    let div_w = 9.0f32;
-    let n_divs = 5.0f32;
-    let tool_space = win_w - 2.0 * CHROME_PAD_X - n_divs * div_w;
-    let tool_w = ((tool_space - 100.0) / n_tools as f32)
-        .clamp(24.0, 32.0)
-        .min(tool_space / n_tools as f32 - 2.0);
-    let before: usize = GROUP_LEN[..group].iter().sum();
-    // Left-anchored flat row: stride = tool_w + 2px gap, 9px sep per group.
-    let x = CHROME_PAD_X
-        + before as f32 * (tool_w + 2.0)
-        + group as f32 * div_w
-        + idx as f32 * (tool_w + 2.0)
-        + tool_w * 0.5;
-    Pos2::new(x, PALETTE_H * 0.5)
+    let layout = toolbar::palette_layout(win_w, Tool::Select);
+    let (left, right) = layout.tracks[group];
+    let (_, x) = layout
+        .slots
+        .iter()
+        .filter(|(_, x)| *x > left && *x < right)
+        .nth(idx)
+        .expect("group has that button");
+    Pos2::new(*x, PALETTE_H * 0.5)
 }
 
 fn texts(out: &egui::FullOutput) -> Vec<String> {
@@ -229,4 +221,28 @@ fn uat_polygon_geometry_matches_hit_and_bounds() {
             assert!(b.inflate(1.0).contains(*p), "{kind:?} vertex outside bounds");
         }
     }
+}
+
+/// At the minimum window width the hidden shapes are picked from the menu.
+#[test]
+fn uat_overflow_menu_arms_a_hidden_shape() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(640.0, 480.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, ed: &mut Editor| {
+                toolbar::render_tool_palette(ui, ed);
+            },
+            Editor::new(Document::new(800, 500, 1.0)),
+        );
+    h.run();
+    // opened from the keyboard: the button takes focus and answers Enter
+    h.get_by_label("More shape tools").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label(&Tool::Star.tooltip()).click();
+    h.run();
+    assert_eq!(h.state().tool(), Tool::Star);
 }

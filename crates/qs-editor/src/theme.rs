@@ -9,7 +9,7 @@ use eframe::epaint::{Mesh, Vertex, WHITE_UV};
 
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
 /// Second chrome row: the flat grouped tool palette.
-pub const PALETTE_HEIGHT: f32 = 40.0;
+pub const PALETTE_HEIGHT: f32 = 44.0;
 pub const INSPECTOR_HEIGHT: f32 = 36.0;
 pub const CHROME_PAD_X: f32 = qs_theme::space::MD as f32;
 
@@ -131,13 +131,58 @@ pub fn apply_macos_visuals(ctx: &egui::Context) {
     sync_egui_visuals(ctx);
 }
 
+/// The host passes its reading of the OS "reduce motion" setting in
+/// `QS_REDUCE_MOTION`; an editor opened on its own asks the OS itself.
+fn reduced_motion() -> bool {
+    let handoff = std::env::var_os("QS_REDUCE_MOTION");
+    reduce_motion_from(handoff.as_deref(), system_reduced_motion)
+}
+
+fn reduce_motion_from(handoff: Option<&std::ffi::OsStr>, system: impl FnOnce() -> bool) -> bool {
+    match handoff {
+        Some(v) => v == "1",
+        None => system(),
+    }
+}
+
+fn system_reduced_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// `secs` for an explicit animation, or zero when motion is reduced.
+pub fn anim_secs(secs: f32) -> f32 {
+    if reduced_motion() {
+        0.0
+    } else {
+        secs
+    }
+}
+
 /// Re-apply egui visuals for the currently active `qs_theme::pal()` (used on
 /// startup and whenever the user toggles Light/Dark live).
 pub fn sync_egui_visuals(ctx: &egui::Context) {
     let dark = qs_theme::pal().dark;
     let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
     ctx.set_theme(theme);
+    let reduced = reduced_motion();
     ctx.style_mut_of(theme, |s| {
+        s.animation_time = if reduced {
+            0.0
+        } else {
+            (qs_theme::motion::FAST / 1000.0) as f32
+        };
+        s.scroll_animation = if reduced {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
         s.visuals.dark_mode = dark;
         // Crisp text rendering on 1x (non-HiDPI) displays:
         // - Keep font hinting enabled and disable horizontal subpixel binning
@@ -449,7 +494,7 @@ pub fn paint_segmented_track(painter: &egui::Painter, rect: Rect, corner_radius:
 /// Callers pass the result into the `hot` params of the paint fns below.
 pub fn hot_t(resp: &egui::Response) -> f32 {
     resp.ctx
-        .animate_bool_with_time(resp.id, resp.hovered(), 0.12)
+        .animate_bool_with_time(resp.id, resp.hovered(), anim_secs(0.12))
 }
 
 fn mix_c(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -624,4 +669,19 @@ pub fn popover_frame() -> egui::Frame {
             color: Color32::from_black_alpha(if qs_theme::pal().dark { 110 } else { 36 }),
         })
         .inner_margin(egui::Margin::same(6))
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::reduce_motion_from;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn app_handoff_wins_and_its_absence_asks_the_system() {
+        let unused = || panic!("the handoff must not consult the system");
+        assert!(reduce_motion_from(Some(OsStr::new("1")), unused));
+        assert!(!reduce_motion_from(Some(OsStr::new("0")), unused));
+        assert!(reduce_motion_from(None, || true));
+        assert!(!reduce_motion_from(None, || false));
+    }
 }

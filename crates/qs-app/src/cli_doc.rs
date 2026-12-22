@@ -219,6 +219,8 @@ fn write_out(out: &Path, doc: &Document, base: &RgbaImage, quality: u8) -> Resul
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
+    // whatever this replaces may show what has since been covered
+    qs_library::thumbs::forget(out);
     if ext == "qsdoc" {
         let thumb = qsdoc::make_thumb(base);
         qsdoc::write(out, doc, base, Some(&thumb))?;

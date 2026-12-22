@@ -170,8 +170,10 @@ fn redact(args: &[String]) -> Result<()> {
             file.file_stem().and_then(|s| s.to_str()).unwrap_or("out")
         )));
     let mut img = open_image(&file)?;
-    let hits = crate::safe_share::scan(&img, &lang_of(args));
-    crate::safe_share::pixelate(&mut img, &hits);
+    let hits = crate::safe_share::try_scan(&img, &lang_of(args))
+        .context("OCR failed, nothing was written")?;
+    crate::safe_share::cover(&mut img, &hits);
+    qs_library::thumbs::forget(&out);
     img.save(&out).with_context(|| format!("save {}", out.display()))?;
     if wants_json(args) {
         println!(

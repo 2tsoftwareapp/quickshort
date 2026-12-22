@@ -33,6 +33,7 @@ mod dest;
 mod destsecret;
 mod macperm;
 mod meter;
+mod motion;
 mod pin;
 mod quick_access;
 mod record;

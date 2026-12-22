@@ -2,12 +2,17 @@
 //!
 //! Both callers used to decode every capture at full resolution — a 5K
 //! screenshot or a very tall scroll capture — just to shrink it to ~120 px,
-//! and re-did that work on every scan. Thumbnails are instead decoded once,
-//! resized, and stored on disk under `<cache>/quickshort/thumbs/`, keyed by
-//! (canonical path, length, mtime, target size): a re-scan hits the cache and
-//! never opens the source image. `.qsdoc` documents keep using their embedded
-//! preview via `qsdoc::read_thumb`, which is cheaper than decoding the base
-//! layer.
+//! and re-did that work on every scan. Image thumbnails are instead decoded
+//! once, resized, and stored on disk under `<cache>/quickshort/thumbs/`, keyed
+//! by (canonical path, length, mtime, target size): a re-scan hits the cache
+//! and never opens the source image.
+//!
+//! A cached picture can outlive what it shows — a capture redacted or deleted
+//! since. So `.qsdoc` documents are never cached (their embedded preview is
+//! already cheap to read), a new version of an image drops the older ones, and
+//! code that rewrites or removes a file calls [`forget`]. This limits leftover
+//! copies; it is not secure erasure, and a file changed by another program
+//! keeps its old entry until the next request for it or the age prune.
 //!
 //! The cache is bounded (`MAX_CACHED` files, oldest-mtime eviction) and every
 //! write goes through a temp file + rename so a crash mid-encode cannot leave
@@ -40,7 +45,13 @@ pub fn fit_within((w, h): (u32, u32), (max_w, max_h): (u32, u32)) -> (u32, u32) 
 /// The cached thumbnail for `path` at `max` bounding size, decoding and
 /// caching it on first request. `None` when the source cannot be decoded.
 pub fn thumbnail(path: &Path, is_qsdoc: bool, max: (u32, u32)) -> Option<RgbaImage> {
-    let cached = cache_file(path, max);
+    let is_doc = is_qsdoc || kind_of(path) == Some(EntryKind::Document);
+    if is_doc {
+        if let Some(dir) = cache_dir() {
+            remove_entries(&dir, is_old_naming);
+        }
+    }
+    let cached = if is_doc { None } else { cache_file(path, max) };
     if let Some(file) = cached.as_deref() {
         if let Some(img) = image::open(file).ok().map(|i| i.to_rgba8()) {
             return Some(img);
@@ -62,6 +73,50 @@ pub fn thumbnail(path: &Path, is_qsdoc: bool, max: (u32, u32)) -> Option<RgbaIma
     Some(small)
 }
 
+/// Drop every cached thumbnail of `path`. Call after rewriting or removing a
+/// file; it may already be gone.
+pub fn forget(path: &Path) {
+    if let Some(dir) = cache_dir() {
+        let prefix = path_key(path);
+        remove_entries(&dir, |name| name.starts_with(&prefix));
+    }
+}
+
+/// The part of an entry name shared by every version and size of one file.
+/// Canonicalizes the folder, not the file, so it still matches once the file
+/// is gone.
+fn path_key(path: &Path) -> String {
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) => std::fs::canonicalize(dir)
+                .map_or_else(|_| path.to_path_buf(), |d| d.join(name)),
+            _ => path.to_path_buf(),
+        }
+    });
+    let mut h = DefaultHasher::new();
+    full.hash(&mut h);
+    format!("{:016x}-", h.finish())
+}
+
+/// Entries named before the file's path was part of the name: 16 hex digits.
+fn is_old_naming(name: &str) -> bool {
+    name.strip_suffix(".png")
+        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn remove_entries(dir: &Path, stale: impl Fn(&str) -> bool) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if e.file_name().to_str().is_some_and(&stale) {
+            if let Err(err) = fs::remove_file(e.path()) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("thumbnail cache: cannot remove {:?}: {err}", e.path());
+                }
+            }
+        }
+    }
+}
+
 /// Full-resolution decode of the source — the expensive step the cache is
 /// meant to avoid on repeat scans.
 fn decode_source(path: &Path, is_qsdoc: bool) -> Option<RgbaImage> {
@@ -77,9 +132,6 @@ fn decode_source(path: &Path, is_qsdoc: bool) -> Option<RgbaImage> {
     image::open(path).ok().map(|i| i.to_rgba8())
 }
 
-/// `<cache>/quickshort/thumbs/<hash>.png` — hash of the inputs that change
-/// the result, so an edited file re-thumbnails instead of serving a stale
-/// image, while an untouched file always hits the same entry.
 fn cache_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("QS_THUMB_CACHE_DIR") {
         return Some(PathBuf::from(dir));
@@ -87,17 +139,18 @@ fn cache_dir() -> Option<PathBuf> {
     Some(qs_core::paths::cache_base()?.join("quickshort").join("thumbs"))
 }
 
+/// `<cache>/quickshort/thumbs/<path>-<version>-<w>x<h>.png`: an edited file
+/// gets a new version, an untouched one always hits the same entry.
 fn cache_file(path: &Path, max: (u32, u32)) -> Option<PathBuf> {
     let dir = cache_dir()?;
     let meta = fs::metadata(path).ok()?;
     let mut h = DefaultHasher::new();
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).hash(&mut h);
     meta.len().hash(&mut h);
     if let Ok(mtime) = meta.modified() {
         mtime.hash(&mut h);
     }
-    max.hash(&mut h);
-    Some(dir.join(format!("{:016x}.png", h.finish())))
+    let name = format!("{}{:016x}-{}x{}.png", path_key(path), h.finish(), max.0, max.1);
+    Some(dir.join(name))
 }
 
 /// Write via a sibling temp file + rename; the cache dir is created with it.
@@ -116,7 +169,22 @@ fn store(file: &Path, img: &RgbaImage) {
         let _ = fs::remove_file(&tmp);
         return;
     }
+    drop_older_versions(dir, file);
     evict(dir);
+}
+
+/// Remove entries for earlier contents of the file `entry` was made from.
+fn drop_older_versions(dir: &Path, entry: &Path) {
+    let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    // "<path>-" is 17 bytes, "<path>-<version>-" is 34
+    let (Some(path), Some(version)) = (name.get(..17), name.get(..34)) else {
+        return;
+    };
+    remove_entries(dir, |n| {
+        is_old_naming(n) || (n.starts_with(path) && !n.starts_with(version))
+    });
 }
 
 /// Oldest-mtime eviction once the cache passes `MAX_CACHED` entries.
@@ -212,5 +280,89 @@ mod tests {
         let second = thumbnail(&src, false, (120, 76)).unwrap();
         assert_eq!(second.dimensions(), (120, 60));
         assert_ne!(first.dimensions(), second.dimensions());
+    }
+
+    /// Whether any cached picture still shows `colour`.
+    fn cache_shows(colour: [u8; 3]) -> bool {
+        fs::read_dir(test_cache_dir())
+            .unwrap()
+            .flatten()
+            .filter_map(|e| image::open(e.path()).ok())
+            .any(|i| i.to_rgb8().pixels().any(|p| p.0 == colour))
+    }
+
+    fn solid(path: &Path, w: u32, h: u32, c: [u8; 3]) {
+        RgbaImage::from_pixel(w, h, image::Rgba([c[0], c[1], c[2], 255]))
+            .save(path)
+            .unwrap();
+    }
+
+    /// A redaction added after opening must not leave the earlier picture
+    /// of the document on disk.
+    #[test]
+    fn documents_are_never_written_to_the_cache() {
+        let _lock = cache_lock();
+        test_cache_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("shot.qsdoc");
+        let base = RgbaImage::from_pixel(640, 480, image::Rgba([11, 201, 31, 255]));
+        let doc = qs_doc::Document::new(640, 480, 1.0);
+        qs_doc::qsdoc::write(&src, &doc, &base, None).unwrap();
+        assert!(thumbnail(&src, true, (120, 76)).is_some(), "still shown");
+        assert!(!cache_shows([11, 201, 31]));
+    }
+
+    #[test]
+    fn a_rewritten_image_leaves_no_older_thumbnail() {
+        let _lock = cache_lock();
+        test_cache_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("shot.png");
+        solid(&src, 640, 480, [12, 202, 32]);
+        thumbnail(&src, false, (120, 76)).unwrap();
+        thumbnail(&src, false, (232, 144)).unwrap();
+        assert!(cache_shows([12, 202, 32]));
+
+        solid(&src, 800, 400, [13, 203, 33]);
+        thumbnail(&src, false, (120, 76)).unwrap();
+        assert!(!cache_shows([12, 202, 32]), "every size of the old picture");
+        assert!(cache_shows([13, 203, 33]));
+    }
+
+    #[test]
+    fn forget_drops_every_size_even_after_the_file_is_gone() {
+        let _lock = cache_lock();
+        test_cache_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let (src, other) = (dir.path().join("shot.png"), dir.path().join("other.png"));
+        solid(&src, 640, 480, [14, 204, 34]);
+        solid(&other, 640, 480, [15, 205, 35]);
+        for size in [(120, 76), (232, 144)] {
+            thumbnail(&src, false, size).unwrap();
+        }
+        thumbnail(&other, false, (120, 76)).unwrap();
+        fs::remove_file(&src).unwrap();
+        forget(&src);
+        assert!(!cache_shows([14, 204, 34]));
+        assert!(cache_shows([15, 205, 35]), "other files keep theirs");
+    }
+
+    /// Entries from before the current naming cannot be matched to a file,
+    /// so they are dropped; they may show what was since redacted.
+    #[test]
+    fn entries_with_the_old_naming_are_removed() {
+        let _lock = cache_lock();
+        let cache = test_cache_dir();
+        let old = cache.join("0123456789abcdef.png");
+        solid(&old, 8, 8, [16, 206, 36]);
+        let keep = cache.join("notes.png");
+        solid(&keep, 8, 8, [17, 207, 37]);
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("shot.png");
+        solid(&src, 640, 480, [18, 208, 38]);
+        thumbnail(&src, false, (120, 76)).unwrap();
+        assert!(!old.exists());
+        assert!(keep.exists(), "only cache-shaped names are touched");
+        fs::remove_file(keep).unwrap();
     }
 }

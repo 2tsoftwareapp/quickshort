@@ -93,7 +93,7 @@ impl Editor {
         if changed {
             // Recovery/close guards must see live edits, while the session
             // still contributes only one undo entry when it ends.
-            self.mark_modified();
+            self.bump_rev();
         }
         true
     }

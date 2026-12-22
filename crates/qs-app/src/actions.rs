@@ -837,7 +837,8 @@ pub fn open_editor(p: &Path) {
             std::process::Command::new(bin)
                 .arg(p)
                 .env("QS_THEME", &cfg.theme)
-                .env("QS_ACCENT", &accent_hex),
+                .env("QS_ACCENT", &accent_hex)
+                .env("QS_REDUCE_MOTION", if crate::motion::reduced() { "1" } else { "0" }),
         )
     };
     if let Some(editor) = sibling_editor {

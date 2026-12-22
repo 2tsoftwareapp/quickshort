@@ -28,8 +28,10 @@ const COUNTDOWN_S: u64 = 3;
 const CANCEL: (f64, f64, f64, f64) = (8.0, 10.0, 52.0, 26.0);
 const RESTART: (f64, f64, f64, f64) = (64.0, 10.0, 58.0, 26.0);
 const PAUSE: (f64, f64, f64, f64) = (126.0, 10.0, 54.0, 26.0);
-const DOT_X: f64 = 194.0;
-const LABEL_X: f64 = 206.0;
+const DOT_X: f64 = 189.0;
+const LABEL_X: f64 = 199.0;
+/// clear space kept between the timer and the level meter
+const LABEL_GAP: f64 = 4.0;
 const STOP: (f64, f64, f64, f64) = (316.0, 10.0, 52.0, 26.0);
 /// Audio level bar between the clock and Stop — 10×22 px track.
 const METER: (f64, f64, f64, f64) = (294.0, 12.0, 10.0, 22.0);
@@ -73,6 +75,8 @@ pub struct RecStop {
     a11y_active: bool,
     /// AccessKit must attach before the first show — visible on first pump
     show_after_init: bool,
+    /// the entrance runs once, after the first frame is on screen
+    entered: bool,
 }
 
 impl RecStop {
@@ -98,6 +102,7 @@ impl RecStop {
         let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         crate::widgets::round_window(&win, crate::widgets::popup_radius(H / 2.0));
         crate::widgets::place_popup(&win, el, pos, W, H);
+        crate::motion::prepare(&win);
         let surf = SbContext::new(win.clone())
             .and_then(|c| Surface::new(&c, win.clone()))
             .map_err(|e| anyhow::anyhow!("rec surface: {e}"))?;
@@ -114,6 +119,7 @@ impl RecStop {
             a11y: Some(a11y),
             a11y_active: false,
             show_after_init: true,
+            entered: false,
         })
     }
 
@@ -296,132 +302,160 @@ impl RecStop {
             return;
         };
         buf.fill(0);
-        let scale = self.win.scale_factor();
-        let mut cv = Canvas::new(&mut buf, sw, sh, scale);
-
-        card_chrome(
-            &mut cv,
-            W,
-            H,
-            crate::widgets::popup_radius(H / 2.0),
-            qs_theme::pal().popover,
-            qs_theme::pal().popover_border,
-            qs_theme::pal().fringe,
-        );
-
-        let t = Txt {
-            font: &self.font,
-            scale,
+        let view = BarView {
+            countdown: match self.phase {
+                Phase::Countdown { until } => {
+                    Some(until.saturating_duration_since(Instant::now()).as_secs() + 1)
+                }
+                _ => None,
+            },
+            paused: self.phase == Phase::Paused,
+            secs: self.t0.elapsed().as_secs_f64(),
+            level: self.meter.value(),
+            hover: self.hover,
         };
-
-        if let Phase::Countdown { until } = self.phase {
-            let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
-            let label = format!("Recording in {left}");
-            // countdown digit is live — tabular so the centered label
-            // doesn't wander sideways as it counts down
-            let tw = t.width_tnum(12.0, &label);
-            t.draw_tnum(
-                &mut cv,
-                (W - tw) / 2.0,
-                H / 2.0 + 4.5,
-                12.0,
-                &label,
-                qs_theme::pal().fg,
-            );
-            // Cancel is the only live button before the capture starts
-            Self::button(&mut cv, &t, CANCEL, "Cancel", 1, self.hover, false);
-            let _ = buf.present();
-            self.update_accessibility();
-            return;
-        }
-
-        let paused = self.phase == Phase::Paused;
-        // pulsing record dot — amber while paused
-        let pulse = if paused {
-            1.0
-        } else {
-            0.55 + 0.45 * (self.t0.elapsed().as_secs_f64() * 3.0).sin().abs()
-        };
-        let dot = if paused {
-            qs_theme::pal().warning
-        } else {
-            qs_theme::pal().danger
-        };
-        disc(&mut cv, DOT_X, H / 2.0, 5.0, dot, pulse);
-
-        // elapsed wall time — wallclock pts stamps keep the mp4 duration
-        // honest across a pause, so the clock honestly keeps counting
-        let secs = self.t0.elapsed().as_secs();
-        let label = if paused {
-            format!("PAUSED {}:{:02}", secs / 60, secs % 60)
-        } else {
-            format!("REC {}:{:02}", secs / 60, secs % 60)
-        };
-        // tabular digits — the clock must not shift width every second
-        t.draw_tnum(&mut cv, LABEL_X, H / 2.0 + 4.5, 12.0, &label, qs_theme::pal().fg);
-
-        // level meter (#123): quiet bar that fills bottom-up; a frozen
-        // empty bar while audio is on tells the user the source is dead
-        let lv = self.meter.value();
-        let track = qs_theme::pal().control;
-        pill(&mut cv, METER, METER.3 / 2.0, track, track, 1.0);
-        if lv > 0.01 {
-            let fh = (METER.3 * lv as f64).max(3.0);
-            let fr = (METER.0, METER.1 + METER.3 - fh, METER.2, fh);
-            let fg = qs_theme::accent();
-            pill(&mut cv, fr, (METER.2 / 2.0).min(fh / 2.0), fg, fg, 1.0);
-        }
-
-        let hover = self.hover;
-        Self::button(&mut cv, &t, CANCEL, "Cancel", 1, hover, false);
-        Self::button(&mut cv, &t, RESTART, "Restart", 2, hover, false);
-        Self::button(
-            &mut cv,
-            &t,
-            PAUSE,
-            if paused { "Resume" } else { "Pause" },
-            3,
-            hover,
-            false,
-        );
-        Self::button(&mut cv, &t, STOP, "Stop", 4, hover, true);
+        paint(&mut buf, sw, sh, self.win.scale_factor(), &self.font, &view);
         let _ = buf.present();
+        self.presented();
+    }
+
+    fn presented(&mut self) {
+        if !self.entered {
+            self.entered = true;
+            crate::motion::enter(&self.win);
+        }
         self.update_accessibility();
     }
+}
 
-    fn button(
-        cv: &mut Canvas,
-        t: &Txt,
-        r: (f64, f64, f64, f64),
-        label: &str,
-        idx: u8,
-        hover: u8,
-        primary: bool,
-    ) {
-        let hot = hover == idx;
-        let fill = if primary && hot {
-            qs_theme::danger_deep()
-        } else {
-            qs_theme::pal().control
-        };
-        pill(
-            cv,
-            r,
-            7.0,
-            fill,
-            qs_theme::pal().popover_border,
-            1.0,
-        );
-        let tw = t.width(11.0, label);
-        t.draw(
-            cv,
-            r.0 + (r.2 - tw) / 2.0,
-            r.1 + 17.5,
-            11.0,
-            label,
+/// What the bar shows, apart from the window so a test can render it.
+struct BarView {
+    /// seconds left before capture starts
+    countdown: Option<u64>,
+    paused: bool,
+    secs: f64,
+    level: f32,
+    hover: u8,
+}
+
+fn paint(buf: &mut [u32], sw: usize, sh: usize, scale: f64, font: &Font, v: &BarView) {
+    let mut cv = Canvas::new(buf, sw, sh, scale);
+
+    card_chrome(
+        &mut cv,
+        W,
+        H,
+        crate::widgets::popup_radius(H / 2.0),
+        qs_theme::pal().popover,
+        qs_theme::pal().popover_border,
+        qs_theme::pal().fringe,
+    );
+
+    let t = Txt {
+        font,
+        scale,
+    };
+
+    if let Some(left) = v.countdown {
+        let label = format!("Recording in {left}");
+        // countdown digit is live — tabular so the centered label
+        // doesn't wander sideways as it counts down
+        let tw = t.width_tnum(12.0, &label);
+        t.draw_tnum(
+            &mut cv,
+            (W - tw) / 2.0,
+            H / 2.0 + 4.5,
+            12.0,
+            &label,
             qs_theme::pal().fg,
         );
+        // Cancel is the only live button before the capture starts
+        button(&mut cv, &t, CANCEL, "Cancel", 1, v.hover, false);
+        return;
     }
+
+    let paused = v.paused;
+    // pulsing record dot — amber while paused
+    let pulse = if paused {
+        1.0
+    } else {
+        0.55 + 0.45 * (v.secs * 3.0).sin().abs()
+    };
+    let dot = if paused {
+        qs_theme::pal().warning
+    } else {
+        qs_theme::pal().danger
+    };
+    disc(&mut cv, DOT_X, H / 2.0, 5.0, dot, pulse);
+
+    // elapsed wall time — wallclock pts stamps keep the mp4 duration
+    // honest across a pause, so the clock honestly keeps counting
+    let secs = v.secs as u64;
+    let label = timer_label(paused, secs);
+    // tabular digits — the clock must not shift width every second
+    let size = timer_size(&t, &label);
+    t.draw_tnum(&mut cv, LABEL_X, H / 2.0 + 4.5, size, &label, qs_theme::pal().fg);
+
+    // level meter (#123): quiet bar that fills bottom-up; a frozen
+    // empty bar while audio is on tells the user the source is dead
+    let lv = v.level;
+    let track = qs_theme::pal().control;
+    pill(&mut cv, METER, METER.3 / 2.0, track, track, 1.0);
+    if lv > 0.01 {
+        let fh = (METER.3 * lv as f64).max(3.0);
+        let fr = (METER.0, METER.1 + METER.3 - fh, METER.2, fh);
+        let fg = qs_theme::accent();
+        pill(&mut cv, fr, (METER.2 / 2.0).min(fh / 2.0), fg, fg, 1.0);
+    }
+
+    let hover = v.hover;
+    button(&mut cv, &t, CANCEL, "Cancel", 1, hover, false);
+    button(&mut cv, &t, RESTART, "Restart", 2, hover, false);
+    button(
+        &mut cv,
+        &t,
+        PAUSE,
+        if paused { "Resume" } else { "Pause" },
+        3,
+        hover,
+        false,
+    );
+    button(&mut cv, &t, STOP, "Stop", 4, hover, true);
+}
+
+fn button(
+    cv: &mut Canvas,
+    t: &Txt,
+    r: (f64, f64, f64, f64),
+    label: &str,
+    idx: u8,
+    hover: u8,
+    primary: bool,
+) {
+    let hot = hover == idx;
+    // Stop is the bar's main action: filled at rest, not only on hover
+    let (fill, border, fg) = if primary {
+        let fill = qs_theme::danger_deep();
+        (fill, fill, qs_theme::pal().on_accent)
+    } else {
+        let fill = if hot { qs_theme::pal().control_hot } else { qs_theme::pal().control };
+        (fill, qs_theme::pal().popover_border, qs_theme::pal().fg)
+    };
+    let alpha = if primary && !hot { 0.92 } else { 1.0 };
+    pill(cv, r, qs_theme::radius::MD, fill, border, alpha);
+    let tw = t.width(12.0, label);
+    t.draw(cv, r.0 + (r.2 - tw) / 2.0, r.1 + 17.5, 12.0, label, fg);
+}
+
+fn timer_label(paused: bool, secs: u64) -> String {
+    let state = if paused { "PAUSED" } else { "REC" };
+    format!("{state} {}:{:02}", secs / 60, secs % 60)
+}
+
+/// 12px, shrunk only as far as a long take needs to stay clear of the meter.
+fn timer_size(t: &Txt, label: &str) -> f64 {
+    let room = METER.0 - LABEL_GAP - LABEL_X;
+    (12.0 * room / t.width_tnum(12.0, label)).min(12.0)
 }
 
 fn in_rect(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
@@ -511,3 +545,47 @@ const CANCEL_ID: accesskit::NodeId = accesskit::NodeId(3);
 const RESTART_ID: accesskit::NodeId = accesskit::NodeId(4);
 const PAUSE_ID: accesskit::NodeId = accesskit::NodeId(5);
 const STOP_ID: accesskit::NodeId = accesskit::NodeId(6);
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+
+    /// `cargo test -p qs-app bar_png -- --ignored` writes each bar state to
+    /// the temp dir so layout changes can be eyeballed without a display.
+    #[test]
+    fn long_takes_stay_clear_of_the_meter() {
+        let font = system_font().unwrap();
+        let t = Txt { font: &font, scale: 2.0 };
+        for paused in [false, true] {
+            for minutes in [1, 10, 100, 1000, 10_000] {
+                let label = timer_label(paused, minutes * 60 + 7);
+                let size = timer_size(&t, &label);
+                let end = LABEL_X + t.width_tnum(size, &label);
+                assert!(end <= METER.0 - LABEL_GAP + 0.5, "{label} ends at {end}");
+            }
+        }
+        // ordinary takes keep the full size
+        assert_eq!(timer_size(&t, &timer_label(true, 67)), 12.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn bar_png() {
+        let font = system_font().unwrap();
+        let view = |countdown, paused| BarView { countdown, paused, secs: 67.0, level: 0.6, hover: 0 };
+        for theme in ["dark", "light"] {
+            qs_theme::set_theme(theme);
+            for (name, v) in [("count", view(Some(3), false)), ("rec", view(None, false)), ("paused", view(None, true)), ("long", BarView { secs: 607.0, ..view(None, true) }), ("hours", BarView { secs: 6007.0, ..view(None, true) })] {
+                let (w, h) = (W as usize * 2, H as usize * 2);
+                let mut buf = vec![0u32; w * h];
+                paint(&mut buf, w, h, 2.0, &font, &v);
+                let img = image::RgbImage::from_fn(w as u32, h as u32, |x, y| {
+                    let px = buf[y as usize * w + x as usize];
+                    image::Rgb([(px >> 16) as u8, (px >> 8) as u8, px as u8])
+                });
+                img.save(std::env::temp_dir().join(format!("quickshort-bar-{theme}-{name}.png"))).unwrap();
+            }
+        }
+        qs_theme::set_theme("dark");
+    }
+}

@@ -497,7 +497,7 @@ impl Editor {
         let pre = pre.unwrap_or_else(|| self.snap());
         if is_callout {
             if pre != self.snap() {
-                self.mark_modified();
+                self.bump_rev();
             }
             self.begin_text_edit_with(id, pre);
         } else if pre != self.snap() {

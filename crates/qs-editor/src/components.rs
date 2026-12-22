@@ -95,13 +95,15 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     let resp = egui::Frame::NONE
         .fill(theme::bg_card())
         .stroke(Stroke::new(1.0, theme::border_subtle()))
-        .corner_radius(rad(radius::SM))
+        .corner_radius(rad(radius::MD))
         .inner_margin(egui::Margin::symmetric(sp(space::MD) as i8, 11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
     let r = resp.response.rect;
+    // air between sections, so each card reads as one group
+    ui.add_space(2.0);
     let spec = if qs_theme::pal().dark {
         Color32::from_white_alpha(16)
     } else {
@@ -109,8 +111,8 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     };
     ui.painter().line_segment(
         [
-            Pos2::new(r.left() + sp(radius::SM), r.top() + 0.75),
-            Pos2::new(r.right() - sp(radius::SM), r.top() + 0.75),
+            Pos2::new(r.left() + sp(radius::MD), r.top() + 0.75),
+            Pos2::new(r.right() - sp(radius::MD), r.top() + 0.75),
         ],
         Stroke::new(1.0, spec),
     );
@@ -124,7 +126,7 @@ pub fn section_header(ui: &mut egui::Ui, title: &str) {
             .size(fs(font::CAPTION))
             .strong()
             .extra_letter_spacing(0.55)
-            .color(theme::text_tertiary()),
+            .color(theme::text_secondary()),
     );
     ui.add_space(sp(space::XS));
 }
@@ -145,7 +147,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, variant: ButtonVariant, tip: &str)
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
     a11y_button(ui, &resp, label);
     let hovered = resp.hovered();
-    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
+    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs(0.12));
     let painter = ui.painter();
     let cr = rad(radius::MD);
 
@@ -282,7 +284,7 @@ pub fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str) -> bool {
     let progress = ui.ctx().animate_bool_with_time(
         resp.id,
         *on,
-        (qs_theme::motion::FAST / 1000.0) as f32,
+        crate::theme::anim_secs((qs_theme::motion::FAST / 1000.0) as f32),
     );
     let track = theme::switch_off().lerp_to_gamma(theme::accent_blue(), progress);
     painter.rect_filled(sw_rect, rad(radius::PILL), track);
@@ -917,7 +919,7 @@ fn menu_row(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, label));
     let hovered = enabled && resp.hovered();
-    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
+    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs(0.12));
     let painter = ui.painter();
     let cr = rad(radius::SM);
 

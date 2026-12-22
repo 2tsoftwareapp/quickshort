@@ -7,7 +7,7 @@ mod tools;
 mod top;
 
 pub use properties::{has_options, render_properties_bar};
-pub use tools::render_tool_palette;
+pub use tools::{palette_layout, render_tool_palette, PaletteLayout, PaletteSlot};
 pub use top::{render_top_bar, TopBarResult, ZoomCmd};
 
 use eframe::egui::Color32;

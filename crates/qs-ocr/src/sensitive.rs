@@ -126,6 +126,14 @@ pub fn findings(text: &str) -> Vec<Finding> {
                 }
             }
         }
+        if let Some(n) = split_email(text, &toks[i..]) {
+            out.push(Finding {
+                range: r.start..toks[i + n - 1].0.end,
+                kind: Kind::Email,
+            });
+            i += n;
+            continue;
+        }
         if let Some(kind) = token_kind(tok) {
             out.push(Finding { range: r, kind });
             i += 1;
@@ -171,7 +179,8 @@ pub fn findings(text: &str) -> Vec<Finding> {
 /// Whitespace-separated tokens with surrounding punctuation trimmed, each
 /// with its byte range in `text`.
 fn tokens(text: &str) -> Vec<(Range<usize>, &str)> {
-    const PUNCT: &str = ",;:\"'()[]{}<>";
+    // "|" is a mark OCR adds beside text
+    const PUNCT: &str = ",;:\"'()[]{}<>|";
     let mut out = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
@@ -179,7 +188,8 @@ fn tokens(text: &str) -> Vec<(Range<usize>, &str)> {
             (true, Some(s)) => {
                 let raw = &text[s..i];
                 let lead = raw.len() - raw.trim_start_matches(|c| PUNCT.contains(c)).len();
-                let trimmed = raw[lead..].trim_end_matches(|c| PUNCT.contains(c));
+                // a sentence period is not part of an address or a number
+                let trimmed = raw[lead..].trim_end_matches(|c| c == '.' || PUNCT.contains(c));
                 if !trimmed.is_empty() {
                     out.push((s + lead..s + lead + trimmed.len(), trimmed));
                 }
@@ -190,6 +200,36 @@ fn tokens(text: &str) -> Vec<(Range<usize>, &str)> {
         }
     }
     out
+}
+
+/// How many leading tokens form an address that OCR broke at the "@"
+/// ("name @example.com"). Only whitespace next to the "@" is bridged.
+fn split_email(text: &str, toks: &[(Range<usize>, &str)]) -> Option<usize> {
+    [3, 2].into_iter().find(|&n| {
+        let Some(parts) = toks.get(..n) else {
+            return false;
+        };
+        let broken_at_the_at = parts.windows(2).all(|w| {
+            (w[0].1.ends_with('@') || w[1].1.starts_with('@'))
+                && text[w[0].0.end..w[1].0.start].trim().is_empty()
+        });
+        if !broken_at_the_at {
+            return false;
+        }
+        let joined: String = parts.iter().map(|p| p.1).collect();
+        let Some((local, domain)) = joined.split_once('@') else {
+            return false;
+        };
+        // stricter than a single token: "@ 5.30pm" is not a domain
+        !local.is_empty()
+            && local
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c))
+            && !domain.contains('@')
+            && domain.rsplit_once('.').is_some_and(|(host, tld)| {
+                !host.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+            })
+    })
 }
 
 fn token_kind(tok: &str) -> Option<Kind> {
@@ -300,13 +340,19 @@ fn is_card_number(run: &str) -> bool {
         .filter(|g| !g.is_empty())
         .map(str::len)
         .collect();
-    let layout = match groups.as_slice() {
-        [_] => true,
-        [4, 6, 5] => true,
-        [first @ .., last] => first.iter().all(|&g| g == 4) && (1..=4).contains(last),
-        [] => false,
-    };
-    if !layout || groups.iter().sum::<usize>() != d.len() {
+    // OCR often merges printed groups ("41111111 11111111"), so a break
+    // counts when it falls on a group boundary of either card layout.
+    let breaks: Vec<usize> = groups
+        .iter()
+        .scan(0, |at, len| {
+            *at += len;
+            Some(*at)
+        })
+        .take(groups.len().saturating_sub(1))
+        .collect();
+    let fours = breaks.iter().all(|b| b % 4 == 0);
+    let amex = d.len() == 15 && breaks.iter().all(|&b| b == 4 || b == 10);
+    if !(fours || amex) || groups.iter().sum::<usize>() != d.len() {
         return false;
     }
     let sum: u32 = d
@@ -418,5 +464,52 @@ mod tests {
         assert_eq!(kinds("a@b.co"), [Kind::Email]);
         assert_eq!(kinds("10.0.0.7:8080"), [Kind::IpAddress]);
         assert_eq!(kinds("api_key=abcdef123"), [Kind::Secret]);
+    }
+
+    /// OCR merges printed digit groups; these are lines Vision returned for
+    /// "4111 1111 1111 1111".
+    #[test]
+    fn cards_with_merged_digit_groups_are_still_cards() {
+        for t in [
+            "41111111 11111111",
+            "4111 1111 11111111",
+            "411111111111 1111",
+            "4111-11111111-1111",
+            "378282246310005",
+            "3782 82246310005",
+            "3782822463 10005",
+        ] {
+            assert_eq!(kinds(t), [Kind::Card], "{t}");
+        }
+        // a break that is not a group boundary is not a card layout
+        assert!(kinds("411 1111111111111").is_empty());
+        // same layout, failed checksum
+        assert!(kinds("41111111 11111112").is_empty());
+    }
+
+    /// OCR adds spaces around the "@"; the whole address must be covered.
+    #[test]
+    fn emails_split_at_the_at_sign_are_covered_whole() {
+        for t in [
+            "alice.tester @examble.com",
+            "alice.tester@ example.com",
+            "alice.tester @ example.com",
+        ] {
+            let f = findings(t);
+            assert_eq!(kinds(t), [Kind::Email], "{t}");
+            assert_eq!(f[0].range, 0..t.len(), "{t}");
+        }
+        assert!(kinds("meet me @ 5.30pm").is_empty());
+        assert!(kinds("size @ 2x").is_empty());
+    }
+
+    #[test]
+    fn stray_marks_and_sentence_periods_do_not_hide_a_value() {
+        // the first is a line Vision returned
+        assert_eq!(kinds("4111 1111 1111 1111|"), [Kind::Card]);
+        assert_eq!(kinds("paid with 4111 1111 1111 1111."), [Kind::Card]);
+        assert_eq!(kinds("write to alice@example.com."), [Kind::Email]);
+        assert_eq!(kinds("server 10.0.0.7."), [Kind::IpAddress]);
+        assert!(kinds("version 3.14. Done.").is_empty());
     }
 }

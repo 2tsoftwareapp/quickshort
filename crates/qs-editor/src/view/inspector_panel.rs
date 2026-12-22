@@ -294,7 +294,7 @@ impl EditorApp {
         let insp_t = ctx.animate_bool_with_time(
             egui::Id::unique("image_panel_t"),
             insp_open,
-            0.18,
+            crate::theme::anim_secs(0.18),
         );
         let panel_mutated = if insp_t > 0.01 {
             let panel_resp = egui::Panel::right("image_panel")
@@ -406,7 +406,7 @@ impl EditorApp {
                                 {
                                     self.auto_redact();
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 if qa_button(
                                     ui,
                                     crate::icons::ActionIcon::Sparkles,
@@ -433,7 +433,7 @@ impl EditorApp {
                                         self.show_toast("No UI blocks detected");
                                     }
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 if qa_button(
                                     ui,
                                     crate::icons::ActionIcon::QrCode,
@@ -444,7 +444,7 @@ impl EditorApp {
                                 {
                                     self.read_qr_codes();
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 if qa_button(
                                     ui,
                                     crate::icons::ActionIcon::Languages,
@@ -455,7 +455,7 @@ impl EditorApp {
                                 {
                                     self.translate_text();
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 if qa_button(
                                     ui,
                                     crate::icons::ActionIcon::LayerFront,

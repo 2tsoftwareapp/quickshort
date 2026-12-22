@@ -121,7 +121,7 @@ impl Editor {
             self.effects_pre = Some(self.snap());
         }
         self.doc.effects = effects;
-        self.rev = self.rev.wrapping_add(1);
+        self.bump_rev();
         true
     }
 
@@ -280,7 +280,7 @@ impl Editor {
     pub fn preview_opacity(&mut self, opacity: f32) -> bool {
         self.begin_change();
         if self.apply_opacity(opacity) {
-            self.rev = self.rev.wrapping_add(1);
+            self.bump_rev();
             true
         } else {
             false
@@ -388,7 +388,7 @@ impl Editor {
             }
         }
         if changed {
-            self.rev = self.rev.wrapping_add(1);
+            self.bump_rev();
         }
         changed
     }

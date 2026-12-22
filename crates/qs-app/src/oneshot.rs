@@ -321,7 +321,7 @@ impl ApplicationHandler<Ev> for Run {
                         std::thread::spawn(move || {
                             let mut img = img;
                             if choice == Choice::Redact {
-                                crate::safe_share::pixelate(&mut img, &hits);
+                                crate::safe_share::cover(&mut img, &hits);
                             }
                             let res = sm.share(&img).map_err(|e| e.to_string());
                             let _ = px.send_event(Ev::ShareDone(res));
@@ -546,7 +546,7 @@ impl Run {
                         self.workers += 1;
                         std::thread::spawn(move || {
                             if choice == Choice::Redact {
-                                crate::safe_share::pixelate(&mut img, &hits);
+                                crate::safe_share::cover(&mut img, &hits);
                             }
                             let res = sm
                                 .share(&img)

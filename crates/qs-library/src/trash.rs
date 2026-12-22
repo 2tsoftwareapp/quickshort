@@ -17,9 +17,15 @@ pub struct TrashOutcome {
 pub fn move_all(paths: &[PathBuf]) -> Vec<TrashOutcome> {
     paths
         .iter()
-        .map(|path| TrashOutcome {
-            path: path.clone(),
-            error: trash::delete(path).err().map(|e| e.to_string()),
+        .map(|path| {
+            let error = trash::delete(path).err().map(|e| e.to_string());
+            if error.is_none() {
+                crate::thumbs::forget(path);
+            }
+            TrashOutcome {
+                path: path.clone(),
+                error,
+            }
         })
         .collect()
 }

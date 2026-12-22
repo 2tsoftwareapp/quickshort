@@ -6,6 +6,7 @@ license.workspace = true
 description = "Capture library: entry index, search, provenance and trash"
 
 [dependencies]
+log.workspace = true
 anyhow.workspace = true
 image.workspace = true
 jiff = "1"

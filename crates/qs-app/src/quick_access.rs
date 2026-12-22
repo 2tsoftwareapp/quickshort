@@ -173,6 +173,11 @@ pub struct QuickAccess {
     a11y_active: bool,
     /// AccessKit must attach before the first show — visible on first pump
     show_after_init: bool,
+    /// the entrance runs once, after the first frame is on screen
+    entered: bool,
+    /// expiry fade in progress; the card is dropped when it ends
+    #[cfg(target_os = "macos")]
+    closing: Option<Instant>,
 }
 
 impl QuickAccess {
@@ -206,6 +211,7 @@ impl QuickAccess {
         let a11y = accesskit_winit::Adapter::with_event_loop_proxy(el, &win, proxy);
         crate::widgets::round_window(&win, crate::widgets::popup_radius(qs_theme::radius::XL));
         crate::widgets::place_popup(&win, el, pos, W, H);
+        crate::motion::prepare(&win);
         let surf = SbContext::new(win.clone())
             .and_then(|c| Surface::new(&c, win.clone()))
             .map_err(|e| anyhow::anyhow!("card surface: {e}"))?;
@@ -230,6 +236,9 @@ impl QuickAccess {
             a11y: Some(a11y),
             a11y_active: false,
             show_after_init: true,
+            entered: false,
+            #[cfg(target_os = "macos")]
+            closing: None,
         })
     }
 
@@ -291,12 +300,29 @@ impl QuickAccess {
             self.show_after_init = false;
             self.win.set_visible(true);
         }
-        if Instant::now() >= self.st.deadline {
+        let now = Instant::now();
+        if now >= self.st.deadline {
+            #[cfg(target_os = "macos")]
+            {
+                let end = *self.closing.get_or_insert_with(|| {
+                    crate::motion::fade(&self.win, 0.0);
+                    now + crate::motion::EXIT
+                });
+                if now < end {
+                    return Some(end);
+                }
+            }
             return None;
+        }
+        // an action during the fade restarted the countdown
+        #[cfg(target_os = "macos")]
+        if self.closing.take().is_some() {
+            crate::motion::fade(&self.win, 1.0);
         }
         // the countdown strip animates — repaint every tick
         self.win.request_redraw();
-        Some(Instant::now() + Duration::from_millis(120))
+        let tick = if crate::motion::reduced() { 250 } else { 33 };
+        Some(now + Duration::from_millis(tick))
     }
 
     /// Route a window event; `Some(action)` means the host should act on it.
@@ -511,6 +537,10 @@ impl QuickAccess {
         let scale = self.win.scale_factor();
         self.st.render(&mut buf, sw, sh, scale);
         let _ = buf.present();
+        if !self.entered {
+            self.entered = true;
+            crate::motion::enter(&self.win);
+        }
         self.update_accessibility();
     }
 }
@@ -614,37 +644,30 @@ impl CardState {
             let dim = matches!(b, Btn::Share) && self.sharing;
             let alpha = if dim {
                 0.5
-            } else if hot {
-                1.0
             } else {
-                0.95
+                1.0
             };
-            pill(
-                &mut cv,
-                (bx, by, bw, bh),
-                7.0,
-                if hot {
-                    qs_theme::pal().control_hot
-                } else {
-                    qs_theme::pal().control
-                },
-                qs_theme::pal().popover_border,
-                alpha,
-            );
+            // the first pill is the card's main action (Copy, or Trim for a
+            // clip): filled, so it reads before the rest
+            let primary = i == 0;
+            let (fill, border, fg) = if primary {
+                let fill = qs_theme::accent_deep();
+                (fill, fill, qs_theme::pal().on_accent)
+            } else if hot {
+                (qs_theme::pal().control_hot, qs_theme::pal().popover_border, qs_theme::pal().fg)
+            } else {
+                (qs_theme::pal().control, qs_theme::pal().popover_border, qs_theme::pal().fg)
+            };
+            // primary keeps its fill on hover and dims a step at rest
+            let alpha = if primary && !hot { 0.92 } else { alpha };
+            pill(&mut cv, (bx, by, bw, bh), qs_theme::radius::MD, fill, border, alpha);
             let label = if dim {
                 "…"
             } else {
                 b.label(self.saved.is_some(), self.shared)
             };
-            let tw = t.width(11.0, label);
-            t.draw(
-                &mut cv,
-                bx + (bw - tw) / 2.0,
-                by + 17.5,
-                11.0,
-                label,
-                qs_theme::pal().fg,
-            );
+            let tw = t.width(12.0, label);
+            t.draw(&mut cv, bx + (bw - tw) / 2.0, by + 17.5, 12.0, label, fg);
         }
 
         // share-destination popup — floats over the message area; ids
@@ -931,7 +954,7 @@ mod tests {
     use super::*;
 
     /// `cargo test -p qs-app card_png -- --ignored` writes a full-card
-    /// render so layout changes can be eyeballed without a display.
+    /// render to the temp dir so layout changes can be eyeballed without a display.
     #[test]
     #[ignore]
     fn card_png() {
@@ -963,13 +986,13 @@ mod tests {
                 image::Rgba([(px >> 16) as u8, (px >> 8) as u8, *px as u8, 255]),
             );
         }
-        out.save("/tmp/quickshort-card.png").unwrap();
+        out.save(std::env::temp_dir().join("quickshort-card.png")).unwrap();
         qs_theme::set_theme("light");
         st.render(&mut buf, w, h, 1.0);
         for (i, px) in buf.iter().enumerate() {
             out.put_pixel((i % w) as u32, (i / w) as u32, image::Rgba([(px >> 16) as u8, (px >> 8) as u8, *px as u8, 255]));
         }
-        out.save("/tmp/quickshort-card-light.png").unwrap();
+        out.save(std::env::temp_dir().join("quickshort-card-light.png")).unwrap();
         qs_theme::set_theme("dark");
     }
 }

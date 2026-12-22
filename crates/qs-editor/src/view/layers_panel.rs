@@ -17,7 +17,7 @@ impl EditorApp {
         let layers_t = ctx.animate_bool_with_time(
             egui::Id::unique("layers_panel_t"),
             layers_open,
-            0.18,
+            crate::theme::anim_secs(0.18),
         );
         let layers_mutated = if layers_t > 0.01 {
             let mut panel = egui::Panel::left("layers_panel").frame(theme::panel_gutter(true));

@@ -1,12 +1,23 @@
 //! Undo/redo history: whole-state snapshots capped at `MAX_UNDO` entries.
 use qs_doc::{Object, Orientation, RectF};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::Editor;
 
 const MAX_UNDO: usize = 200;
 
-#[derive(Clone, PartialEq)]
+/// Source of revision ids, shared by every editor: an id names one state,
+/// so a replaced editor can never repeat the one a host saved.
+static NEXT_REV: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_rev() -> u64 {
+    NEXT_REV.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone)]
 pub(crate) struct Snap {
+    /// revision of this content, restored with it
+    rev: u64,
     objects: Vec<Object>,
     view: RectF,
     region: Option<RectF>,
@@ -17,12 +28,38 @@ pub(crate) struct Snap {
     cutouts: Vec<qs_doc::Cutout>,
 }
 
+/// Content equality: the revision label is not content.
+impl PartialEq for Snap {
+    fn eq(&self, o: &Self) -> bool {
+        // destructured so a new field cannot be left out of the comparison
+        let Snap { rev: _, objects, view, region, background, step_start, orientation, effects, cutouts } = self;
+        *objects == o.objects
+            && *view == o.view
+            && *region == o.region
+            && *background == o.background
+            && *step_start == o.step_start
+            && *orientation == o.orientation
+            && *effects == o.effects
+            && *cutouts == o.cutouts
+    }
+}
+
 impl Editor {
     /// Reports the current document as modified without touching its content,
     /// so an editor comparing revisions treats it as unsaved. Used when edits
     /// are recovered from a crashed session.
     pub fn mark_modified(&mut self) {
-        self.rev = self.rev.wrapping_add(1);
+        self.bump_rev();
+        // the change is outside the history, so no undo may claim to be back
+        // at a state from before it
+        for s in self.undo.iter_mut().chain(&mut self.redo) {
+            s.rev = fresh_rev();
+        }
+    }
+
+    /// The content changed in a way the history does (or will) cover.
+    pub(crate) fn bump_rev(&mut self) {
+        self.rev = fresh_rev();
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -35,6 +72,7 @@ impl Editor {
 
     pub(crate) fn snap(&self) -> Snap {
         Snap {
+            rev: self.rev,
             objects: self.doc.objects.clone(),
             view: self.doc.view,
             region: self.doc.region,
@@ -47,6 +85,7 @@ impl Editor {
     }
 
     fn restore(&mut self, s: Snap) {
+        self.rev = s.rev;
         self.doc.objects = s.objects;
         self.doc.view = s.view;
         self.doc.region = s.region;
@@ -59,7 +98,7 @@ impl Editor {
     }
 
     pub(crate) fn push_undo(&mut self, pre: Snap) {
-        self.rev = self.rev.wrapping_add(1);
+        self.bump_rev();
         self.undo.push(pre);
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
@@ -90,11 +129,15 @@ impl Editor {
             let pre = self.snap();
             f(self);
             if pre != self.snap() {
-                self.mark_modified();
+                self.bump_rev();
             }
             return;
         }
-        let pre = self.snap();
+        let mut pre = self.snap();
+        // a live drag has moved content without relabelling it
+        if self.is_dragging() {
+            pre.rev = fresh_rev();
+        }
         f(self);
         if pre != self.snap() {
             self.push_undo(pre);
@@ -113,7 +156,6 @@ impl Editor {
         let cur = self.snap();
         self.redo.push(cur);
         self.restore(s);
-        self.rev = self.rev.wrapping_add(1);
         true
     }
 
@@ -129,7 +171,6 @@ impl Editor {
         let cur = self.snap();
         self.undo.push(cur);
         self.restore(s);
-        self.rev = self.rev.wrapping_add(1);
         true
     }
 }

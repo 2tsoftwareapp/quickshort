@@ -240,9 +240,10 @@ fn tool_redact(a: &serde_json::Value) -> Result<serde_json::Value> {
     let path = str_arg(a, "path")?;
     let mut img = open(path)?;
     let lang = crate::config::Config::load().ocr_lang;
-    let hits = crate::safe_share::scan(&img, &lang);
-    crate::safe_share::pixelate(&mut img, &hits);
+    let hits = crate::safe_share::try_scan(&img, &lang)?;
+    crate::safe_share::cover(&mut img, &hits);
     let out = tmp_png("redacted");
+    qs_library::thumbs::forget(&out);
     img.save(&out).with_context(|| format!("save {}", out.display()))?;
     Ok(serde_json::json!({
         "path": out,

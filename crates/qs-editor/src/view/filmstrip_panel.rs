@@ -21,7 +21,7 @@ impl EditorApp {
         let film_t = ctx.animate_bool_with_time(
             egui::Id::unique("filmstrip_panel_t"),
             self.viewport.show_filmstrip,
-            0.18,
+            crate::theme::anim_secs(0.18),
         );
         if film_t > 0.01 {
             let mut switch_target: Option<PathBuf> = None;
