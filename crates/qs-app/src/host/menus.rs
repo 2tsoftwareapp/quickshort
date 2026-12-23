@@ -7,6 +7,9 @@ impl Host {
     pub(super) fn on_menu(&mut self, el: &ActiveEventLoop, id: MenuId) {
         let id = id.0.as_str();
         match id {
+            tray::ID_STOP_REC => {
+                self.stop_recording();
+            }
             tray::ID_CAPTURE => self.trigger(el),
             tray::ID_CAPTURE_FULL => self.trigger_full(el),
             tray::ID_OPEN_DIR => actions::open_path(&self.cfg.save_dir()),
@@ -89,7 +92,7 @@ impl Host {
                 if let Some(p) = id.strip_prefix(tray::ID_RECENT_PREFIX) {
                     actions::open_path(&PathBuf::from(p));
                 } else if let Some(url) = id.strip_prefix(tray::ID_REVOKE_PREFIX) {
-                    if let Some(e) = self.shares.find_url(url).cloned() {
+                    if let Some(e) = crate::share::ShareStore::load().find_url(url).cloned() {
                         self.revoke(el, e);
                     }
                 }
@@ -109,6 +112,11 @@ impl Host {
         self.toast = None;
         // Wayland ignores window positions, so GNOME centers the card over
         // the user's work. Linux reports through a notification instead.
+        #[cfg(target_os = "linux")]
+        if let Some(p) = &saved {
+            crate::linux_notify::send_capture(msg, p);
+            return;
+        }
         if cfg!(target_os = "linux") {
             if saved.is_none() {
                 // nothing on disk: the clipboard is the only copy left
@@ -162,8 +170,11 @@ impl Host {
                 }
                 QaAction::CopyFile => {
                     if let Some(p) = c.saved_path() {
-                        actions::copy_file(&p, false);
-                        c.notify("Video copied to clipboard");
+                        if actions::copy_file(&p, false) {
+                            c.notify("Video copied to clipboard");
+                        } else {
+                            c.notify("Could not copy the video file");
+                        }
                     } else {
                         c.notify("No saved video yet");
                     }

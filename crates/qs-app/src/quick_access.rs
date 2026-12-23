@@ -806,6 +806,7 @@ pub fn standalone(
                     c.set_sharing(false);
                     match res {
                         Ok(l) => {
+                            crate::share::record(c.saved_path().unwrap_or_default(), &l);
                             if crate::actions::copy_text(&l.url, self.wait) {
                                 c.notify(&format!("Link copied — {}", l.note()));
                             } else {
@@ -859,8 +860,11 @@ pub fn standalone(
                 }
                 QaAction::CopyFile => {
                     if let Some(p) = c.saved_path() {
-                        crate::actions::copy_file(&p, self.wait);
-                        c.notify("Video copied to clipboard");
+                        if crate::actions::copy_file(&p, self.wait) {
+                            c.notify("Video copied to clipboard");
+                        } else {
+                            c.notify("Could not copy the video file");
+                        }
                     } else {
                         c.notify("No saved video yet");
                     }
@@ -890,8 +894,8 @@ pub fn standalone(
                 }
                 QaAction::Close => {}
                 QaAction::Share | QaAction::ShareBuiltin | QaAction::Revoke => {
-                    // one-shot keeps no revoke ledger — Share is all it
-                    // offers; Revoke can't be produced (shared stays false)
+                    // Share is all this card offers: Revoke can't be produced
+                    // (shared stays false), the resident app's menu does that
                     let builtin = matches!(act, QaAction::ShareBuiltin);
                     let (sm, img, px) = (self.sm.clone(), c.image().clone(), self.proxy.clone());
                     c.set_sharing(true);

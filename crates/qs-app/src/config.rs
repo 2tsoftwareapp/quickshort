@@ -506,6 +506,10 @@ impl ConfigWatch {
 /// Post-capture behaviours offered by the Appearance page — (key, label).
 /// Unknown keys fall back to the first entry.
 pub const AFTER_CAPTURE: &[(&str, &str)] = &[
+    // Linux reports captures through a notification, not a card
+    #[cfg(target_os = "linux")]
+    ("shelf", "Notification with actions"),
+    #[cfg(not(target_os = "linux"))]
     ("shelf", "Show actions card"),
     ("editor", "Open in editor"),
     ("copy", "Copy to clipboard"),

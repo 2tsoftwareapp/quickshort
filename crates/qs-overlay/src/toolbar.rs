@@ -738,8 +738,23 @@ pub fn parse_size(w: &str, h: &str) -> Option<(i32, i32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
+/// One toolbar glyph centred on logical `(cx, cy)`, for windows that build
+/// their own bar on the same dock.
+pub fn paint_glyph(cv: &mut Canvas, item: Item, cx: f64, cy: f64, rgb: u32, alpha: f64) {
+    let s = cv.scale;
+    let reach = (10.0 * s).ceil() as i32;
+    let (pcx, pcy) = (cx * s, cy * s);
+    for y in (pcy as i32 - reach)..=(pcy as i32 + reach) {
+        for x in (pcx as i32 - reach)..=(pcx as i32 + reach) {
+            let lx = (x as f64 + 0.5 - pcx) / s;
+            let ly = (y as f64 + 0.5 - pcy) / s;
+            draw_icon(cv, x, y, lx, ly, s, rgb, rgb, alpha, item);
+        }
+    }
+}
+
 /// Paint the unified Apple Liquid Glass floating dock behind all toolbar items.
-fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
+pub fn paint_dock(cv: &mut Canvas, x: f64, y: f64, w: f64, h: f64) {
     let s = cv.scale;
     let p = qs_theme::pal();
     use std::sync::atomic::Ordering;

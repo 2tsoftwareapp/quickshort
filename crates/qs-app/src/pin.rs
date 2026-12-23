@@ -1,17 +1,17 @@
 //! Pin-to-screen: an always-on-top floating window showing a capture for
 //! reference while the user works. Undecorated; drag anywhere to move.
 //!
-//! #159 upgrades: a bottom pill bar — Copy (image to clipboard), OCR
-//! (extract the pinned text to clipboard), 1:1 (zoom reset), Ghost
-//! (click-through). Scroll zooms, Alt/Option+scroll fades the window
+//! #159 upgrades: a bottom bar, shown while the pointer is over the pin —
+//! Copy (image to clipboard), OCR (extract the pinned text to clipboard),
+//! zoom level (click resets), click-through, close. Scroll zooms, Alt/Option+scroll fades the window
 //! (20%..100%, macOS). Click-through swallows the bar too — the tray
 //! "Pinned windows click-through" item is the external unlock.
 
-use crate::ui::{close_button, pill};
 use crate::widgets::Txt;
 use anyhow::{Context, Result};
 use image::RgbaImage;
-use qs_overlay::sdf::Canvas;
+use qs_overlay::sdf::{fill_cov, rrect_sdf, seg_sdf, stroke_cov, Canvas};
+use qs_overlay::{paint_dock, paint_glyph, Action, Item, Tool};
 use softbuffer::{Context as SbContext, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -23,19 +23,36 @@ use winit::window::{Window, WindowId, WindowLevel};
 
 const MAX_W: f64 = 560.0;
 const MAX_H: f64 = 400.0;
-const CLOSE: f64 = 9.0; // × circle radius
-const CLOSE_PAD: f64 = 4.0;
 /// Zoom bounds for the scroll wheel; 1.0 = pixel-fit at open.
 const ZOOM_MIN: f64 = 0.25;
 const ZOOM_MAX: f64 = 4.0;
 /// Opacity bounds for Alt+scroll — never fully invisible.
 const OPACITY_MIN: f64 = 0.2;
 
-/// Toolbar pills, left→right; hovered index is `Option<usize>`.
-const TOOLS: &[&str] = &["Copy", "OCR", "1:1", "Thru"];
-const TOOL_H: f64 = 22.0;
-const TOOL_PAD: f64 = 10.0;
-const TOOL_GAP: f64 = 6.0;
+/// Bar buttons, left→right; hovered index is `Option<usize>`.
+const TOOLS: &[&str] = &["Copy image", "Copy text (OCR)", "Actual size", "Click-through", "Close"];
+const ZOOM: usize = 2;
+const THRU: usize = 3;
+const CLOSE: usize = 4;
+/// Button widths; the zoom one holds a percentage.
+const WIDTHS: [f64; 5] = [30.0, 30.0, 46.0, 30.0, 30.0];
+const TOOL_H: f64 = 28.0;
+const TOOL_GAP: f64 = 2.0;
+/// Extra room before Close, for the divider.
+const SPLIT: f64 = 9.0;
+const DOCK_PAD: f64 = 4.0;
+const FRAME: f64 = 2.0;
+
+/// Logical rect of button `i` in a window `lw` × `lh`. The bar narrows with
+/// the window, so Close stays reachable on a small or zoomed-out pin.
+fn slot(i: usize, lw: f64, lh: f64) -> (f64, f64, f64, f64) {
+    let total: f64 = WIDTHS.iter().sum::<f64>() + TOOL_GAP * (WIDTHS.len() - 1) as f64 + SPLIT;
+    let k = ((lw - 2.0 * DOCK_PAD) / total).min(1.0);
+    let split = if i >= CLOSE { SPLIT } else { 0.0 };
+    let before: f64 = WIDTHS[..i].iter().sum::<f64>() + TOOL_GAP * i as f64 + split;
+    let x = (lw - total * k) / 2.0 + before * k;
+    (x, lh - TOOL_H - DOCK_PAD - 6.0, WIDTHS[i] * k, TOOL_H)
+}
 
 /// What the host should do after a pin event — keeps window internals
 /// out of the host.
@@ -60,7 +77,8 @@ pub struct Pin {
     opacity: f64,
     /// click-through: cursor events pass to the window below (#159)
     thru: bool,
-    hover_close: bool,
+    /// the pointer is over the window: the bar shows
+    inside: bool,
     hover_tool: Option<usize>,
     alt: bool,
     a11y: Option<accesskit_winit::Adapter>,
@@ -115,7 +133,7 @@ impl Pin {
             zoom: 1.0,
             opacity: 1.0,
             thru: false,
-            hover_close: false,
+            inside: false,
             hover_tool: None,
             alt: false,
             a11y: Some(a11y),
@@ -158,19 +176,9 @@ impl Pin {
         set_window_alpha(&self.win, self.opacity);
     }
 
-    /// Where the toolbar pill row sits (logical coords).
-    fn tool_rect(&self, i: usize, t: &Txt) -> (f64, f64, f64, f64) {
+    fn tool_rect(&self, i: usize) -> (f64, f64, f64, f64) {
         let (lw, lh) = self.logical();
-        let widths: Vec<f64> = TOOLS
-            .iter()
-            .map(|l| t.width(11.0, l) + TOOL_PAD * 2.0)
-            .collect();
-        let total: f64 = widths.iter().sum::<f64>() + TOOL_GAP * (TOOLS.len() - 1) as f64;
-        let mut x = (lw - total) / 2.0;
-        for w in &widths[..i] {
-            x += w + TOOL_GAP;
-        }
-        (x, lh - TOOL_H - 8.0, widths[i], TOOL_H)
+        slot(i, lw, lh)
     }
 
     /// `Some(action)` when the host should act; `None` = handled/absorbed.
@@ -184,20 +192,20 @@ impl Pin {
             WindowEvent::CursorMoved { position, .. } => {
                 let sf = self.win.scale_factor();
                 let (x, y) = (position.x / sf, position.y / sf);
-                let hot = is_close(x, y, self.logical().0);
-                let t = Txt {
-                    font: &self.font,
-                    scale: sf,
-                };
                 let ti = (0..TOOLS.len()).find(|&i| {
-                    let (bx, by, bw, bh) = self.tool_rect(i, &t);
+                    let (bx, by, bw, bh) = self.tool_rect(i);
                     x >= bx && x <= bx + bw && y >= by && y <= by + bh
                 });
-                if hot != self.hover_close || ti != self.hover_tool {
-                    self.hover_close = hot;
+                if !self.inside || ti != self.hover_tool {
+                    self.inside = true;
                     self.hover_tool = ti;
                     self.win.request_redraw();
                 }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.inside = false;
+                self.hover_tool = None;
+                self.win.request_redraw();
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.alt = m.state().contains(ModifiersState::ALT);
@@ -230,25 +238,23 @@ impl Pin {
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.hover_close {
-                    return Some(PinOut::Close);
-                }
                 if let Some(i) = self.hover_tool {
                     return match i {
                         0 => Some(PinOut::CopyImage),
                         1 => Some(PinOut::OcrText),
-                        2 => {
+                        ZOOM => {
                             self.apply_zoom(1.0);
                             None
                         }
-                        3 => {
+                        THRU => {
                             self.set_click_through(!self.thru);
                             None
                         }
+                        CLOSE => Some(PinOut::Close),
                         _ => None,
                     };
                 }
-                // anywhere but the × and the bar: drag the window
+                // anywhere but the bar: drag the window
                 let _ = self.win.drag_window();
             }
             _ => {}
@@ -304,48 +310,27 @@ impl Pin {
     fn tree(&self) -> accesskit::TreeUpdate {
         use crate::a11y::{popup_tree, Control};
         let (lw, lh) = self.logical();
-        let sf = self.win.scale_factor();
-        let t = Txt {
-            font: &self.font,
-            scale: sf,
-        };
-        let mut controls = vec![
-            Control::text(
-                IMAGE_ID,
-                format!(
-                    "Pinned capture, {} by {} pixels{}",
-                    self.img.width(),
-                    self.img.height(),
-                    if self.thru { ", click-through" } else { "" }
-                ),
-                (0.0, 0.0, lw, lh - TOOL_H - 8.0),
+        let mut controls = vec![Control::text(
+            IMAGE_ID,
+            format!(
+                "Pinned capture, {} by {} pixels{}",
+                self.img.width(),
+                self.img.height(),
+                if self.thru { ", click-through" } else { "" }
             ),
-            Control::button(CLOSE_ID.0, "Close pinned capture", (lw - 22.0, 4.0, 18.0, 18.0)),
-        ];
+            (0.0, 0.0, lw, (lh - TOOL_H - DOCK_PAD * 2.0).max(0.0)),
+        )];
+        let ids = [COPY_ID, OCR_ID, ZOOM_ID, THRU_ID, CLOSE_ID];
         for (i, label) in TOOLS.iter().enumerate() {
-            let id = [COPY_ID, OCR_ID, ZOOM_ID, THRU_ID][i];
-            let desc = match i {
-                0 => "Copy the pinned image to the clipboard",
-                1 => "Extract text from the pinned image to the clipboard",
-                2 => "Reset zoom to actual size",
-                _ => {
-                    if self.thru {
-                        "Disable click-through — the window intercepts clicks again"
-                    } else {
-                        "Enable click-through — clicks pass to windows below"
-                    }
-                }
+            let (name, desc) = match i {
+                0 => ("Copy image", "Copy the pinned image to the clipboard"),
+                1 => ("OCR to clipboard", "Extract text from the pinned image to the clipboard"),
+                ZOOM => ("Reset zoom", "Reset zoom to actual size"),
+                THRU if self.thru => ("Click-through on", "Disable click-through — the window intercepts clicks again"),
+                THRU => ("Click-through off", "Enable click-through — clicks pass to windows below"),
+                _ => (*label, "Close pinned capture"),
             };
-            let name = if i == 1 {
-                "OCR to clipboard".to_string()
-            } else if i == 2 {
-                "Reset zoom".to_string()
-            } else if i == 3 {
-                if self.thru { "Click-through on" } else { "Click-through off" }.to_string()
-            } else {
-                label.to_string()
-            };
-            controls.push(Control::button(id.0, name, self.tool_rect(i, &t)).described(desc));
+            controls.push(Control::button(ids[i].0, name.to_string(), self.tool_rect(i)).described(desc));
         }
         popup_tree(&self.win, "Pinned capture", &controls)
     }
@@ -369,7 +354,7 @@ impl Pin {
             scale,
         };
         let tool_rects: Vec<(f64, f64, f64, f64)> =
-            (0..TOOLS.len()).map(|i| self.tool_rect(i, &t)).collect();
+            (0..TOOLS.len()).map(|i| self.tool_rect(i)).collect();
         let Ok(mut buf) = self.surf.buffer_mut() else {
             return;
         };
@@ -383,69 +368,102 @@ impl Pin {
             }
         }
         let mut cv = Canvas::new(&mut buf, sw, sh, scale);
-        // thin border ring
+        // a frame in the accent colour, so the pin stands apart from whatever
+        // is behind it
         for py in 0..sh as i32 {
             for px in 0..sw as i32 {
                 let lx = px as f64 / scale;
                 let ly = py as f64 / scale;
-                if lx < 0.6 || ly < 0.6 || lx >= lw - 0.6 || ly >= lh - 0.6 {
-                    cv.blend(px, py, qs_theme::pal().popover_border, 0.9);
+                if lx < FRAME || ly < FRAME || lx >= lw - FRAME || ly >= lh - FRAME {
+                    cv.blend(px, py, qs_theme::accent(), 1.0);
                 }
             }
         }
-        // toolbar pills — dimmed while click-through is on so the state
-        // is readable even though nothing is clickable
-        let bar_a = if self.thru { 0.45 } else { 0.95 };
-        for (i, label) in TOOLS.iter().enumerate() {
-            let (bx, by, bw, bh) = tool_rects[i];
-            let hot = self.hover_tool == Some(i) && !self.thru;
-            let bg = if (i == 3 && self.thru) || hot {
-                // hot hover, or "Thru" lit while click-through is engaged
-                qs_theme::pal().control_hot
-            } else {
-                qs_theme::pal().control
-            };
-            pill(
-                &mut cv,
-                (bx, by, bw, bh),
-                bh / 2.0,
-                bg,
-                qs_theme::pal().popover_border,
-                bar_a,
-            );
-            t.draw(
-                &mut cv,
-                bx + TOOL_PAD,
-                by + bh - 7.0,
-                11.0,
-                label,
-                qs_theme::pal().fg,
-            );
+        // zoom/opacity readout top-left, only for what the bar can't show
+        if self.opacity < 0.999 {
+            let info = format!("opacity {}%", (self.opacity * 100.0).round() as u32);
+            t.draw(&mut cv, 10.0, 18.0, 11.0, &info, qs_theme::pal().fg);
         }
-        // zoom % + opacity hint top-left while not 1:1
-        if (self.zoom - 1.0).abs() > 0.001 || self.opacity < 0.999 {
-            let mut info = format!("{}%", (self.zoom * 100.0).round() as u32);
-            if self.opacity < 0.999 {
-                info.push_str(&format!("  ·  {}%", (self.opacity * 100.0).round() as u32));
-            }
-            t.draw(&mut cv, 10.0, lh - 18.0, 11.0, &info, qs_theme::pal().fg);
+        // click-through takes no pointer events, so the dimmed bar stays up
+        // to show the state
+        if self.inside || self.thru {
+            paint_bar(&mut cv, &t, &tool_rects, self.hover_tool, self.zoom, self.thru, lw);
         }
-        // close ×, dim circle + white cross (hot = red tint)
-        let (cx, cy) = (lw - CLOSE - CLOSE_PAD, CLOSE + CLOSE_PAD);
-        let bg = if self.hover_close && !self.thru {
-            qs_theme::danger_deep()
-        } else {
-            qs_theme::pal().control
-        };
-        close_button(&mut cv, cx, cy, CLOSE, bg, 0.85, 1.4);
         let _ = buf.present();
         self.update_accessibility();
     }
 }
 
-fn is_close(x: f64, y: f64, w: f64) -> bool {
-    let (cx, cy) = (w - CLOSE - CLOSE_PAD, CLOSE + CLOSE_PAD);
-    (x - cx).powi(2) + (y - cy).powi(2) <= (CLOSE + 2.0) * (CLOSE + 2.0)
+fn paint_bar(
+    cv: &mut Canvas,
+    t: &Txt,
+    rects: &[(f64, f64, f64, f64)],
+    hover: Option<usize>,
+    zoom: f64,
+    thru: bool,
+    width: f64,
+) {
+    let p = qs_theme::pal();
+    let (x0, y, _, h) = rects[0];
+    let (last_x, _, last_w, _) = rects[CLOSE];
+    paint_dock(cv, x0 - DOCK_PAD, y - DOCK_PAD, last_x + last_w - x0 + 2.0 * DOCK_PAD, h + 2.0 * DOCK_PAD);
+    let alpha = if thru { 0.45 } else { 1.0 };
+    for (i, &r) in rects.iter().enumerate() {
+        let (bx, by, bw, bh) = r;
+        let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
+        let lit = i == THRU && thru;
+        if lit || (hover == Some(i) && !thru) {
+            let bg = if i == CLOSE { qs_theme::danger_deep() } else { p.control_hot };
+            fill_rrect(cv, r, 8.0, bg);
+        }
+        match i {
+            0 => paint_glyph(cv, Item::Act(Action::Copy), cx, cy, p.fg, alpha),
+            1 => paint_glyph(cv, Item::Act(Action::Ocr), cx, cy, p.fg, alpha),
+            ZOOM => {
+                let label = format!("{}%", (zoom * 100.0).round() as u32);
+                t.draw(cv, cx - t.width(11.0, &label) / 2.0, cy + 4.0, 11.0, &label, p.fg);
+            }
+            THRU => paint_glyph(cv, Item::Tool(Tool::Select), cx, cy, p.fg, 1.0),
+            _ if hover == Some(CLOSE) && !thru => paint_cross(cv, cx, cy, p.on_accent, alpha),
+            _ => paint_cross(cv, cx, cy, p.fg, alpha),
+        }
+    }
+    // divider before Close
+    let dx = last_x - SPLIT / 2.0 - TOOL_GAP / 2.0;
+    fill_rrect(cv, (dx, y + 5.0, 1.0, h - 10.0), 0.0, p.popover_border);
+    // the hovered button's name, above the bar
+    if let Some(i) = hover.filter(|_| !thru) {
+        let (bx, _, bw, _) = rects[i];
+        let label = TOOLS[i];
+        let tw = t.width(11.0, label) + 16.0;
+        let lw = width;
+        let tx = (bx + bw / 2.0 - tw / 2.0).clamp(2.0, (lw - tw - 2.0).max(2.0));
+        let ty = y - DOCK_PAD - 26.0;
+        paint_dock(cv, tx, ty, tw, 22.0);
+        t.draw(cv, tx + 8.0, ty + 15.0, 11.0, label, p.fg);
+    }
+}
+
+fn fill_rrect(cv: &mut Canvas, (x, y, w, h): (f64, f64, f64, f64), rad: f64, rgb: u32) {
+    let s = cv.scale;
+    for py in (y * s).floor() as i32..((y + h) * s).ceil() as i32 {
+        for px in (x * s).floor() as i32..((x + w) * s).ceil() as i32 {
+            let (lx, ly) = ((px as f64 + 0.5) / s, (py as f64 + 0.5) / s);
+            let d = rrect_sdf(lx, ly, x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0, rad);
+            cv.blend(px, py, rgb, fill_cov(d, s));
+        }
+    }
+}
+
+fn paint_cross(cv: &mut Canvas, cx: f64, cy: f64, rgb: u32, alpha: f64) {
+    let s = cv.scale;
+    for py in ((cy - 7.0) * s) as i32..((cy + 7.0) * s).ceil() as i32 {
+        for px in ((cx - 7.0) * s) as i32..((cx + 7.0) * s).ceil() as i32 {
+            let (lx, ly) = ((px as f64 + 0.5) / s - cx, (py as f64 + 0.5) / s - cy);
+            let d = seg_sdf(lx, ly, -4.5, -4.5, 4.5, 4.5).min(seg_sdf(lx, ly, -4.5, 4.5, 4.5, -4.5));
+            cv.blend(px, py, rgb, stroke_cov(d, 1.6, s) * alpha);
+        }
+    }
 }
 
 /// Window opacity via `NSWindow.setAlphaValue` — softbuffer windows are
@@ -551,3 +569,20 @@ const COPY_ID: accesskit::NodeId = accesskit::NodeId(4);
 const OCR_ID: accesskit::NodeId = accesskit::NodeId(5);
 const ZOOM_ID: accesskit::NodeId = accesskit::NodeId(6);
 const THRU_ID: accesskit::NodeId = accesskit::NodeId(7);
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    #[test]
+    fn buttons_stay_inside_the_window_and_apart() {
+        for lw in [60.0, 120.0, 560.0] {
+            let mut right = 0.0;
+            for i in 0..TOOLS.len() {
+                let (x, _, w, _) = slot(i, lw, 300.0);
+                assert!(x >= right && x + w <= lw, "button {i} at width {lw}");
+                right = x + w;
+            }
+        }
+    }
+}

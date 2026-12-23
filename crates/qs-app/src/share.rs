@@ -360,6 +360,16 @@ pub struct ShareStore {
     dirty: bool,
 }
 
+/// Add a fresh link to the ledger.
+pub fn record(path: PathBuf, link: &SharedLink) {
+    ShareStore::update(&ShareStore::path(), |s| s.put(entry(path, link)));
+}
+
+/// Drop a revoked link from the ledger.
+pub fn forget(url: &str) {
+    ShareStore::update(&ShareStore::path(), |s| s.remove_url(url));
+}
+
 impl ShareStore {
     fn path() -> PathBuf {
         crate::config::Config::path()
@@ -369,7 +379,19 @@ impl ShareStore {
     }
 
     pub fn load() -> Self {
-        let entries = std::fs::read_to_string(Self::path())
+        Self::load_from(&Self::path())
+    }
+
+    /// The resident app and one-shot runs share the file, so a change is
+    /// applied to what is on disk now, never to an older copy of it.
+    fn update(path: &std::path::Path, change: impl FnOnce(&mut Self)) {
+        let mut store = Self::load_from(path);
+        change(&mut store);
+        store.save_to(path);
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        let entries = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
@@ -392,7 +414,7 @@ impl ShareStore {
         self.entries.iter().find(|e| e.url == url)
     }
 
-    pub fn put(&mut self, e: ShareEntry) {
+    fn put(&mut self, e: ShareEntry) {
         // keyed by link: sharing a file again leaves the earlier link live,
         // so its delete key has to survive too
         self.entries.retain(|x| x.url != e.url);
@@ -401,7 +423,7 @@ impl ShareStore {
     }
 
     /// Drop the record for `url` (revoked or expired).
-    pub fn remove_url(&mut self, url: &str) {
+    fn remove_url(&mut self, url: &str) {
         let before = self.entries.len();
         self.entries.retain(|e| e.url != url);
         self.dirty |= self.entries.len() != before;
@@ -418,16 +440,15 @@ impl ShareStore {
 
     /// Flush if dirty; expired entries are pruned on the way out so the
     /// file self-cleans.
-    pub fn save(&mut self) {
+    fn save_to(&mut self, p: &std::path::Path) {
         self.prune_expired(unix_now());
         if !self.dirty {
             return;
         }
-        let p = Self::path();
         if let Ok(s) = serde_json::to_string_pretty(&self.entries) {
             // delete keys for live links: owner-only, atomic (a crash
             // mid-write must not leave an empty ledger)
-            let _ = qs_platform::fs::write_private(&p, s.as_bytes());
+            let _ = qs_platform::fs::write_private(p, s.as_bytes());
         }
         self.dirty = false;
     }
@@ -515,6 +536,18 @@ mod tests {
         let out = format!("{e:?}");
         assert!(!out.contains("super-secret-delete-key"), "{out}");
         assert!(!out.contains("0123456789abcdef0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn two_writers_keep_each_others_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("shares.json");
+        ShareStore::update(&file, |s| s.put(live("u/s/resident", "")));
+        ShareStore::update(&file, |s| s.put(live("u/s/oneshot", "")));
+        ShareStore::update(&file, |s| s.remove_url("u/s/resident"));
+        let store = ShareStore::load_from(&file);
+        let urls: Vec<&str> = store.revocable().map(|e| e.url.as_str()).collect();
+        assert_eq!(urls, ["u/s/oneshot"]);
     }
 
     #[test]

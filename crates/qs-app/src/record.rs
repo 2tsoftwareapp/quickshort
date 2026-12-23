@@ -431,6 +431,19 @@ fn probe_audio(input: Option<Vec<String>>) -> bool {
     }
 }
 
+/// The requested audio sources that would not open, for the warning before a
+/// recording starts.
+pub(crate) fn missing_audio(mic: bool, sysaudio: bool) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if mic && !probe_mic() {
+        missing.push("microphone");
+    }
+    if sysaudio && !probe_sysaudio() {
+        missing.push("system audio");
+    }
+    missing
+}
+
 pub(crate) fn probe_mic() -> bool {
     // Deliberately not OnceLock-cached, unlike probe_sysaudio: mic grants
     // apply to the live process the moment the user answers the TCC

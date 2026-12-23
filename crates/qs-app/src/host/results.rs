@@ -55,8 +55,7 @@ impl Host {
             self.toast_done(el, format!("Revoke failed: {err}"), false);
             return;
         }
-        self.shares.remove_url(&e.url);
-        self.shares.save();
+        crate::share::forget(&e.url);
         if self.card_share.as_ref().is_some_and(|c| c.url == e.url) {
             self.card_share = None;
             if let Some(c) = &mut self.card {
@@ -83,8 +82,7 @@ impl Host {
                 } else {
                     c.notify("Shared, but copying the link failed");
                 }
-                self.shares.put(e);
-                self.shares.save();
+                crate::share::record(e.path, &link);
                 self.rebuild_menu();
             }
             Err(e) => c.notify(&format!("Share failed: {e}")),
@@ -95,9 +93,11 @@ impl Host {
     pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<crate::record::RecOutcome, String>, gif: crate::record::GifResult, sel: qs_core::Rect, gen: u64) {
 
         let _ = sel;
+        self.finishing = false;
         match settle_rec(&mut self.rec, |r| r.gen, gen, &res) {
             RecDoneStep::Ignore => {}
             RecDoneStep::Discarded => {
+                self.rebuild_menu();
                 self.toast_done(el, "Recording discarded".to_string(), true);
             }
             RecDoneStep::Saved => {
@@ -112,6 +112,7 @@ impl Host {
                 }
             }
             RecDoneStep::Failed => {
+                self.rebuild_menu();
                 if let Err(e) = res {
                     self.toast_done(el, format!("Recording failed: {e}"), false);
                 }
@@ -175,9 +176,7 @@ impl Host {
                     self.confirm_dispatch_share(el, d.img, p, hits);
                 }
                 Outcome::Shared(link, path) => {
-                    let e = crate::share::entry(path.clone(), &link);
-                    self.shares.put(e);
-                    self.shares.save();
+                    crate::share::record(path.clone(), &link);
                     self.rebuild_menu();
                     let msg = if d.copy_failed {
                         format!("Shared, but copying the link failed: {}", link.url)
@@ -379,6 +378,85 @@ match res {
                 }
                 Err(e) => log::warn!("toast: {e:#}"),
             },
+        }
+    }
+
+    /// A button on a capture notification. The file may have been moved or
+    /// deleted since the notification was posted.
+    #[cfg(target_os = "linux")]
+    pub(super) fn on_notify_action(&mut self, el: &ActiveEventLoop, action: &str, capture: PathBuf) {
+        if !capture.exists() {
+            let msg = format!("{} is no longer there", file_label(&capture));
+            self.toast_done(el, msg, false);
+            return;
+        }
+        let px = self.proxy.clone();
+        match action {
+            "default" if actions::is_video(&capture) => actions::open_path(&capture),
+            "default" | "trim" => actions::open_editor(&capture),
+            "reveal" => {
+                if let Some(dir) = capture.parent() {
+                    actions::open_path(dir);
+                }
+            }
+            "pin" => {
+                let pin = image::open(&capture)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|i| crate::pin::Pin::open(el, &i.to_rgba8(), px));
+                match pin {
+                    Ok(p) => {
+                        self.pins.push(p);
+                        self.rebuild_menu();
+                    }
+                    Err(e) => self.toast_done(el, format!("Pin failed: {e}"), false),
+                }
+            }
+            "share" => {
+                crate::linux_notify::send_progress("Publishing link…");
+                let sm = self
+                    .share
+                    .get_or_insert_with(crate::share::ShareManager::new)
+                    .clone();
+                let lang = self.cfg.ocr_lang.clone();
+                std::thread::spawn(move || {
+                    let res = actions::share_file(capture, &sm, &lang).map_err(|e| e.to_string());
+                    let _ = px.send_event(HostEvent::Done(res));
+                });
+            }
+            "beautify" => {
+                std::thread::spawn(move || {
+                    let res = actions::beautify_file(&capture)
+                        .map(|(dest, copied)| {
+                            let head = if copied { "Copied" } else { "Copy failed" };
+                            (format!("{head} · saved {}", file_label(&dest)), Some(dest))
+                        })
+                        .map_err(|e| format!("Beautify failed: {e:#}"));
+                    let _ = px.send_event(HostEvent::Announce(res));
+                });
+            }
+            "copyfile" => {
+                std::thread::spawn(move || {
+                    let res = if actions::copy_file(&capture, false) {
+                        Ok(("Video copied to clipboard".to_string(), None))
+                    } else {
+                        Err("Could not copy the video file".to_string())
+                    };
+                    let _ = px.send_event(HostEvent::Announce(res));
+                });
+            }
+            other => log::warn!("unknown notification action {other}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn on_announce(&mut self, res: Result<(String, Option<PathBuf>), String>) {
+        match res {
+            Ok((msg, Some(path))) => {
+                self.rebuild_menu();
+                crate::linux_notify::send_capture(&msg, &path);
+            }
+            Ok((msg, None)) => crate::linux_notify::send(&msg, true),
+            Err(e) => crate::linux_notify::send(&e, false),
         }
     }
 

@@ -64,7 +64,11 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         c,
         Glyph::Drop,
         "Popup position",
-        "Toasts, capture cards and the REC pill",
+        if cfg!(target_os = "linux") {
+            "The REC pill only; Wayland ignores it"
+        } else {
+            "Toasts, capture cards and the REC pill"
+        },
     );
     let pb = (c.0 + c.2 - 14.0 - 140.0, c.1 + 11.0, 140.0, 30.0);
     let label = POPUP_POS

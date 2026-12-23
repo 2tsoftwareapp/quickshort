@@ -13,7 +13,7 @@ impl Host {
         }
         if full {
             self.trigger_full(el);
-        } else {
+        } else if !self.stop_recording() {
             self.trigger(el);
         }
     }
@@ -27,7 +27,11 @@ impl Host {
                 self.trigger_full(el);
             }
         } else if self.hotkey.is_some_and(|h| h.id() == id) && !self.hotkey_suspended {
-            self.trigger(el);
+            // while recording the region chord stops it; the fullscreen
+            // chord above still takes screenshots
+            if !self.stop_recording() {
+                self.trigger(el);
+            }
         }
             
     }

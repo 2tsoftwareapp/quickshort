@@ -706,12 +706,6 @@ pub(crate) fn mark(cv: &mut Canvas, m: Mark, cx: f64, cy: f64, w: f64, rgb: u32)
     }
 }
 
-/// Close control: tinted disc with a × on it.
-pub(crate) fn close_button(cv: &mut Canvas, cx: f64, cy: f64, r: f64, bg: u32, a: f64, w: f64) {
-    disc(cv, cx, cy, r, bg, a);
-    mark(cv, Mark::Cross, cx, cy, w, pal().on_accent);
-}
-
 /// Square-cornered strip (countdown bars).
 pub(crate) fn strip(cv: &mut Canvas, r: LRect, rgb: u32, a: f64) {
     let s = cv.scale;

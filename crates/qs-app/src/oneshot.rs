@@ -302,6 +302,7 @@ impl ApplicationHandler<Ev> for Run {
                 c.set_sharing(false);
                 match res {
                     Ok(l) => {
+                        crate::share::record(c.saved_path().unwrap_or_default(), &l);
                         if actions::copy_text(&l.url, true) {
                             c.notify(&format!("Link copied — {}", l.note()));
                         } else {
@@ -360,6 +361,18 @@ impl ApplicationHandler<Ev> for Run {
                 let gen = r.gen;
                 let want_gif = self.record_gif;
                 let opts = self.rec_opts;
+                let missing = crate::record::missing_audio(
+                    opts.mic && cfg!(not(target_os = "macos")),
+                    opts.sysaudio,
+                );
+                if !missing.is_empty() {
+                    let msg = format!("{} unavailable — recording video only", missing.join(" and "));
+                    // a critical banner would stay up and be recorded
+                    #[cfg(target_os = "linux")]
+                    crate::linux_notify::send(&msg, true);
+                    #[cfg(not(target_os = "linux"))]
+                    eprintln!("{msg}");
+                }
                 self.workers += 1;
                 std::thread::spawn(move || {
                     let res = crate::record::run(sel, &dir, ctl, opts).map_err(|e| e.to_string());
@@ -573,13 +586,15 @@ impl Run {
                     }
                 }
             }
-            Outcome::Shared(l, _) => {
+            Outcome::Shared(l, path) => {
                 let head = if d.copy_failed {
                     "shared — copying the link failed"
                 } else {
                     "shared — link copied"
                 };
                 self.notify(el, &format!("{head} ({})\n{}", l.note(), l.url), !d.copy_failed);
+                // the resident app's Revoke menu reads this ledger
+                crate::share::record(path.clone(), l);
                 return;
             }
             Outcome::TextCopied(n) => {
@@ -674,8 +689,11 @@ impl Run {
             }
             QaAction::CopyFile => {
                 if let Some(p) = c.saved_path() {
-                    actions::copy_file(&p, true);
-                    c.notify("Video copied to clipboard");
+                    if actions::copy_file(&p, true) {
+                        c.notify("Video copied to clipboard");
+                    } else {
+                        c.notify("Could not copy the video file");
+                    }
                 } else {
                     c.notify("No saved video yet");
                 }

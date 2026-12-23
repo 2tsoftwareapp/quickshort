@@ -68,6 +68,13 @@ pub(crate) enum HostEvent {
     UpdateInstall(Result<PathBuf, String>),
     /// AccessKit activation/action request for an owner-drawn window.
     AccessKit(accesskit_winit::Event),
+    /// A button on a capture notification: (action key, capture file).
+    #[cfg(target_os = "linux")]
+    NotifyAction(String, PathBuf),
+    /// A worker behind such a button finished: what to tell the user, and the
+    /// new file when it made one.
+    #[cfg(target_os = "linux")]
+    Announce(Result<(String, Option<PathBuf>), String>),
 }
 
 impl From<accesskit_winit::Event> for HostEvent {
@@ -83,6 +90,12 @@ pub fn run(cfg: Config, startup_warnings: Vec<String>) -> Result<()> {
     let proxy = el.create_proxy();
 
     #[cfg(target_os = "linux")]
+    let clicks = proxy.clone();
+    if let Err(e) = crate::linux_notify::listen(move |action, capture| {
+        let _ = clicks.send_event(HostEvent::NotifyAction(action, capture));
+    }) {
+        log::warn!("notification buttons unavailable: {e:#}");
+    }
     if let Err(e) = crate::ipc_linux::spawn_listener(proxy.clone()) {
         log::warn!("ipc listener: {e:#} — hotkeys will use one-shot capture");
     }
@@ -153,6 +166,8 @@ struct Host {
     rec: Option<RecState>,
     /// set while a scrolling capture runs; the capture hotkey raises it
     scroll_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// a stopped recording is still being encoded
+    finishing: bool,
     /// Monotonic id for each recording worker — a stale worker's RecDone
     /// (replaced by Restart) must not clear the new run's state.
     next_rec_gen: u64,
@@ -160,9 +175,6 @@ struct Host {
     pending_update: Option<Release>,
     /// Lazy — the listener + ssh tunnel only spawn on the first Share.
     share: Option<std::sync::Arc<crate::share::ShareManager>>,
-    /// Live share links — backs the ↗ chip, the Revoke row, and undoing
-    /// a card share. Loaded lazily, flushed after every mutation.
-    shares: crate::share::ShareStore,
     /// The link the open card just minted — what its Revoke pill kills.
     startup_warnings: Vec<String>,
     startup_warnings_shown: bool,
@@ -204,10 +216,10 @@ impl Host {
             pins: Vec::new(),
             rec: None,
             scroll_stop: None,
+            finishing: false,
             next_rec_gen: 0,
             pending_update: None,
             share: None,
-            shares: crate::share::ShareStore::load(),
             card_share: None,
             startup_warnings,
             startup_warnings_shown: false,
@@ -216,7 +228,8 @@ impl Host {
 
     /// (url, label) rows for the tray's "Revoke Shared Link" submenu.
     fn revocable_links(&self) -> Vec<(String, String)> {
-        self.shares
+        // read from disk each time: one-shot runs add links too
+        crate::share::ShareStore::load()
             .revocable()
             .take(tray::REVOKE_MENU_MAX)
             .map(|e| (e.url.clone(), e.label()))
@@ -225,14 +238,19 @@ impl Host {
 
     fn rebuild_menu(&self) {
         let shares = self.revocable_links();
-        let recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
+        let recording = self.rec.is_some();
+        let mut recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
+        // the take being written is not playable yet
+        if recording || self.finishing {
+            recents.retain(|p| !actions::is_video(p));
+        }
         let update = self.pending_update.as_ref().map(|r| r.version.clone());
         let evidence = self.evidence.as_ref().map(|s| s.label());
         let pins_thru =
             (!self.pins.is_empty()).then(|| self.pins.iter().any(|p| p.click_through()));
         #[cfg(target_os = "linux")]
         if let Some(t) = &self.tray {
-            t.set_menu(self.cfg.clone(), recents, update, evidence, shares, pins_thru);
+            t.set_menu(self.cfg.clone(), recents, update, evidence, shares, pins_thru, recording);
         }
         #[cfg(not(target_os = "linux"))]
         if let Some(t) = &self.tray {
@@ -243,6 +261,7 @@ impl Host {
                 evidence.as_deref(),
                 &shares,
                 pins_thru,
+                recording,
             ))));
         }
     }
@@ -339,11 +358,19 @@ impl Host {
         match act {
             crate::recstop::RecAction::Stop => {
                 r.ctl.stop.store(true, Relaxed);
+                // encoding takes a moment; nothing else shows it
+                if r.started {
+                    self.finishing = true;
+                    #[cfg(target_os = "linux")]
+                    crate::linux_notify::send_progress("Saving recording…");
+                }
                 self.rec = None; // encoder finalizes → RecDone follows
+                self.rebuild_menu();
             }
             crate::recstop::RecAction::Cancel => {
                 r.ctl.cancel.store(true, Relaxed);
                 self.rec = None; // worker discards → RecDone(Cancelled) ignored
+                self.rebuild_menu();
             }
             crate::recstop::RecAction::PauseToggle => {
                 let paused = r.ctl.pause.fetch_xor(true, Relaxed);
@@ -361,6 +388,14 @@ impl Host {
             }
             crate::recstop::RecAction::None => {}
         }
+    }
+
+    /// Stop from the tray or the capture hotkey. A countdown has no worker
+    /// yet, so it is cancelled. Returns whether a recording was running.
+    fn stop_recording(&mut self) -> bool {
+        let Some(r) = &self.rec else { return false };
+        self.rec_action(stop_for(r.started));
+        true
     }
 
     /// Overlay completion — action dispatch, recording and scrolling
@@ -429,6 +464,7 @@ impl Host {
                     started: false,
                     gen: self.next_rec_gen,
                 });
+                self.rebuild_menu();
                 return;
             }
             // slow actions get a live toast while the worker runs
@@ -448,7 +484,7 @@ impl Host {
             }
             #[cfg(target_os = "linux")]
             if let Some(m) = wait_msg {
-                crate::linux_notify::send(m, true);
+                crate::linux_notify::send_progress(m);
             }
             // stitch + encode off the UI thread; Done updates menu/toast later
             let px = self.proxy.clone();
@@ -647,6 +683,7 @@ impl ApplicationHandler<HostEvent> for Host {
                     None,
                     &self.revocable_links(),
                     None,
+                    false,
                 )))
                 .with_icon(tray::tray_icon(44));
             match builder.build() {
@@ -773,6 +810,10 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::QuickShare(res) => self.on_quick_share(el, res),
             HostEvent::ShareGate(img, hits) => self.on_share_gate(img, hits),
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
+            #[cfg(target_os = "linux")]
+            HostEvent::NotifyAction(action, capture) => self.on_notify_action(el, &action, capture),
+            #[cfg(target_os = "linux")]
+            HostEvent::Announce(res) => self.on_announce(res),
             HostEvent::PinOcr(res) => match res {
                 Ok(t) => {
                     let ok = crate::actions::copy_text(&t, false);
@@ -917,14 +958,10 @@ impl ApplicationHandler<HostEvent> for Host {
                             }
                         }
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    if !crate::record::probe_mic() {
-                        missing.push("microphone");
-                    }
                 }
-                if opts.sysaudio && !crate::record::probe_sysaudio() {
-                    missing.push("system audio");
-                }
+                // macOS asked TCC about the microphone above
+                let probe_mic = opts.mic && cfg!(not(target_os = "macos"));
+                missing.extend(crate::record::missing_audio(probe_mic, opts.sysaudio));
                 if !missing.is_empty() {
                     let mut msg = format!(
                         "{} unavailable — recording video only",
@@ -959,9 +996,29 @@ impl ApplicationHandler<HostEvent> for Host {
 
 }
 
+fn stop_for(started: bool) -> crate::recstop::RecAction {
+    if started {
+        crate::recstop::RecAction::Stop
+    } else {
+        crate::recstop::RecAction::Cancel
+    }
+}
+
 /// File name for toasts and notifications.
 fn file_label(p: &std::path::Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stop_for;
+    use crate::recstop::RecAction;
+
+    #[test]
+    fn stopping_a_countdown_cancels_it() {
+        assert!(matches!(stop_for(false), RecAction::Cancel));
+        assert!(matches!(stop_for(true), RecAction::Stop));
+    }
 }

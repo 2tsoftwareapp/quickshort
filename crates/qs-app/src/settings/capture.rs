@@ -51,8 +51,10 @@ pub(super) fn draw(p: &Painter, cv: &mut Canvas, v: &View, hits: &mut Vec<(LRect
         "Then",
         #[cfg(target_os = "macos")]
         "Show a toast, open Quickshort Editor, or copy",
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         "Thumbnail, open Quickshort Editor, or copy",
+        #[cfg(target_os = "linux")]
+        "Notify with buttons, open Quickshort Editor, or copy",
     );
     let ab = slot(c.1, 160.0);
     let label = AFTER_CAPTURE

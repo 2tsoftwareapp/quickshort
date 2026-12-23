@@ -246,25 +246,73 @@ fn rand_hex() -> Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Newest-first `*.png` listing of `dir`, capped at `n` — the tray's
+/// Newest-first listing of the captures and recordings in `dir`, capped at `n` — the tray's
 /// "Recent Captures" menu reads this.
 pub fn recent_captures(dir: &Path, n: usize) -> Vec<PathBuf> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| {
-                    p.extension().is_some_and(|x| x == "png")
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("quickshort-"))
-                })
+                .filter(|p| is_recent(p))
                 .collect()
         })
         .unwrap_or_default();
     v.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
     v.truncate(n);
     v
+}
+
+fn is_recent(p: &Path) -> bool {
+    let ours = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("quickshort-"));
+    match p.extension().and_then(|x| x.to_str()) {
+        Some("png" | "mp4") => ours,
+        // a GIF made next to its recording would list the same take twice
+        Some("gif") => ours && !p.with_extension("mp4").exists(),
+        _ => false,
+    }
+}
+
+pub fn is_video(p: &Path) -> bool {
+    p.extension().is_some_and(|x| x == "mp4" || x == "gif")
+}
+
+/// Share a saved capture, with the same sensitive-data gate as the overlay's
+/// Share: the host shows the dialog for a `SensitiveShare`.
+#[cfg(target_os = "linux")]
+pub fn share_file(
+    path: PathBuf,
+    sm: &crate::share::ShareManager,
+    ocr_lang: &str,
+) -> Result<Dispatch> {
+    let img = image::open(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .to_rgba8();
+    let hits = crate::safe_share::scan(&img, ocr_lang);
+    if !hits.is_empty() {
+        let outcome = Outcome::SensitiveShare(path, hits);
+        return Ok(Dispatch { outcome, img, copy_failed: false });
+    }
+    let link = sm.share(&img)?;
+    let copy_failed = !copy_text_to_clipboard(&link.url, false);
+    Ok(Dispatch { outcome: Outcome::Shared(link, path), img, copy_failed })
+}
+
+/// Write a beautified copy beside `path` and put it on the clipboard. The
+/// original stays. Returns the new file and whether the copy happened.
+#[cfg(target_os = "linux")]
+pub fn beautify_file(path: &Path) -> Result<(PathBuf, bool)> {
+    let img = image::open(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .to_rgba8();
+    let out = qs_core::beautify(&img);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("quickshort");
+    let dest = path.with_file_name(format!("{stem}-beautified.png"));
+    let dest = save(&out, &SaveTarget::File(dest))?;
+    let copied = copy_image_to_clipboard(&out, false);
+    Ok((dest, copied))
 }
 
 /// (count, total bytes) of the top-level `quickshort-*.png` captures in
@@ -405,7 +453,10 @@ const REPORT_ENDPOINT: &str = "https://report.2tsoftware.app";
 /// issue opens in the browser, on failure we fall back to the prefilled
 /// `issues/new` page.
 pub fn report_issue(cfg: &Config) {
-    let diagnostics = diagnostics(cfg);
+    let Some(diagnostics) = preview_report(&diagnostics(cfg)) else {
+        log::info!("issue report cancelled");
+        return;
+    };
     let endpoint = std::env::var("QS_REPORT_URL").unwrap_or_else(|_| REPORT_ENDPOINT.into());
     std::thread::spawn(move || {
         let payload = serde_json::json!({
@@ -430,6 +481,36 @@ pub fn report_issue(cfg: &Config) {
             }
         }
     });
+}
+
+/// The report becomes a public issue, so it is opened as a file and sent only
+/// on an explicit Send. What the file holds then is what goes out: lines the
+/// user deleted stay private. `None` cancels.
+fn preview_report(text: &str) -> Option<String> {
+    let path = dirs::cache_dir()?.join("quickshort").join("report-preview.md");
+    let written = std::fs::create_dir_all(path.parent()?)
+        .and_then(|()| qs_platform::fs::write_private(&path, text.as_bytes()));
+    if let Err(e) = written {
+        log::warn!("report preview: {e}");
+        return None;
+    }
+    open_path(&path);
+    let picked = rfd::MessageDialog::new()
+        .set_title("Send this report?")
+        .set_description(format!(
+            "It is published as a public GitHub issue. Read it first:\n{}\n\n\
+             Lines you delete and save there are not sent.",
+            path.display()
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            "Send".to_string(),
+            "Cancel".to_string(),
+        ))
+        .show();
+    let send = matches!(picked, rfd::MessageDialogResult::Custom(s) if s == "Send");
+    send.then(|| std::fs::read_to_string(&path).ok())
+        .flatten()
+        .map(|s| redact_home(&s))
 }
 
 /// OS name + version for the report header, e.g. "linux 24.04" or
@@ -607,11 +688,12 @@ fn wl_copy(mime: &str, data: &[u8]) -> bool {
 /// clipboard (#130) — a recording pastes straight into a chat as an
 /// attachment. Falls back to copying the path as text when the platform
 /// can't carry a file object.
-pub fn copy_file(path: &Path, wait: bool) {
+/// Returns `false` when only the path, or nothing, reached the clipboard.
+pub fn copy_file(path: &Path, wait: bool) -> bool {
     copy_file_to_clipboard(path, wait)
 }
 
-fn copy_file_to_clipboard(path: &Path, wait: bool) {
+fn copy_file_to_clipboard(path: &Path, wait: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
         let p = path
@@ -626,10 +708,11 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
             .unwrap_or(false);
         if ok {
             log::info!("copied file {} to clipboard", path.display());
-            return;
+            return true;
         }
         log::warn!("osascript clipboard failed — copying the path as text");
         copy_text_to_clipboard(&path.display().to_string(), wait);
+        false
     }
     #[cfg(target_os = "windows")]
     {
@@ -646,10 +729,11 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
             .unwrap_or(false);
         if ok {
             log::info!("copied file {} to clipboard", path.display());
-            return;
+            return true;
         }
         log::warn!("powershell Set-Clipboard failed — copying the path as text");
         copy_text_to_clipboard(&path.display().to_string(), wait);
+        false
     }
     #[cfg(target_os = "linux")]
     {
@@ -657,7 +741,7 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
         let uri = format!("file://{}\n", path.display());
         if wl_copy("text/uri-list", uri.as_bytes()) {
             log::info!("copied file {} to clipboard via wl-copy", path.display());
-            return;
+            return true;
         }
         // X11: xclip reads the uri list on stdin
         let ok = std::process::Command::new("xclip")
@@ -676,10 +760,11 @@ fn copy_file_to_clipboard(path: &Path, wait: bool) {
             .unwrap_or(false);
         if ok {
             log::info!("copied file {} to clipboard via xclip", path.display());
-            return;
+            return true;
         }
         log::warn!("no file-clipboard tool — copying the path as text");
         copy_text_to_clipboard(&path.display().to_string(), wait);
+        false
     }
 }
 
@@ -892,6 +977,20 @@ fn warn_editor_unavailable(p: &Path, reason: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recents_hold_captures_and_recordings_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["quickshort-1.png", "quickshort-2.mp4", "quickshort-2.gif", "quickshort-3.gif", "other.mp4", "quickshort-4.qsdoc"] {
+            std::fs::write(tmp.path().join(name), b"x").unwrap();
+        }
+        let mut names: Vec<String> = recent_captures(tmp.path(), 10)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["quickshort-1.png", "quickshort-2.mp4", "quickshort-3.gif"]);
+    }
+
     /// Retention must never delete captures the user marked: a favorite
     /// star or any tag means "keep this", and the sweep honors it (#165).
     #[test]

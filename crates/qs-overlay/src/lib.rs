@@ -36,7 +36,7 @@ mod snap;
 mod toolbar;
 
 pub use annotate::{annotate_image, Annotation, PALETTE, PIX_BLOCK, STEP_R};
-pub use toolbar::{Action, Item, Tool};
+pub use toolbar::{paint_dock, paint_glyph, Action, Item, Tool};
 
 const MIN_SELECT: u32 = 3;
 /// Drawing tool armed last, re-armed on the next capture.

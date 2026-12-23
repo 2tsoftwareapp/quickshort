@@ -30,6 +30,8 @@ pub const ID_EVIDENCE_START: &str = "evidence_start";
 pub const ID_EVIDENCE_NEXT: &str = "evidence_next";
 pub const ID_EVIDENCE_END: &str = "evidence_end";
 pub const ID_PINS_THRU: &str = "pins_thru";
+/// Only in the menu while a recording runs.
+pub const ID_STOP_REC: &str = "stop_recording";
 
 /// Render a `global-hotkey` chord for people, not parsers:
 /// "CmdOrCtrl+Shift+S" -> "Ctrl+Shift+S" (or "⌘⇧S" on macOS).
@@ -63,8 +65,13 @@ pub fn build_menu(
     // `Some(state)` when at least one pin floats — the item is the
     // external unlock for click-through (#159). `None` hides it.
     pins_thru: Option<bool>,
+    recording: bool,
 ) -> Menu {
     let menu = Menu::new();
+    if recording {
+        let stop = MenuItem::with_id(ID_STOP_REC, qs_core::i18n::tr("Stop Recording"), true, None);
+        let _ = menu.append_items(&[&stop, &PredefinedMenuItem::separator()]);
+    }
     let capture = MenuItem::with_id(
         ID_CAPTURE,
         format!("{}    {}", qs_core::i18n::tr("Capture Region"), display_hotkey(&cfg.hotkey)),
@@ -200,6 +207,7 @@ pub mod linux_tray {
             evidence: Option<String>,
             shares: Vec<(String, String)>,
             pins_thru: Option<bool>,
+            recording: bool,
         },
         Quit,
     }
@@ -232,7 +240,7 @@ pub mod linux_tray {
             let built = tray_icon::TrayIcon::builder()
                 .with_tooltip("Quickshort — region screenshot")
                 .with_menu(Box::new(build_menu(
-                    &cfg, &recents, None, None, &shares, None,
+                    &cfg, &recents, None, None, &shares, None, false,
                 )))
                 .with_icon(tray_icon(44))
                 .build();
@@ -268,6 +276,7 @@ pub mod linux_tray {
                         evidence,
                         shares,
                         pins_thru,
+                        recording,
                     } => TRAY.with(|t| {
                         if let Some(t) = t.borrow().as_ref() {
                             t.set_menu(Some(Box::new(build_menu(
@@ -277,6 +286,7 @@ pub mod linux_tray {
                                 evidence.as_deref(),
                                 &shares,
                                 pins_thru,
+                                recording,
                             ))));
                         }
                     }),
@@ -306,6 +316,7 @@ pub mod linux_tray {
     }
 
     impl TrayHandle {
+        #[allow(clippy::too_many_arguments)]
         pub fn set_menu(
             &self,
             cfg: Config,
@@ -314,6 +325,7 @@ pub mod linux_tray {
             evidence: Option<String>,
             shares: Vec<(String, String)>,
             pins_thru: Option<bool>,
+            recording: bool,
         ) {
             let _ = self.tx.send(TrayMsg::Menu {
                 cfg,
@@ -322,6 +334,7 @@ pub mod linux_tray {
                 evidence,
                 shares,
                 pins_thru,
+                recording,
             });
             wake();
         }
