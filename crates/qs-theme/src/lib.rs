@@ -429,6 +429,8 @@ pub mod font {
 /// Motion durations, milliseconds.
 pub mod motion {
     pub const FAST: f64 = 120.0;
+    /// Editor side panels sliding in and out.
+    pub const PANEL: f64 = 180.0;
     pub const BASE: f64 = 200.0;
     pub const SLOW: f64 = 280.0;
 }

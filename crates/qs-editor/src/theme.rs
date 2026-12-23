@@ -494,7 +494,7 @@ pub fn paint_segmented_track(painter: &egui::Painter, rect: Rect, corner_radius:
 /// Callers pass the result into the `hot` params of the paint fns below.
 pub fn hot_t(resp: &egui::Response) -> f32 {
     resp.ctx
-        .animate_bool_with_time(resp.id, resp.hovered(), anim_secs(0.12))
+        .animate_bool_with_time(resp.id, resp.hovered(), anim_secs((qs_theme::motion::FAST / 1000.0) as f32))
 }
 
 fn mix_c(a: Color32, b: Color32, t: f32) -> Color32 {

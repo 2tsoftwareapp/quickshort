@@ -147,7 +147,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, variant: ButtonVariant, tip: &str)
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
     a11y_button(ui, &resp, label);
     let hovered = resp.hovered();
-    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs(0.12));
+    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs((qs_theme::motion::FAST / 1000.0) as f32));
     let painter = ui.painter();
     let cr = rad(radius::MD);
 
@@ -919,7 +919,7 @@ fn menu_row(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, label));
     let hovered = enabled && resp.hovered();
-    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs(0.12));
+    let ht = ui.ctx().animate_bool_with_time(resp.id, hovered, crate::theme::anim_secs((qs_theme::motion::FAST / 1000.0) as f32));
     let painter = ui.painter();
     let cr = rad(radius::SM);
 

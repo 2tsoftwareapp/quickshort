@@ -294,7 +294,7 @@ impl EditorApp {
         let insp_t = ctx.animate_bool_with_time(
             egui::Id::unique("image_panel_t"),
             insp_open,
-            crate::theme::anim_secs(0.18),
+            crate::theme::anim_secs((qs_theme::motion::PANEL / 1000.0) as f32),
         );
         let panel_mutated = if insp_t > 0.01 {
             let panel_resp = egui::Panel::right("image_panel")
