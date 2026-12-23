@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Quickshort - Region screenshots at native speed</title>
-<meta name="description" content="Multi-monitor region screenshots with annotations and native OCR. Pure Rust, no Electron.">
+<title>Quickshort - Region screenshots with annotations and OCR</title>
+<meta name="description" content="Screenshot any region across every monitor, mark it up, read its text, share it. Native Rust app for macOS, Windows and Linux.">
 <meta property="og:title" content="Quickshort">
-<meta property="og:description" content="Region screenshots with annotations and OCR. Pure Rust, native all the way down.">
+<meta property="og:description" content="Screenshot any region across every monitor, mark it up, read its text, share it. Native Rust app for macOS, Windows and Linux.">
 <meta property="og:image" content="assets/screenshot.png">
 <link rel="icon" type="image/png" href="assets/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -36,269 +36,130 @@
 </nav>
 
 <header class="hero" id="top">
-  <div class="hero-lines" aria-hidden="true">
-    <span class="vline" style="left:9%"></span>
-    <span class="vline" style="left:37%"></span>
-    <span class="vline" style="left:63%"></span>
-    <span class="vline" style="left:91%"></span>
-    <span class="hline" style="top:11%"></span>
-    <span class="hline" style="top:38%"></span>
-    <span class="hline" style="top:59%"></span>
-    <span class="hline" style="top:79%"></span>
-    <span class="lcircle" style="right:8%;bottom:14%;width:120px;height:120px"></span>
-    <span class="lcircle" style="left:5%;top:16%;width:84px;height:84px"></span>
-    <span class="runv" style="left:37%"></span>
-    <span class="runv" style="left:91%;animation-delay:2.4s"></span>
-    <span class="runh" style="top:38%"></span>
-    <span class="runh" style="top:79%;animation-delay:3.1s"></span>
+  <h1 class="headline" data-i18n="hero.h1">Select. Snip. Ship.</h1>
+  <p class="sub" data-i18n="hero.sub">Screenshot any region across your monitors, mark it up, and send it. A free, open-source Rust app for macOS, Windows and Linux.</p>
+  <div class="cta-row">
+    <a class="btn btn-primary" id="heroCta" href="#download">Download</a>
+    <a class="btn btn-ghost" href="https://github.com/2tsoftwareapp/quickshort" target="_blank" rel="noopener" data-i18n="hero.gh">View on GitHub</a>
   </div>
-  <div class="hero-inner">
-    <p class="chip"><span class="chip-dot"></span><span data-i18n="hero.chip">NATIVE SCREENSHOT TOOL</span></p>
-    <h1 class="headline">
-      <span class="line"><span data-i18n="hero.w1">Select.</span> <span data-i18n="hero.w2">Snip.</span> <span data-i18n="hero.w3">Ship.</span></span>
-    </h1>
-    <p class="sub" data-i18n="hero.sub">Pixel-perfect region captures across every monitor, with annotations and native OCR. Pure Rust, no Electron.</p>
-    <div class="cta-row">
-      <a class="btn btn-primary" id="heroCta" href="#download">Download</a>
-      <a class="btn btn-ghost" href="https://github.com/2tsoftwareapp/quickshort" target="_blank" rel="noopener" data-i18n="hero.gh">View on GitHub</a>
-    </div>
-  </div>
+  <video class="hero-video" autoplay muted loop playsinline controls preload="metadata" width="1920" height="1080" poster="assets/demo-poster.jpg" aria-label="Quickshort demo: press the hotkey, drag a region, mark it up, then save, share, recognize text or pin">
+    <source src="assets/demo.webm" type="video/webm">
+    <source src="assets/demo.mp4" type="video/mp4">
+  </video>
 </header>
 
-<div class="strip" aria-hidden="true">
-  <div class="strip-inner">
-    <span data-i18n="strip.1">RETINA-NATIVE</span>
-    <span data-i18n="strip.2">MULTI-MONITOR</span>
-    <span data-i18n="strip.3">ANNOTATIONS</span>
-    <span data-i18n="strip.4">NATIVE OCR</span>
-    <span data-i18n="strip.5">ZERO ELECTRON</span>
-    <span data-i18n="strip.6">PURE RUST</span>
-  </div>
-</div>
-
-<section class="section" id="showcase">
-  <div class="sec-head">
-    <p class="eyebrow" data-i18n="sh.eyebrow">SHOWCASE</p>
-    <h2 class="reveal" data-i18n="sh.h2">The whole loop, on screen.</h2>
-  </div>
-  <input class="sh-r" type="radio" name="showcase" id="sh-demo" checked>
-  <input class="sh-r" type="radio" name="showcase" id="sh-overlay">
-  <input class="sh-r" type="radio" name="showcase" id="sh-annotate">
-  <input class="sh-r" type="radio" name="showcase" id="sh-tray">
-  <input class="sh-r" type="radio" name="showcase" id="sh-settings">
-  <div class="sh-tabs">
-    <label for="sh-demo" data-i18n="sh.t1">DEMO</label>
-    <label for="sh-overlay" data-i18n="sh.t2">OVERLAY</label>
-    <label for="sh-annotate" data-i18n="sh.t3">ANNOTATE</label>
-    <label for="sh-tray" data-i18n="sh.t4">TRAY</label>
-    <label for="sh-settings" data-i18n="sh.t5">SETTINGS</label>
-  </div>
-  <div class="showcase-frame reveal">
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <span class="cross bl">+</span><span class="cross br">+</span>
-    <div class="sh-panel sh-p-demo">
-      <video autoplay muted loop playsinline controls preload="metadata" width="1920" height="1080" poster="assets/demo-poster.jpg" aria-label="Quickshort demo: press the hotkey, drag a region, mark it up, then save, share a link, recognize text or pin the capture">
-        <source src="assets/demo.webm" type="video/webm">
-        <source src="assets/demo.mp4" type="video/mp4">
-      </video>
-    </div>
-    <div class="sh-panel sh-p-overlay"><img src="assets/feat-overlay.png" alt="Quickshort dimmed overlay covering an editor window with the selection rect and annotation toolbar" loading="lazy"></div>
-    <div class="sh-panel sh-p-annotate"><img src="assets/feat-annotate.png" alt="Saved capture with pixelate, rectangle and highlight annotations" loading="lazy"></div>
-    <div class="sh-panel sh-p-tray"><img src="assets/feat-tray.png" alt="Quickshort tray menu with Capture Region, recents, settings and update check" loading="lazy"></div>
-    <div class="sh-panel sh-p-settings"><img src="assets/feat-settings.png" alt="Quickshort Settings window: hotkey recorder, save folder, launch at login, recent captures" loading="lazy"></div>
-  </div>
-</section>
-
 <section class="section" id="features">
-  <div class="sec-head">
-    <h2 class="reveal" data-i18n="feat.h2">Everything a snip should do.<br>Nothing it should not.</h2>
-  </div>
-  <div class="grid-cells">
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">✎</div>
-      <h3 data-i18n="f1.h">Annotate in place</h3>
-      <p data-i18n="f1.p">Draw directly on the dimmed overlay — rectangle, arrow, numbered step badges, text, blur up front; pen, ellipse, highlight one click away — everything confined to the captured region. Done saves and copies in one press; Edit carries every shape into the editor as a layer. The text tool is a real editing box: font sizes (12–48), bold toggle, caret, selection and ⌘A, with IME input for Vietnamese. Every shape and text block stays editable — the Select tool picks it up, drags it somewhere better, or deletes it. Strokes live on a physical-resolution layer, so they stay as sharp as the capture itself. Undo and redo are one click.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">⌘</div>
-      <h3 data-i18n="f2.h">Global hotkey, resident tray</h3>
-      <p data-i18n="f2.p">Quickshort sits in the menu bar. Press ⌘⇧S from anywhere and a dimmed overlay covers every monitor at once. Esc cancels, and the shortcut is re-recordable in Settings.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">2×</div>
-      <h3 data-i18n="f3.h">Physical pixels, always</h3>
-      <p data-i18n="f3.p">Captures request framebuffer resolution, not logical points. On a Retina display the PNG is 2880px wide and text stays crisp at 100% zoom. Mixed-DPI setups map each monitor through its own scale.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">¶</div>
-      <h3 data-i18n="f4.h">OCR with OS engines</h3>
-      <p data-i18n="f4.p">⌘T runs the selection through macOS Vision (Windows.Media.Ocr on Windows) and puts the text on your clipboard with a toast confirmation. Native engines, no bundled models, no cloud calls.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">⇄</div>
-      <h3 data-i18n="f5.h">Cross-monitor selection</h3>
-      <p data-i18n="f5.p">Start a drag on one display and finish it on another. Each monitor's crop is mapped through its own origin and DPI, then stitched into a single image.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">⛓</div>
-      <h3 data-i18n="f6.h">Share links that outlive the app</h3>
-      <p data-i18n="f6.p">⌘K uploads the capture to a Cloudflare edge worker and drops a public link on your clipboard — the image stays up for 30 days after its last view, long after you quit.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">∅</div>
-      <h3 data-i18n="f7.h">Local-first, no account</h3>
-      <p data-i18n="f7.p">No sign-up, no telemetry, nothing leaves your machine. Captures land in your folder, settings live in a plain config file, and sharing runs through a minimal relay — or your own Google Drive, if you choose.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">❯</div>
-      <h3 data-i18n="f8.h">Scriptable one-shot</h3>
-      <p data-i18n="f8.p"><code>quickshort --capture --out shot.png</code> skips the tray lifecycle — select, act, exit. <code>--delay</code> waits for menus and tooltips, so it composes with launchd, CI jobs, or a shell alias.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">↻</div>
-      <h3 data-i18n="f9.h">Self-updating</h3>
-      <p data-i18n="f9.p">The tray checks GitHub Releases once a day. An update downloads the new .app, verifies its SHA-256, swaps it in place with rollback on failure, and relaunches. A stable Developer ID signature keeps Screen Recording and Accessibility grants intact across updates.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">●</div>
-      <h3 data-i18n="f10.h">Screen recording</h3>
-      <p data-i18n="f10.p">⌘R turns the selection into a live mp4 — PipeWire on Wayland, ScreenCaptureKit on macOS, GDI on Windows. ffmpeg encodes on a worker at 15fps with wall-clock duration, so a slow encode drops frames instead of shrinking the clip. A floating REC card ends it.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">⇊</div>
-      <h3 data-i18n="f11.h">Scrolling capture</h3>
-      <p data-i18n="f11.p">⌘G re-grabs the region while you scroll and stitches the frames into one tall image — long docs, threads, and chat logs that never fit on one screen.</p>
-    </article>
-    <article class="cell reveal">
-      <div class="cell-glyph" aria-hidden="true">✦</div>
-      <h3 data-i18n="f12.h">Pin &amp; beautify</h3>
-      <p data-i18n="f12.p">Pin floats a capture always-on-top as a reference you can drag anywhere. Beautify mounts it on a soft gradient backdrop with rounded corners and a drop shadow — ready for docs and posts.</p>
-    </article>
-    <span class="cross bl">+</span><span class="cross br">+</span>
-  </div>
-</section>
-
-<section class="section" id="pipeline">
-  <div class="sec-head">
-    <p class="eyebrow" data-i18n="pipe.eyebrow">THE PIPELINE</p>
-    <h2 class="reveal" data-i18n="pipe.h2">Four layers. Zero browsers.</h2>
-  </div>
-  <div class="grid-cells pipe-cells">
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <div class="cell pipe-step reveal">
-      <span class="pipe-num">1</span>
-      <h3 data-i18n="p1.h">Capture</h3>
-      <p data-i18n="p1.p">Every monitor lands in RAM in one shot. ScreenCaptureKit, GDI BitBlt, or PipeWire shm.</p>
+  <h2 data-i18n="feat.h2">One shortcut, the whole job.</h2>
+  <div class="feat-main">
+    <div>
+      <h3 data-i18n="a.h">Mark it up before it leaves the screen</h3>
+      <p data-i18n="a.p">Arrows, boxes, numbered steps, text and blur, drawn straight on the dimmed overlay. Press Done to save and copy, or Edit to keep working with every shape as a movable layer.</p>
     </div>
-    <div class="cell pipe-step reveal">
-      <span class="pipe-num">2</span>
-      <h3 data-i18n="p2.h">Overlay</h3>
-      <p data-i18n="p2.p">Borderless window per monitor dims the frames and tracks the drag in virtual coordinates.</p>
-    </div>
-    <div class="cell pipe-step reveal">
-      <span class="pipe-num">3</span>
-      <h3 data-i18n="p3.h">Map</h3>
-      <p data-i18n="p3.p">Selection coordinates resolve through each monitor's origin and DPI scale factor.</p>
-    </div>
-    <div class="cell pipe-step reveal">
-      <span class="pipe-num">4</span>
-      <h3 data-i18n="p4.h">Stitch</h3>
-      <p data-i18n="p4.p">Per-monitor crops merge on a worker thread while the event loop stays free.</p>
-    </div>
-    <span class="cross bl">+</span><span class="cross br">+</span>
+    <img src="assets/feat-markup.jpg" width="980" height="615" alt="A sales dashboard marked up with a box, an arrow, a text note, numbered steps and a blurred API key" loading="lazy">
   </div>
+  <div class="feat-row">
+    <div>
+      <h3 data-i18n="o.h">Text out of any picture</h3>
+      <p data-i18n="o.p">OCR runs on your computer with Apple Vision, Windows OCR or Tesseract, and puts the text on your clipboard.</p>
+    </div>
+    <div>
+      <h3 data-i18n="s.h">A link when a file is too slow</h3>
+      <p data-i18n="s.p">Share uploads that one image and copies the link. It expires 30 days after the last view, and you can revoke it sooner.</p>
+    </div>
+    <div>
+      <h3 data-i18n="r.h">Record it or scroll it</h3>
+      <p data-i18n="r.p">Turn the selection into an MP4, or scroll while Quickshort stitches one tall image. Recording needs ffmpeg.</p>
+    </div>
+  </div>
+  <ul class="feat-list">
+    <li data-i18n="m.1">Selections can span monitors with different DPI</li>
+    <li data-i18n="m.2">Saves at physical pixel resolution</li>
+    <li data-i18n="m.3">Pin a capture on top, or add a gradient backdrop</li>
+    <li data-i18n="m.4">Scriptable: <code>quickshort --capture --out shot.png</code></li>
+    <li data-i18n="m.5">No account and no telemetry</li>
+    <li data-i18n="m.6">Checks GitHub for updates once a day; you can turn it off</li>
+  </ul>
 </section>
 
 <section class="section" id="download">
-  <div class="sec-head">
-    <h2 class="reveal" data-i18n="dl.h2">Grab it.</h2>
-    <p class="dl-note reveal" id="osNote">Detected: macOS</p>
+  <div class="dl-head">
+    <h2 data-i18n="dl.h2">Download</h2>
+    <div class="os-tabs" role="group" aria-label="Operating system">
+      <button type="button" data-os="macos">macOS</button>
+      <button type="button" data-os="windows">Windows</button>
+      <button type="button" data-os="linux">Linux</button>
+    </div>
   </div>
-  <div class="grid-cells dl-cells" id="dlMac">
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <div class="cell reveal">
-      <h3>DMG</h3>
-      <p class="dl-desc" data-i18n="dl.m1.d">Download, open, drag to Applications. Signed and notarized build.</p>
-      <a class="btn btn-primary" href="https://github.com/2tsoftwareapp/quickshort/releases/latest" target="_blank" rel="noopener" data-i18n="dl.m1.b">Latest release</a>
-    </div>
-    <div class="cell reveal">
-      <h3>Homebrew</h3>
-      <p class="dl-desc" data-i18n="dl.m2.d">Custom tap with signed and notarized builds.</p>
-      <div class="code-block">
-        <code id="brewcmd">brew tap 2tsoftwareapp/tap
-brew install --cask quickshort</code>
-        <button class="copy-btn" data-copy="brew tap 2tsoftwareapp/tap && brew install --cask quickshort" aria-label="Copy install command">Copy</button>
+  <div id="dlMac">
+    <p class="dl-note" data-i18n="dl.mac">macOS 14 or newer. Allow Screen Recording and Accessibility on first run.</p>
+    <div class="dl-cells">
+      <div class="cell">
+        <h3>DMG</h3>
+        <p class="dl-desc" data-i18n="dl.m1.d">Open the image and drag Quickshort to Applications. Signed and notarized.</p>
+        <a class="btn btn-ghost" href="https://github.com/2tsoftwareapp/quickshort/releases/latest" target="_blank" rel="noopener" data-i18n="dl.m1.b">Latest release</a>
+      </div>
+      <div class="cell">
+        <h3>Homebrew</h3>
+        <p class="dl-desc" data-i18n="dl.m2.d">Install and upgrade from the project's own tap.</p>
+        <div class="code-block"><code>brew tap 2tsoftwareapp/tap
+brew install --cask quickshort</code><button class="copy-btn" type="button" data-copy="brew tap 2tsoftwareapp/tap &amp;&amp; brew install --cask quickshort">Copy</button></div>
       </div>
     </div>
-    <span class="cross bl">+</span><span class="cross br">+</span>
   </div>
-  <div class="grid-cells dl-cells" id="dlWin" hidden>
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <div class="cell reveal">
-      <h3>Installer</h3>
-      <p class="dl-desc" data-i18n="dl.w1.d">Setup wizard: installs to Program Files, Start Menu shortcut, uninstaller included. Unsigned build: SmartScreen will warn once.</p>
-      <a class="btn btn-primary" href="https://github.com/2tsoftwareapp/quickshort/releases/latest/download/Quickshort-Windows-Setup.exe" target="_blank" rel="noopener" data-i18n="dl.w1.b">Download .exe</a>
-    </div>
-    <div class="cell reveal">
-      <h3>From source</h3>
-      <p class="dl-desc" data-i18n="dl.w2.d">Prefer to build it yourself? GDI capture and Windows.Media.Ocr backends are native.</p>
-      <div class="code-block">
-        <code>git clone https://github.com/2tsoftwareapp/quickshort
-cd quickshort && cargo build --release</code>
-        <button class="copy-btn" data-copy="git clone https://github.com/2tsoftwareapp/quickshort && cd quickshort && cargo build --release" aria-label="Copy build command">Copy</button>
+  <div id="dlWin">
+    <p class="dl-note" data-i18n="dl.win">The installer is not code-signed yet, so SmartScreen warns once.</p>
+    <div class="dl-cells">
+      <div class="cell">
+        <h3>Installer</h3>
+        <p class="dl-desc" data-i18n="dl.w1.d">Setup wizard with a Start Menu shortcut and an uninstaller.</p>
+        <a class="btn btn-ghost" href="https://github.com/2tsoftwareapp/quickshort/releases/latest/download/Quickshort-Windows-Setup.exe" target="_blank" rel="noopener" data-i18n="dl.w1.b">Download .exe</a>
+      </div>
+      <div class="cell">
+        <h3>From source</h3>
+        <p class="dl-desc" data-i18n="dl.w2.d">Build it yourself with a Rust toolchain.</p>
+        <div class="code-block"><code>git clone https://github.com/2tsoftwareapp/quickshort
+cd quickshort
+cargo build --release</code><button class="copy-btn" type="button" data-copy="git clone https://github.com/2tsoftwareapp/quickshort &amp;&amp; cd quickshort &amp;&amp; cargo build --release">Copy</button></div>
       </div>
     </div>
-    <span class="cross bl">+</span><span class="cross br">+</span>
   </div>
-  <div class="grid-cells dl-cells" id="dlLinux" hidden>
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <div class="cell reveal">
-      <h3>Flatpak</h3>
-      <p class="dl-desc" data-i18n="dl.l0.d">From Flathub — shows up in GNOME Software and KDE Discover. Sandboxed, with tesseract, ffmpeg and wl-copy bundled.</p>
-      <div class="code-block">
-        <code>flatpak install flathub com.truongsoftware.quickshort</code>
-        <button class="copy-btn" data-copy="flatpak install flathub com.truongsoftware.quickshort" aria-label="Copy install command">Copy</button>
+  <div id="dlLinux">
+    <p class="dl-note" data-i18n="dl.linux">OCR uses Tesseract and recording needs ffmpeg. The Flatpak bundles both.</p>
+    <div class="dl-cells">
+      <div class="cell">
+        <h3>Flatpak</h3>
+        <p class="dl-desc" data-i18n="dl.l0.d">From Flathub, also listed in GNOME Software and KDE Discover.</p>
+        <div class="code-block"><code>flatpak install flathub \
+  com.truongsoftware.quickshort</code><button class="copy-btn" type="button" data-copy="flatpak install flathub com.truongsoftware.quickshort">Copy</button></div>
+      </div>
+      <div class="cell">
+        <h3>Debian / Ubuntu</h3>
+        <p class="dl-desc" data-i18n="dl.l2.d">Installs with apt, which pulls in the dependencies.</p>
+        <div class="code-block"><code>curl -LO https://github.com/2tsoftwareapp/quickshort/releases/latest/download/quickshort_amd64.deb
+sudo apt install ./quickshort_amd64.deb</code><button class="copy-btn" type="button" data-copy="curl -LO https://github.com/2tsoftwareapp/quickshort/releases/latest/download/quickshort_amd64.deb &amp;&amp; sudo apt install ./quickshort_amd64.deb">Copy</button></div>
+      </div>
+      <div class="cell">
+        <h3>AppImage</h3>
+        <p class="dl-desc" data-i18n="dl.l1.d">Portable. Download, make it executable, run.</p>
+        <a class="btn btn-ghost" href="https://github.com/2tsoftwareapp/quickshort/releases/latest/download/Quickshort-Linux.AppImage" target="_blank" rel="noopener" data-i18n="dl.l1.b">Download AppImage</a>
+      </div>
+      <div class="cell">
+        <h3>Arch (AUR)</h3>
+        <p class="dl-desc" data-i18n="dl.l3.d">Prebuilt binary from the AUR.</p>
+        <div class="code-block"><code>yay -S quickshort-bin</code><button class="copy-btn" type="button" data-copy="yay -S quickshort-bin">Copy</button></div>
       </div>
     </div>
-    <div class="cell reveal">
-      <h3>Debian / Ubuntu</h3>
-      <p class="dl-desc" data-i18n="dl.l2.d">Registers a .desktop entry and icon, lands in /usr/bin.</p>
-      <div class="code-block">
-        <code>curl -LO https://github.com/2tsoftwareapp/quickshort/releases/latest/download/quickshort_amd64.deb
-sudo dpkg -i quickshort_amd64.deb</code>
-        <button class="copy-btn" data-copy="curl -LO https://github.com/2tsoftwareapp/quickshort/releases/latest/download/quickshort_amd64.deb && sudo dpkg -i quickshort_amd64.deb" aria-label="Copy install command">Copy</button>
-      </div>
-    </div>
-    <div class="cell reveal">
-      <h3>AppImage</h3>
-      <p class="dl-desc" data-i18n="dl.l1.d">Portable, no install. Download, chmod +x, run. Bundles the tray dependencies.</p>
-      <a class="btn btn-primary" href="https://github.com/2tsoftwareapp/quickshort/releases/latest/download/Quickshort-Linux.AppImage" target="_blank" rel="noopener" data-i18n="dl.l1.b">Download AppImage</a>
-    </div>
-    <div class="cell reveal">
-      <h3>Arch (AUR)</h3>
-      <p class="dl-desc" data-i18n="dl.l3.d">Repackaged binary via the AUR — same app, native pacman install.</p>
-      <div class="code-block">
-        <code>yay -S quickshort-bin</code>
-        <button class="copy-btn" data-copy="yay -S quickshort-bin" aria-label="Copy install command">Copy</button>
-      </div>
-    </div>
-    <span class="cross bl">+</span><span class="cross br">+</span>
   </div>
-  <p class="dl-note reveal" id="permNote" data-i18n="dl.perm">macOS 14+ needs Screen Recording and Accessibility permissions. Windows installer is unsigned (SmartScreen once). Linux OCR runs Tesseract with script auto-detection. Screen recording (⌘R) needs ffmpeg on PATH — brew, winget, or apt.</p>
 </section>
 
 <section class="section" id="request">
-  <div class="sec-head">
-    <p class="eyebrow" data-i18n="req.eyebrow">FEEDBACK</p>
-    <h2 class="reveal" data-i18n="req.h2">Shape what ships next.</h2>
-    <p class="req-desc reveal" data-i18n="req.desc">Bug reports get filed straight from the app — ideas come from here. Tell us what Quickshort should learn next. No account needed; it lands as a GitHub issue under the hood.</p>
-  </div>
-  <form class="req-form reveal" id="reqForm" novalidate>
-    <input class="req-in" id="reqTitle" type="text" maxlength="120" required data-i18n-ph="req.title" placeholder="Short title — e.g. “Pin a capture on screen”">
-    <textarea class="req-in" id="reqNote" rows="5" maxlength="8000" required data-i18n-ph="req.note" placeholder="What should it do? How would it help your workflow?"></textarea>
+  <h2 data-i18n="req.h2">Request a feature</h2>
+  <p class="req-desc" data-i18n="req.desc">Your request becomes a public GitHub issue. No account needed. A contact, if you leave one, is kept privately for 90 days.</p>
+  <form class="req-form" id="reqForm" novalidate>
+    <input class="req-in" id="reqTitle" type="text" maxlength="120" required data-i18n-ph="req.title" placeholder="Short title">
+    <textarea class="req-in" id="reqNote" rows="5" maxlength="8000" required data-i18n-ph="req.note" placeholder="What should it do, and when would you use it?"></textarea>
     <div class="req-row">
-      <input class="req-in req-contact" id="reqContact" type="text" maxlength="200" data-i18n-ph="req.contact" placeholder="Contact (optional — GitHub @handle or email)">
+      <input class="req-in req-contact" id="reqContact" type="text" maxlength="200" data-i18n-ph="req.contact" placeholder="Contact (optional, GitHub handle or email)">
       <button class="btn btn-primary" type="submit" data-i18n="req.send">Send request</button>
     </div>
     <p class="req-status" id="reqStatus" role="status"></p>
@@ -306,20 +167,16 @@ sudo dpkg -i quickshort_amd64.deb</code>
 </section>
 
 <section class="section" id="donate">
-  <div class="sec-head">
-    <p class="eyebrow" data-i18n="donate.eyebrow">SUPPORT</p>
-    <h2 class="reveal" data-i18n="donate.h2">Free for everyone.<br>Funded by a few.</h2>
-  </div>
-  <div class="grid-cells donate-cells">
-    <span class="cross tl">+</span><span class="cross tr">+</span>
-    <div class="cell reveal">
-      <h3>GitHub Sponsors</h3>
-      <p class="dl-desc" data-i18n="donate.gh">International — card or PayPal. Personal sponsorships carry zero fees.</p>
-      <a class="btn btn-primary" href="https://github.com/sponsors/2tsoftwareapp" target="_blank" rel="noopener" data-i18n="donate.gh.b">Become a sponsor</a>
-    </div>
-    <div class="cell reveal">
+  <h2 data-i18n="donate.h2">Free to use. Supported by sponsors.</h2>
+  <div class="dl-cells donate-cells">
+      <div class="cell">
+        <h3>GitHub Sponsors</h3>
+        <p class="dl-desc" data-i18n="donate.gh">Card or PayPal, from anywhere.</p>
+        <a class="btn btn-ghost" href="https://github.com/sponsors/2tsoftwareapp" target="_blank" rel="noopener" data-i18n="donate.gh.b">Become a sponsor</a>
+      </div>
+    <div class="cell">
       <h3>VietQR</h3>
-      <p class="dl-desc" data-i18n="donate.qr">Trong nước — quét bằng app ngân hàng bất kỳ, tiền vào thẳng tài khoản.</p>
+      <p class="dl-desc" data-i18n="donate.qr">Vietnam bank transfer. Scan with any banking app.</p>
       <div class="donate-qr">
         <img src="donate-qr.png" alt="VietQR transfer QR — MB Bank account 0969069035" width="170">
         <div class="donate-qr-info">
@@ -328,16 +185,15 @@ sudo dpkg -i quickshort_amd64.deb</code>
         </div>
       </div>
     </div>
-    <span class="cross bl">+</span><span class="cross br">+</span>
   </div>
-  <div class="sup-wall reveal">
-    <p class="sup-title" data-i18n="sup.title">THANKS TO</p>
+  <div class="sup-wall">
+    <h3 data-i18n="sup.title">Thanks to</h3>
     <div class="sup-names" id="supNames"></div>
     <form class="sup-form" id="supForm" novalidate>
       <input class="req-in sup-name" id="supName" type="text" maxlength="80" required data-i18n-ph="sup.name" placeholder="Your name (shown publicly)">
-      <button class="btn btn-ghost" type="submit" data-i18n="sup.send">Get on the wall</button>
+      <button class="btn btn-ghost" type="submit" data-i18n="sup.send">Add my name</button>
     </form>
-    <p class="sup-hint" data-i18n="sup.hint">Donated via VietQR? Drop your name — it appears here once the transfer lands.</p>
+    <p class="sup-hint" data-i18n="sup.hint">After a VietQR transfer, send your name. It is filed as a public GitHub issue and listed here once the transfer arrives.</p>
     <p class="req-status" id="supStatus" role="status"></p>
   </div>
 </section>
@@ -348,7 +204,7 @@ sudo dpkg -i quickshort_amd64.deb</code>
       <img src="assets/icon.png" alt="" width="20" height="20">
       <span>Quickshort</span>
     </div>
-    <a href="privacy.html">Privacy</a>
+    <a href="privacy.html" data-i18n="foot.privacy">Privacy</a>
     <a href="https://github.com/2tsoftwareapp/quickshort" target="_blank" rel="noopener">github.com/2tsoftwareapp/quickshort</a>
   </div>
 </footer>
