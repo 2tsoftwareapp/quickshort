@@ -449,10 +449,6 @@ pub fn dialog_actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     );
 }
 
-/// Compact action button: filled pill with a hairline, hover lightens it.
-///
-/// `status_pill` is a *toggle* — inactive it draws text only, which is wrong
-/// for an action. Actions use this instead.
 /// One control height for row-level actions (chips, Library buttons, Open).
 pub const CONTROL_H: f32 = 26.0;
 
@@ -466,66 +462,58 @@ pub fn pill_size(ui: &egui::Ui, label: &str) -> Vec2 {
     Vec2::new(galley.size().x + sp(space::LG), CONTROL_H)
 }
 
+/// Compact action button: filled pill with a hairline, hover lightens it.
+///
+/// `status_pill` is a *toggle* — inactive it draws text only, which is wrong
+/// for an action. Actions use this instead.
 pub fn pill_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
     pill_button_colored(ui, label, tip, theme::text_primary())
 }
 
 /// Accent-filled pill for the one primary action of a dialog.
 pub fn pill_button_primary(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
+    action_pill(ui, label, tip, theme::on_accent(), |painter, rect, hot| {
+        theme::paint_pill_button(painter, rect, rad(radius::SM), false, hot, true, true);
+    })
+}
+
+/// Same pill with a custom label colour, for destructive actions.
+pub fn pill_button_colored(ui: &mut egui::Ui, label: &str, tip: &str, color: Color32) -> bool {
+    action_pill(ui, label, tip, color, |painter, rect, hot| {
+        let cr = rad(radius::SM);
+        painter.rect_filled(
+            rect,
+            cr,
+            cmix(theme::bg_btn_secondary_top(), theme::bg_btn_secondary_hover_top(), hot),
+        );
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+    })
+}
+
+/// Everything action pills share; `fill` paints the body under the label and
+/// gets the hover factor.
+fn action_pill(
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    text: Color32,
+    fill: impl FnOnce(&egui::Painter, egui::Rect, f32),
+) -> bool {
     let size = pill_size(ui, label);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     a11y_button(ui, &resp, label);
-    theme::paint_pill_button(
-        ui.painter(),
-        rect,
-        rad(radius::SM),
-        false,
-        theme::hot_t(&resp),
-        true,
-        true,
-    );
+    fill(ui.painter(), rect, theme::hot_t(&resp));
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(fs(font::SMALL)),
-        theme::on_accent(),
-    );
-    if tip.is_empty() {
-        resp.clicked()
-    } else {
-        resp.on_hover_text(platform_shortcut(tip)).clicked()
-    }
-}
-
-/// Same pill with a custom label colour, for destructive actions.
-pub fn pill_button_colored(ui: &mut egui::Ui, label: &str, tip: &str, color: Color32) -> bool {
-    let size = pill_size(ui, label);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    a11y_button(ui, &resp, label);
-    let painter = ui.painter();
-    let cr = rad(radius::SM);
-    painter.rect_filled(
-        rect,
-        cr,
-        cmix(
-            theme::bg_btn_secondary_top(),
-            theme::bg_btn_secondary_hover_top(),
-            theme::hot_t(&resp),
-        ),
-    );
-    painter.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.0, theme::border_subtle()),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(fs(font::SMALL)),
-        color,
+        text,
     );
     if tip.is_empty() {
         resp.clicked()
