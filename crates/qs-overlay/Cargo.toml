@@ -20,6 +20,7 @@ softbuffer = "0.4"
 ab_glyph = "0.2.32"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+qs-platform.workspace = true
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"

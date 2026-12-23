@@ -135,24 +135,13 @@ pub fn apply_macos_visuals(ctx: &egui::Context) {
 /// `QS_REDUCE_MOTION`; an editor opened on its own asks the OS itself.
 fn reduced_motion() -> bool {
     let handoff = std::env::var_os("QS_REDUCE_MOTION");
-    reduce_motion_from(handoff.as_deref(), system_reduced_motion)
+    reduce_motion_from(handoff.as_deref(), qs_platform::a11y::reduce_motion)
 }
 
 fn reduce_motion_from(handoff: Option<&std::ffi::OsStr>, system: impl FnOnce() -> bool) -> bool {
     match handoff {
         Some(v) => v == "1",
         None => system(),
-    }
-}
-
-fn system_reduced_motion() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
     }
 }
 

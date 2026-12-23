@@ -7,6 +7,7 @@
 //! Split out of `qs-core` so the dependency rule "the domain does no I/O"
 //! is enforced by the crate boundary instead of by convention.
 
+pub mod a11y;
 pub mod config;
 pub mod fs;
 pub mod logredact;

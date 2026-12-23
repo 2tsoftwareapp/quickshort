@@ -8,18 +8,7 @@ use winit::window::Window;
 #[cfg(target_os = "macos")]
 const RISE: f64 = 8.0;
 
-/// The user asked the OS to reduce motion: nothing may travel. Read on
-/// every use so a change applies without a restart.
-pub fn reduced() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
-}
+pub use qs_platform::a11y::reduce_motion as reduced;
 
 /// Fraction of the remaining distance an eased value covers in `dt`
 /// seconds — the same speed at any frame rate.

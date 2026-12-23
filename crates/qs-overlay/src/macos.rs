@@ -105,6 +105,6 @@ pub fn display_a11y() -> (bool, bool, bool) {
     (
         ws.accessibilityDisplayShouldReduceTransparency(),
         ws.accessibilityDisplayShouldIncreaseContrast(),
-        ws.accessibilityDisplayShouldReduceMotion(),
+        qs_platform::a11y::reduce_motion(),
     )
 }
