@@ -25,6 +25,7 @@ const MIGRATED: &[&str] = &[
     "qs-overlay/src/sdf.rs",
     "qs-overlay/src/annotate.rs",
     "qs-overlay/src/lib.rs",
+    "qs-overlay/src/paint.rs",
     "qs-editor/src/theme.rs",
     "qs-editor/src/app.rs",
     "qs-editor/src/canvas.rs",
