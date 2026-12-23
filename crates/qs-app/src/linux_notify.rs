@@ -28,7 +28,8 @@ fn send_sync(msg: &str, ok: bool) -> anyhow::Result<()> {
     let conn = session()?;
     let proxy = Proxy::new(conn, SERVICE, PATH, IFACE)?;
     let mut hints: HashMap<&str, Value> = HashMap::new();
-    hints.insert("urgency", Value::from(if ok { 0u8 } else { 2u8 }));
+    // normal, not low: GNOME never shows a banner for low urgency
+    hints.insert("urgency", Value::from(if ok { 1u8 } else { 2u8 }));
     hints.insert("desktop-entry", Value::from("quickshort"));
     hints.insert("category", Value::from("image-added"));
     let id: u32 = proxy

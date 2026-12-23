@@ -255,7 +255,9 @@ impl ApplicationHandler<Ev> for Run {
                         #[cfg(target_os = "macos")]
                         let msg = "Scrolling capture saved";
                         #[cfg(not(target_os = "macos"))]
-                        let msg = if saved.is_some() {
+                        let msg = if cfg!(target_os = "linux") {
+                            "Scrolling capture saved"
+                        } else if saved.is_some() {
                             "Saved — pick an action"
                         } else {
                             "Captured — pick an action"
@@ -607,6 +609,17 @@ impl Run {
         {
             let _ = (img, saved);
             self.notify(el, msg, true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if cfg!(target_os = "linux") {
+            // Wayland would center the card over the user's work
+            if saved.is_some() {
+                self.notify(el, msg, true);
+            } else {
+                actions::copy_image(&img, true);
+                self.notify(el, "Could not save — copied to clipboard", false);
+            }
+            return;
         }
         #[cfg(not(target_os = "macos"))]
         match QuickAccess::open(

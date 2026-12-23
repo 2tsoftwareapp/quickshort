@@ -107,6 +107,18 @@ impl Host {
         saved: Option<PathBuf>,
     ) {
         self.toast = None;
+        // Wayland ignores window positions, so GNOME centers the card over
+        // the user's work. Linux reports through a notification instead.
+        if cfg!(target_os = "linux") {
+            if saved.is_none() {
+                // nothing on disk: the clipboard is the only copy left
+                actions::copy_image(&img, false);
+                self.toast_done(el, "Could not save — copied to clipboard".to_string(), false);
+            } else {
+                self.toast_done(el, msg.to_string(), true);
+            }
+            return;
+        }
         match QuickAccess::open(
             el,
             img,
