@@ -190,8 +190,21 @@ impl Host {
     pub(super) fn on_update_install(&mut self, el: &ActiveEventLoop, res: Result<PathBuf, String>) {
 match res {
                 Ok(app) => {
-                    let _ = update::relaunch(&app);
-                    el.exit();
+                    match update::relaunch(&app) {
+                        Ok(()) => el.exit(),
+                        // a failed relaunch that still exits strands the
+                        // user with no running app and no explanation —
+                        // keep this instance alive and say a manual
+                        // restart is needed instead
+                        Err(e) => {
+                            log::warn!("relaunch after update: {e:#}");
+                            self.toast_done(
+                                el,
+                                "Update installed — restart Quickshort to use it".to_string(),
+                                false,
+                            );
+                        }
+                    }
                 }
                 Err(e) => self.toast_done(el, format!("Update failed: {e}"), false),
             }

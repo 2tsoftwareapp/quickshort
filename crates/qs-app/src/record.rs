@@ -117,8 +117,25 @@ pub fn run(sel: Rect, dir: &Path, ctl: RecCtl, opts: RecOpts) -> Result<RecOutco
         // drain the queue so only the newest frame counts — stale frames
         // are worse than a repeat
         let mut newest = None;
-        while let Ok(img) = rx.try_recv() {
-            newest = Some(img);
+        let mut capture_died = false;
+        loop {
+            match rx.try_recv() {
+                Ok(img) => newest = Some(img),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // the producer thread is gone for good (capture error,
+                // unplugged display, revoked portal) — without this the
+                // loop would stretch the last frame into a silently
+                // frozen video; better to end the recording here: the
+                // mp4 finishes honestly at the death point
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    capture_died = true;
+                    break;
+                }
+            }
+        }
+        if capture_died {
+            log::error!("capture source died mid-recording — ending at the last honest frame");
+            break;
         }
         if ctl.pause.load(Ordering::Relaxed) {
             continue;
