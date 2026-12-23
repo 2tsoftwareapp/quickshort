@@ -506,6 +506,7 @@ fn draw_text_object(pm: &mut Pixmap, xf: &Xf, pos: PointF, text: &str, style: &T
 
 /// Speech bubble: body+tail outline painted first, then the label
 /// centred inside the body by [`callout_layout`].
+#[allow(clippy::too_many_arguments)]
 fn draw_callout(pm: &mut Pixmap, xf: &Xf, shape: qs_doc::CalloutShape, body: RectF, tail: PointF, stroke: &Stroke, fill: &Fill, text: &str, style: &TextStyle) {
     if let Some(path) = poly_path(&callout_poly(shape, body, tail), true) {
         fill_path(pm, xf, &path, fill);

@@ -255,11 +255,7 @@ fn paint_loupe(
     }
     // rim ring — light on dark themes, dark on light; antialiased edge so
     // the circle reads machined rather than pixelated
-    let ring_rgb = if qs_theme::pal().dark {
-        0xFFFFFF
-    } else {
-        0x000000
-    }; // allow-hex: maximal separation from arbitrary screen pixels, not a theme colour
+    let ring_rgb = if qs_theme::pal().dark { 0xFFFFFF } else { 0x000000 }; // allow-hex: maximal separation from arbitrary screen pixels, not a theme colour
     for y in (y0 - 2).max(0)..(y0 + side + 2).min(sh as i32) {
         for x in (x0 - 2).max(0)..(x0 + side + 2).min(sw as i32) {
             let d = ((x - ccx) as f64 + 0.5).hypot((y - ccy) as f64 + 0.5);
@@ -280,11 +276,7 @@ fn paint_loupe(
         }
     }
     // the picked cell gets a ring that reads on both light and dark pixels
-    let ring = if luma(px(0, 0)) > 140 {
-        0x000000
-    } else {
-        0xFFFFFF
-    }; // allow-hex: contrast with an arbitrary screen pixel, not a theme colour
+    let ring = if luma(px(0, 0)) > 140 { 0x000000 } else { 0xFFFFFF }; // allow-hex: contrast with an arbitrary screen pixel, not a theme colour
     let (cx, cy) = (x0 + half * cell, y0 + half * cell);
     frame_rect(
         buf,
