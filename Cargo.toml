@@ -22,5 +22,4 @@ qs-icons = { path = "crates/qs-icons" }
 qs-library = { path = "crates/qs-library" }
 qs-theme = { path = "crates/qs-theme" }
 qs-license = { path = "crates/qs-license" }
-qs-pro = { path = "crates/qs-pro" }
 qs-report = { path = "crates/qs-report" }

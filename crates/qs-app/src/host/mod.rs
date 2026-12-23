@@ -91,11 +91,13 @@ pub fn run(cfg: Config, startup_warnings: Vec<String>) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     let clicks = proxy.clone();
+    #[cfg(target_os = "linux")]
     if let Err(e) = crate::linux_notify::listen(move |action, capture| {
         let _ = clicks.send_event(HostEvent::NotifyAction(action, capture));
     }) {
         log::warn!("notification buttons unavailable: {e:#}");
     }
+    #[cfg(target_os = "linux")]
     if let Err(e) = crate::ipc_linux::spawn_listener(proxy.clone()) {
         log::warn!("ipc listener: {e:#} — hotkeys will use one-shot capture");
     }
@@ -166,8 +168,9 @@ struct Host {
     rec: Option<RecState>,
     /// set while a scrolling capture runs; the capture hotkey raises it
     scroll_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// a stopped recording is still being encoded
-    finishing: bool,
+    /// generation of a stopped recording that is still being encoded — only
+    /// that worker's RecDone may clear it, not a cancelled or stale one
+    finishing: Option<u64>,
     /// Monotonic id for each recording worker — a stale worker's RecDone
     /// (replaced by Restart) must not clear the new run's state.
     next_rec_gen: u64,
@@ -216,7 +219,7 @@ impl Host {
             pins: Vec::new(),
             rec: None,
             scroll_stop: None,
-            finishing: false,
+            finishing: None,
             next_rec_gen: 0,
             pending_update: None,
             share: None,
@@ -241,7 +244,7 @@ impl Host {
         let recording = self.rec.is_some();
         let mut recents = actions::recent_captures(&self.cfg.save_dir(), self.cfg.recent_max as usize);
         // the take being written is not playable yet
-        if recording || self.finishing {
+        if recording || self.finishing.is_some() {
             recents.retain(|p| !actions::is_video(p));
         }
         let update = self.pending_update.as_ref().map(|r| r.version.clone());
@@ -360,7 +363,7 @@ impl Host {
                 r.ctl.stop.store(true, Relaxed);
                 // encoding takes a moment; nothing else shows it
                 if r.started {
-                    self.finishing = true;
+                    self.finishing = Some(r.gen);
                     #[cfg(target_os = "linux")]
                     crate::linux_notify::send_progress("Saving recording…");
                 }

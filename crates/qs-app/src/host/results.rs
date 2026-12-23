@@ -11,6 +11,9 @@ enum RecDoneStep {
     Discarded,
     Saved,
     Failed,
+    /// a take stopped before a newer one began: report it, but leave the
+    /// newer session (and its bar) alone
+    Background,
 }
 
 /// `current` is the live bar's generation — `None` once Stop or Cancel
@@ -33,14 +36,20 @@ fn rec_done_step(
 
 /// Classifies a finished worker and releases the session it ended. The
 /// session owns the control bar, so dropping it is what closes the bar.
+/// `stopped` marks the worker the user stopped and is still encoding.
 fn settle_rec<S>(
     slot: &mut Option<S>,
     gen_of: impl Fn(&S) -> u64,
     gen: u64,
+    stopped: bool,
     res: &Result<crate::record::RecOutcome, String>,
 ) -> RecDoneStep {
     let step = rec_done_step(slot.as_ref().map(gen_of), gen, res);
-    if !matches!(step, RecDoneStep::Ignore) {
+    let finished = !matches!(res, Ok(crate::record::RecOutcome::Cancelled));
+    if step == RecDoneStep::Ignore && stopped && finished {
+        return RecDoneStep::Background;
+    }
+    if step != RecDoneStep::Ignore {
         *slot = None;
     }
     step
@@ -87,15 +96,27 @@ impl Host {
             }
             Err(e) => c.notify(&format!("Share failed: {e}")),
         }
-            
     }
 
     pub(super) fn on_rec_done(&mut self, el: &ActiveEventLoop, res: Result<crate::record::RecOutcome, String>, gif: crate::record::GifResult, sel: qs_core::Rect, gen: u64) {
 
         let _ = sel;
-        self.finishing = false;
-        match settle_rec(&mut self.rec, |r| r.gen, gen, &res) {
+        let stopped = self.finishing == Some(gen);
+        if stopped {
+            self.finishing = None;
+        }
+        match settle_rec(&mut self.rec, |r| r.gen, gen, stopped, &res) {
             RecDoneStep::Ignore => {}
+            RecDoneStep::Background => {
+                // a toast, not the card: the card would land in the new take
+                self.rebuild_menu();
+                let (msg, ok) = match res {
+                    Ok(crate::record::RecOutcome::Done(_, path, _)) => (format!("Recording saved {}", file_label(&path)), true),
+                    Ok(crate::record::RecOutcome::Cancelled) => return,
+                    Err(e) => (format!("Recording failed: {e}"), false),
+                };
+                self.toast_done(el, msg, ok);
+            }
             RecDoneStep::Discarded => {
                 self.rebuild_menu();
                 self.toast_done(el, "Recording discarded".to_string(), true);
@@ -619,23 +640,42 @@ mod tests {
     fn a_finished_recording_closes_its_bar_but_not_a_newer_one() {
         // the capture source can die with no Stop click to drop the bar
         let (mut slot, first) = session(1);
-        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &done()), RecDoneStep::Saved);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, false, &done()), RecDoneStep::Saved);
         assert!(slot.is_none() && first.upgrade().is_none());
 
         let (mut slot, newer) = session(2);
-        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &done()), RecDoneStep::Ignore);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, false, &done()), RecDoneStep::Ignore);
         assert!(slot.is_some() && newer.upgrade().is_some());
     }
 
     #[test]
     fn current_failure_drops_the_session_and_a_retry_keeps_its_own() {
         let (mut slot, first) = session(1);
-        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &failed()), RecDoneStep::Failed);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, false, &failed()), RecDoneStep::Failed);
         assert!(slot.is_none() && first.upgrade().is_none());
 
         let (mut slot, retry) = session(2);
         // a late report from the failed worker must not close the retry
-        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &failed()), RecDoneStep::Ignore);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, false, &failed()), RecDoneStep::Ignore);
         assert!(slot.is_some() && retry.upgrade().is_some());
+    }
+
+    #[test]
+    fn a_stopped_take_finishing_during_a_new_one_reports_without_closing_it() {
+        let cancelled = Ok(RecOutcome::Cancelled);
+        for res in [done(), failed()] {
+            let (mut slot, newer) = session(2);
+            assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, true, &res), RecDoneStep::Background);
+            assert!(slot.is_some() && newer.upgrade().is_some());
+        }
+        let (mut slot, newer) = session(2);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, true, &cancelled), RecDoneStep::Ignore);
+        assert!(slot.is_some() && newer.upgrade().is_some());
+    }
+
+    #[test]
+    fn a_stopped_take_with_no_newer_session_reports_normally() {
+        let mut slot: Option<Session> = None;
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, true, &done()), RecDoneStep::Saved);
     }
 }
