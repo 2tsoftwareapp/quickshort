@@ -40,7 +40,7 @@ fn settle_rec<S>(
     res: &Result<crate::record::RecOutcome, String>,
 ) -> RecDoneStep {
     let step = rec_done_step(slot.as_ref().map(gen_of), gen, res);
-    if matches!(step, RecDoneStep::Discarded | RecDoneStep::Failed) {
+    if !matches!(step, RecDoneStep::Ignore) {
         *slot = None;
     }
     step
@@ -73,12 +73,16 @@ impl Host {
         c.set_sharing(false);
         match res {
             Ok(link) => {
-                actions::copy_text(&link.url, false);
+                let copied = actions::copy_text(&link.url, false);
                 // card shots may be unsaved — the entry then has no path
                 let e = crate::share::entry(c.saved_path().unwrap_or_default(), &link);
                 self.card_share = Some(e.clone());
                 c.set_shared(true);
-                c.notify(&format!("Link copied — {}", link.note()));
+                if copied {
+                    c.notify(&format!("Link copied — {}", link.note()));
+                } else {
+                    c.notify("Shared, but copying the link failed");
+                }
                 self.shares.put(e);
                 self.shares.save();
                 self.rebuild_menu();
@@ -117,6 +121,7 @@ impl Host {
 
     pub(super) fn on_scroll_done(&mut self, el: &ActiveEventLoop, res: Result<image::RgbaImage, String>, sel: qs_core::Rect) {
         let _ = sel;
+        self.scroll_stop = None;
         match res {
             Ok(img) => {
                 // a stitched page is the slowest capture to redo — it
@@ -155,11 +160,16 @@ impl Host {
                     self.rebuild_menu();
                     actions::open_editor(&doc);
                 }
-                Outcome::Saved(p) => self.land_saved(el, d.img, p, false),
+                Outcome::Saved(p) => self.land_saved(el, d.img, p, false, d.copy_failed),
                 // Done saved the file too, so it lands like a Save
-                Outcome::Copied(Some(p)) => self.land_saved(el, d.img, p, true),
+                Outcome::Copied(Some(p)) => self.land_saved(el, d.img, p, true, d.copy_failed),
                 Outcome::Copied(None) => {
-                    self.toast_done(el, "Copied to clipboard".to_string(), true);
+                    let msg = if d.copy_failed {
+                        "Could not save or copy the capture"
+                    } else {
+                        "Copied to clipboard"
+                    };
+                    self.toast_done(el, msg.to_string(), !d.copy_failed);
                 }
                 Outcome::SensitiveShare(p, hits) => {
                     self.confirm_dispatch_share(el, d.img, p, hits);
@@ -169,14 +179,20 @@ impl Host {
                     self.shares.put(e);
                     self.shares.save();
                     self.rebuild_menu();
-                    self.toast_done(
-                        el,
-                        format!("Link copied — {}", link.note()),
-                        true,
-                    );
+                    let msg = if d.copy_failed {
+                        format!("Shared, but copying the link failed: {}", link.url)
+                    } else {
+                        format!("Link copied — {}", link.note())
+                    };
+                    self.toast_done(el, msg, !d.copy_failed);
                 }
                 Outcome::TextCopied(n) => {
-                    self.toast_done(el, format!("Copied {n} chars"), true);
+                    let msg = if d.copy_failed {
+                        format!("Read {n} chars, but copying them failed")
+                    } else {
+                        format!("Copied {n} chars")
+                    };
+                    self.toast_done(el, msg, !d.copy_failed);
                 }
                 Outcome::NoText => {
                     self.toast_done(el, "No text found".to_string(), false);
@@ -315,23 +331,28 @@ match res {
         img: image::RgbaImage,
         p: PathBuf,
         copied: bool,
+        mut copy_failed: bool,
     ) {
         self.card = None;
         self.toast = None;
         self.rebuild_menu();
+        let name = file_label(&p);
+        let failed = format!("Copy failed — saved {name}");
         match self.cfg.after_capture() {
             AfterCapture::Editor => actions::open_editor(&p),
             AfterCapture::Copy => {
                 if !copied && !self.cfg.copy_after_save {
-                    actions::copy_image(&img, false);
+                    copy_failed = !actions::copy_image(&img, false);
                 }
-                self.toast_done(el, "Copied to clipboard".to_string(), true);
+                let msg = if copy_failed { failed } else { "Copied to clipboard".to_string() };
+                self.toast_done(el, msg, !copy_failed);
                 return;
             }
             AfterCapture::Shelf => {}
         }
-        let name = file_label(&p);
-        let msg = if copied {
+        let msg = if copy_failed {
+            failed
+        } else if copied {
             format!("Copied · saved {name}")
         } else {
             format!("Saved {name}")
@@ -390,10 +411,11 @@ match res {
                     let res = sm
                         .share(&img)
                         .map(|link| {
-                            actions::copy_text(&link.url, false);
+                            let copy_failed = !actions::copy_text(&link.url, false);
                             Dispatch {
                                 outcome: Outcome::Shared(link, path),
                                 img,
+                                copy_failed,
                             }
                         })
                         .map_err(|e| e.to_string());
@@ -513,6 +535,18 @@ mod tests {
         let owned = std::rc::Rc::new(());
         let alive = std::rc::Rc::downgrade(&owned);
         (Some(Session { gen, _bar: owned }), alive)
+    }
+
+    #[test]
+    fn a_finished_recording_closes_its_bar_but_not_a_newer_one() {
+        // the capture source can die with no Stop click to drop the bar
+        let (mut slot, first) = session(1);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &done()), RecDoneStep::Saved);
+        assert!(slot.is_none() && first.upgrade().is_none());
+
+        let (mut slot, newer) = session(2);
+        assert_eq!(settle_rec(&mut slot, |s| s.gen, 1, &done()), RecDoneStep::Ignore);
+        assert!(slot.is_some() && newer.upgrade().is_some());
     }
 
     #[test]

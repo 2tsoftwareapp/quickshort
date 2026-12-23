@@ -112,8 +112,12 @@ impl Host {
         if cfg!(target_os = "linux") {
             if saved.is_none() {
                 // nothing on disk: the clipboard is the only copy left
-                actions::copy_image(&img, false);
-                self.toast_done(el, "Could not save — copied to clipboard".to_string(), false);
+                let msg = if actions::copy_image(&img, false) {
+                    "Could not save — copied to clipboard"
+                } else {
+                    "Could not save or copy the capture"
+                };
+                self.toast_done(el, msg.to_string(), false);
             } else {
                 self.toast_done(el, msg.to_string(), true);
             }
@@ -150,8 +154,11 @@ impl Host {
         if let Some(c) = &mut self.card {
             match act {
                 QaAction::Copy => {
-                    actions::copy_image(c.image(), false);
-                    c.notify("Copied to clipboard");
+                    if actions::copy_image(c.image(), false) {
+                        c.notify("Copied to clipboard");
+                    } else {
+                        c.notify("Copy failed");
+                    }
                 }
                 QaAction::CopyFile => {
                     if let Some(p) = c.saved_path() {

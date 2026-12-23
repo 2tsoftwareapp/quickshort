@@ -806,10 +806,11 @@ pub fn standalone(
                     c.set_sharing(false);
                     match res {
                         Ok(l) => {
-                            crate::actions::copy_text(&l.url, self.wait);
-                            c.notify(&format!(
-                                "Link copied — {}", l.note()
-                            ));
+                            if crate::actions::copy_text(&l.url, self.wait) {
+                                c.notify(&format!("Link copied — {}", l.note()));
+                            } else {
+                                c.notify("Shared, but copying the link failed");
+                            }
                         }
                         Err(e) => c.notify(&format!("Share failed: {e}")),
                     }
@@ -850,8 +851,11 @@ pub fn standalone(
             let Some(c) = &mut self.card else { return };
             match act {
                 QaAction::Copy => {
-                    crate::actions::copy_image(c.image(), self.wait);
-                    c.notify("Copied to clipboard");
+                    if crate::actions::copy_image(c.image(), self.wait) {
+                        c.notify("Copied to clipboard");
+                    } else {
+                        c.notify("Copy failed");
+                    }
                 }
                 QaAction::CopyFile => {
                     if let Some(p) = c.saved_path() {

@@ -161,8 +161,9 @@ impl Run {
                 self.frames = None;
                 // wait: this process exits soon and would take a
                 // Linux clipboard selection with it
-                actions::copy_text(&hex, true);
-                self.notify(el, &format!("Copied color {hex}"), true);
+                let ok = actions::copy_text(&hex, true);
+                let verb = if ok { "Copied" } else { "Could not copy" };
+                self.notify(el, &format!("{verb} color {hex}"), ok);
             }
         }
     }
@@ -301,10 +302,11 @@ impl ApplicationHandler<Ev> for Run {
                 c.set_sharing(false);
                 match res {
                     Ok(l) => {
-                        actions::copy_text(&l.url, true);
-                        c.notify(&format!(
-                            "Link copied — {}", l.note()
-                        ));
+                        if actions::copy_text(&l.url, true) {
+                            c.notify(&format!("Link copied — {}", l.note()));
+                        } else {
+                            c.notify("Shared, but copying the link failed");
+                        }
                     }
                     Err(e) => c.notify(&format!("Share failed: {e}")),
                 }
@@ -427,11 +429,11 @@ impl Run {
                     Err(e) => log::warn!("toast: {e:#}"),
                 }
                 #[cfg(target_os = "linux")]
-                crate::linux_notify::send(crate::scroll::HINT, true);
+                crate::linux_notify::send_quiet(crate::scroll::HINT);
                 let px = self.proxy.clone();
                 self.workers += 1;
                 std::thread::spawn(move || {
-                    let res = crate::scroll::run(sel).map_err(|e| e.to_string());
+                    let res = crate::scroll::run(sel, &Default::default()).map_err(|e| e.to_string());
                     let _ = px.send_event(Ev::ScrollDone(res));
                 });
             }
@@ -526,13 +528,17 @@ impl Run {
             ),
             Outcome::Copied(Some(p)) => (
                 format!(
-                    "Copied · saved {}",
+                    "{} · saved {}",
+                    if d.copy_failed { "Copy failed" } else { "Copied" },
                     p.file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 ),
                 Some(p.clone()),
             ),
+            Outcome::Copied(None) if d.copy_failed => {
+                ("Could not copy to clipboard".to_string(), None)
+            }
             Outcome::Copied(None) => ("Copied to clipboard".to_string(), None),
             Outcome::SensitiveShare(p, hits) => {
                 use crate::safe_share::Choice;
@@ -553,10 +559,11 @@ impl Run {
                             let res = sm
                                 .share(&img)
                                 .map(|link| {
-                                    actions::copy_text(&link.url, true);
+                                    let copy_failed = !actions::copy_text(&link.url, true);
                                     Dispatch {
                                         outcome: Outcome::Shared(link, p),
                                         img,
+                                        copy_failed,
                                     }
                                 })
                                 .map_err(|e| e.to_string());
@@ -567,18 +574,21 @@ impl Run {
                 }
             }
             Outcome::Shared(l, _) => {
-                self.notify(
-                    el,
-                    &format!(
-                        "shared — link copied ({})\n{}", l.note(),
-                        l.url
-                    ),
-                    true,
-                );
+                let head = if d.copy_failed {
+                    "shared — copying the link failed"
+                } else {
+                    "shared — link copied"
+                };
+                self.notify(el, &format!("{head} ({})\n{}", l.note(), l.url), !d.copy_failed);
                 return;
             }
             Outcome::TextCopied(n) => {
-                self.notify(el, &format!("copied {n} chars"), true);
+                let msg = if d.copy_failed {
+                    format!("read {n} chars, but copying them failed")
+                } else {
+                    format!("copied {n} chars")
+                };
+                self.notify(el, &msg, !d.copy_failed);
                 return;
             }
             Outcome::NoText => {
@@ -616,8 +626,12 @@ impl Run {
             if saved.is_some() {
                 self.notify(el, msg, true);
             } else {
-                actions::copy_image(&img, true);
-                self.notify(el, "Could not save — copied to clipboard", false);
+                let msg = if actions::copy_image(&img, true) {
+                    "Could not save — copied to clipboard"
+                } else {
+                    "Could not save or copy the capture"
+                };
+                self.notify(el, msg, false);
             }
             return;
         }
@@ -652,8 +666,11 @@ impl Run {
         let Some(c) = &mut self.card else { return };
         match act {
             QaAction::Copy => {
-                actions::copy_image(c.image(), true);
-                c.notify("Copied to clipboard");
+                if actions::copy_image(c.image(), true) {
+                    c.notify("Copied to clipboard");
+                } else {
+                    c.notify("Copy failed");
+                }
             }
             QaAction::CopyFile => {
                 if let Some(p) = c.saved_path() {

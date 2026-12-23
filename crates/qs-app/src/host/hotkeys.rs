@@ -32,6 +32,15 @@ impl Host {
             
     }
 
+    /// A capture key during a scrolling capture ends it, keeping what was
+    /// grabbed, rather than opening an overlay into the grabbed pixels. A
+    /// second press goes through, so a stuck grab cannot disable capture.
+    fn stop_scroll(&mut self) -> bool {
+        self.scroll_stop
+            .as_ref()
+            .is_some_and(|stop| !stop.swap(true, std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// Capture every monitor — shared by the region overlay and the
     /// fullscreen path. Failures toast once; on macOS a denied Screen
     /// Recording grant also opens its settings pane.
@@ -59,25 +68,41 @@ impl Host {
 
     /// Capture every monitor and spawn the overlay session.
     pub(super) fn trigger(&mut self, el: &ActiveEventLoop) {
+        if self.stop_scroll() {
+            return;
+        }
         self.reload_config(el);
-        if self.overlay.is_some() {
+        if let Some(ov) = &mut self.overlay {
             // second trigger while a selection is up = reset: drop the
             // stale layer and start a fresh capture rather than
-            // ignoring the press or stacking another overlay
+            // ignoring the press or stacking another overlay. Strokes on
+            // screen take a second press.
+            if !ov.confirm_discard() {
+                return;
+            }
             self.overlay = None;
             self.frames = None;
         }
         self.card = None; // a stale card owns the previous capture's image
+        let t0 = std::time::Instant::now();
         self.clear_own_popups();
+        let cleared = t0.elapsed();
         let Some(frames) = self.capture_frames(el) else {
             return;
         };
+        let captured = t0.elapsed();
         let bounds = qs_core::virtual_bounds(&frames);
         let prefs = self.cfg.overlay_prefs();
         match Overlay::spawn(el, &frames, bounds, &prefs, self.proxy.clone()) {
             Ok(ov) => {
                 self.frames = Some(frames);
                 self.overlay = Some(ov);
+                log::info!(
+                    "timing: popups {} ms, capture {} ms, overlay spawn {} ms",
+                    cleared.as_millis(),
+                    (captured - cleared).as_millis(),
+                    (t0.elapsed() - captured).as_millis()
+                );
             }
             Err(e) => log::warn!("overlay failed: {e:#}"),
         }
@@ -87,8 +112,14 @@ impl Host {
     /// no overlay, no action picker. The PNG lands in the album like a
     /// region Save so Copy/Share/Pin stay one right-click away.
     pub(super) fn trigger_full(&mut self, el: &ActiveEventLoop) {
+        if self.stop_scroll() {
+            return;
+        }
         self.reload_config(el);
-        if self.overlay.is_some() {
+        if let Some(ov) = &mut self.overlay {
+            if !ov.confirm_discard() {
+                return;
+            }
             // same reset as `trigger` — the fullscreen chord honors the
             // press instead of dead-ending behind the region overlay
             self.overlay = None;

@@ -43,6 +43,9 @@ pub enum Outcome {
 pub struct Dispatch {
     pub outcome: Outcome,
     pub img: RgbaImage,
+    /// the clipboard copy this outcome implies did not happen. Not an error:
+    /// the file or the share link exists all the same
+    pub copy_failed: bool,
 }
 
 /// Per-call inputs for [`dispatch`] — named because there are ten of them.
@@ -95,12 +98,13 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
     let base = (action == Action::Edit).then(|| img.clone());
     qs_overlay::annotate_image(&mut img, sel, annots, scale);
 
+    let mut copy_failed = false;
     let outcome = match action {
         Action::Save => {
             let p = save(&img, target)?;
             if copy_after_save {
                 log::info!("copy_after_save (clipboard only — album uses Save above)");
-                copy_image_to_clipboard(&img, wait_clipboard);
+                copy_failed = !copy_image_to_clipboard(&img, wait_clipboard);
             }
             Outcome::Saved(p)
         }
@@ -123,10 +127,11 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
                 return Ok(Dispatch {
                     outcome: Outcome::SensitiveShare(p, hits),
                     img,
+                    copy_failed,
                 });
             }
             let link = sm.share(&img)?;
-            copy_text_to_clipboard(&link.url, wait_clipboard);
+            copy_failed = !copy_text_to_clipboard(&link.url, wait_clipboard);
             Outcome::Shared(link, p)
         }
         Action::Copy => {
@@ -135,7 +140,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             let saved = save(&img, target)
                 .map_err(|e| log::warn!("copy: save failed: {e:#}"))
                 .ok();
-            copy_image_to_clipboard(&img, wait_clipboard);
+            copy_failed = !copy_image_to_clipboard(&img, wait_clipboard);
             Outcome::Copied(saved)
         }
         Action::Edit => {
@@ -161,8 +166,8 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
                 Outcome::NoText
             } else {
                 let n = t.chars().count();
-                copy_text_to_clipboard(&t, wait_clipboard);
-                log::info!("copied {n} chars of text to clipboard");
+                copy_failed = !copy_text_to_clipboard(&t, wait_clipboard);
+                log::info!("read {n} chars of text");
                 Outcome::TextCopied(n)
             }
         }
@@ -175,7 +180,7 @@ pub fn dispatch(args: DispatchArgs) -> Result<Dispatch> {
             _ => {}
         }
     }
-    Ok(Dispatch { outcome, img })
+    Ok(Dispatch { outcome, img, copy_failed })
 }
 
 /// Record a capture in the library index.
@@ -551,12 +556,14 @@ pub fn open_url(url: &str) {
 /// `dispatch` uses. `wait` is the clipboard-survival flag: the resident
 /// app passes false (it stays alive), one-shot mode passes true so the
 /// copy outlives the process.
-pub fn copy_image(img: &RgbaImage, wait: bool) {
-    copy_image_to_clipboard(img, wait);
+/// Both return whether the clipboard took the data, so no caller reports a
+/// copy that did not happen.
+pub fn copy_image(img: &RgbaImage, wait: bool) -> bool {
+    copy_image_to_clipboard(img, wait)
 }
 
-pub fn copy_text(text: &str, wait: bool) {
-    copy_text_to_clipboard(text, wait);
+pub fn copy_text(text: &str, wait: bool) -> bool {
+    copy_text_to_clipboard(text, wait)
 }
 
 pub fn save_to_dir(img: &RgbaImage, dir: &Path) -> Result<PathBuf> {
@@ -693,7 +700,7 @@ pub fn clipboard_held() -> bool {
 /// `wait` (short-lived processes): a holder thread serves it until another
 /// app takes the selection, without blocking the caller. Otherwise one
 /// instance lives as long as the resident app.
-fn copy_image_to_clipboard(img: &RgbaImage, wait: bool) {
+fn copy_image_to_clipboard(img: &RgbaImage, wait: bool) -> bool {
     // Wayland: wl-copy forks a helper — survives after this call returns,
     // so paste works without blocking the worker on `set().wait()`.
     #[cfg(target_os = "linux")]
@@ -703,7 +710,7 @@ fn copy_image_to_clipboard(img: &RgbaImage, wait: bool) {
             && wl_copy("image/png", &png.into_inner())
         {
             log::info!("copied to clipboard via wl-copy");
-            return;
+            return true;
         }
     }
     let data = arboard::ImageData {
@@ -714,18 +721,24 @@ fn copy_image_to_clipboard(img: &RgbaImage, wait: bool) {
     #[cfg(target_os = "linux")]
     let r = if wait {
         use std::sync::atomic::Ordering;
+        // opened here so an unreachable clipboard is reported; the set
+        // itself only returns once another app takes the selection
+        let mut c = match arboard::Clipboard::new() {
+            Ok(c) => c,
+            Err(e) => return report_clipboard(Err(e)),
+        };
         CLIP_HELD.fetch_add(1, Ordering::Relaxed);
         let data = data.to_owned_img();
         std::thread::spawn(move || {
             use arboard::SetExtLinux;
-            report_clipboard(arboard::Clipboard::new().map(|mut c| c.set().wait().image(data)));
+            report_clipboard(Ok(c.set().wait().image(data)));
             CLIP_HELD.fetch_sub(1, Ordering::Relaxed);
         });
-        return;
+        return true;
     } else {
         match with_resident_clipboard(|c| c.set_image(data)) {
             Some(r) => Ok(r),
-            None => return,
+            None => return false,
         }
     };
     #[cfg(not(target_os = "linux"))]
@@ -733,17 +746,17 @@ fn copy_image_to_clipboard(img: &RgbaImage, wait: bool) {
         let _ = wait;
         arboard::Clipboard::new().map(|mut c| c.set().image(data))
     };
-    report_clipboard(r);
+    report_clipboard(r)
 }
 
-fn copy_text_to_clipboard(text: &str, wait: bool) {
+fn copy_text_to_clipboard(text: &str, wait: bool) -> bool {
     // Wayland: always prefer wl-copy (same as copy_image_to_clipboard) so text
     // actually replaces any previous wl-copy image on the Wayland clipboard
     // even from the resident daemon (`wait == false`).
     #[cfg(target_os = "linux")]
     if wl_copy("text/plain;charset=utf-8", text.as_bytes()) {
         log::info!("copied text to clipboard via wl-copy");
-        return;
+        return true;
     }
     #[cfg(target_os = "linux")]
     let r = if wait {
@@ -752,7 +765,7 @@ fn copy_text_to_clipboard(text: &str, wait: bool) {
     } else {
         match with_resident_clipboard(|c| c.set_text(text.to_string())) {
             Some(r) => Ok(r),
-            None => return,
+            None => return false,
         }
     };
     #[cfg(not(target_os = "linux"))]
@@ -760,7 +773,7 @@ fn copy_text_to_clipboard(text: &str, wait: bool) {
         let _ = wait;
         arboard::Clipboard::new().map(|mut c| c.set().text(text.to_string()))
     };
-    report_clipboard(r);
+    report_clipboard(r)
 }
 
 /// The one clipboard instance the resident app keeps for its lifetime, so
@@ -777,11 +790,20 @@ fn with_resident_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> T) -> O
     slot.as_mut().map(f)
 }
 
-fn report_clipboard(r: Result<Result<(), arboard::Error>, arboard::Error>) {
+fn report_clipboard(r: Result<Result<(), arboard::Error>, arboard::Error>) -> bool {
     match r {
-        Ok(Ok(())) => log::info!("copied to clipboard"),
-        Ok(Err(e)) => log::warn!("clipboard set failed: {e}"),
-        Err(e) => log::warn!("clipboard unavailable: {e}"),
+        Ok(Ok(())) => {
+            log::info!("copied to clipboard");
+            true
+        }
+        Ok(Err(e)) => {
+            log::warn!("clipboard set failed: {e}");
+            false
+        }
+        Err(e) => {
+            log::warn!("clipboard unavailable: {e}");
+            false
+        }
     }
 }
 

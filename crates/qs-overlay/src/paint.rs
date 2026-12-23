@@ -693,6 +693,17 @@ impl Session {
                 born_a,
             );
         }
+        if self.discard_armed {
+            toolbar::paint_hint(
+                &mut buf,
+                sw,
+                sh,
+                v,
+                scale,
+                "Drawing not saved  \u{b7}  press Esc to discard",
+                1.0,
+            );
+        }
         // keep the frame loop alive while any fade is still rising — the
         // next about_to_wait coalesces this into one more redraw, which is
         // all the timer a 140ms animation needs
@@ -721,5 +732,9 @@ impl Session {
             }
         }
         let _ = buf.present();
+        if !self.presented {
+            self.presented = true;
+            log::info!("timing: first overlay frame {} ms after spawn", self.born.elapsed().as_millis());
+        }
     }
 }

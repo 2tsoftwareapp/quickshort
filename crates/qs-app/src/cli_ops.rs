@@ -116,7 +116,10 @@ pub fn scroll(args: &[String]) -> Result<()> {
     let delay = secs_flag(args, "--delay")?.unwrap_or(3.0);
     eprintln!("{} (starting in {delay}s)", crate::scroll::HINT);
     std::thread::sleep(std::time::Duration::from_secs_f64(delay));
-    let img = crate::scroll::run(qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32))?;
+    let img = crate::scroll::run(
+        qs_core::Rect::new(n[0], n[1], n[2] as u32, n[3] as u32),
+        &Default::default(),
+    )?;
     let out = match flag(args, "--out") {
         Some(o) => PathBuf::from(o),
         None => {

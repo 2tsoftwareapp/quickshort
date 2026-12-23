@@ -151,6 +151,8 @@ struct Host {
     /// is dropped on Stop/Cancel; the flags live on until the encoder
     /// finishes.
     rec: Option<RecState>,
+    /// set while a scrolling capture runs; the capture hotkey raises it
+    scroll_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Monotonic id for each recording worker — a stale worker's RecDone
     /// (replaced by Restart) must not clear the new run's state.
     next_rec_gen: u64,
@@ -201,6 +203,7 @@ impl Host {
             card: None,
             pins: Vec::new(),
             rec: None,
+            scroll_stop: None,
             next_rec_gen: 0,
             pending_update: None,
             share: None,
@@ -368,8 +371,9 @@ impl Host {
             return;
         };
         if let OverlayEvent::ColorPicked(hex) = &out {
-            actions::copy_text(hex, false);
-            self.toast_done(el, format!("Copied color {hex}"), true);
+            let ok = actions::copy_text(hex, false);
+            let verb = if ok { "Copied" } else { "Could not copy" };
+            self.toast_done(el, format!("{verb} color {hex}"), ok);
             return;
         }
         if let OverlayEvent::Done(sel, action, annots) = out {
@@ -379,7 +383,7 @@ impl Host {
                 #[cfg(not(target_os = "linux"))]
                 match Toast::open(
                     el,
-                    crate::scroll::HINT,
+                    crate::scroll::HINT_RESIDENT,
                     self.cfg.accent_rgb(),
                     &self.cfg.popup_pos,
                     self.proxy.clone(),
@@ -388,10 +392,13 @@ impl Host {
                     Err(e) => log::warn!("toast: {e:#}"),
                 }
                 #[cfg(target_os = "linux")]
-                crate::linux_notify::send(crate::scroll::HINT, true);
+                // quiet: a banner would land in the grabbed pixels
+                crate::linux_notify::send_quiet(crate::scroll::HINT_RESIDENT);
                 let px = self.proxy.clone();
+                let stop = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+                self.scroll_stop = Some(stop.clone());
                 std::thread::spawn(move || {
-                    let res = crate::scroll::run(sel).map_err(|e| e.to_string());
+                    let res = crate::scroll::run(sel, &stop).map_err(|e| e.to_string());
                     let _ = px.send_event(HostEvent::ScrollDone(res, sel));
                 });
                 return;
@@ -747,16 +754,7 @@ impl ApplicationHandler<HostEvent> for Host {
                     warnings.len() - 1
                 )
             };
-            match crate::toast::Toast::open(
-                _el,
-                &msg,
-                self.cfg.accent_rgb(),
-                &self.cfg.popup_pos,
-                self.proxy.clone(),
-            ) {
-                Ok(t) => self.toast = Some(t),
-                Err(e) => log::warn!("config warning toast: {e:#}"),
-            }
+            self.toast_done(_el, msg, false);
         }
     }
 
@@ -777,8 +775,13 @@ impl ApplicationHandler<HostEvent> for Host {
             HostEvent::RevokeDone(res, e) => self.on_revoke_done(el, res, e),
             HostEvent::PinOcr(res) => match res {
                 Ok(t) => {
-                    crate::actions::copy_text(&t, false);
-                    self.toast_done(el, format!("{} characters copied", t.len()), true);
+                    let ok = crate::actions::copy_text(&t, false);
+                    let msg = if ok {
+                        format!("{} characters copied", t.len())
+                    } else {
+                        "Could not copy the text".to_string()
+                    };
+                    self.toast_done(el, msg, ok);
                 }
                 Err(e) => self.toast_done(el, format!("OCR failed: {e}"), false),
             },
@@ -930,16 +933,9 @@ impl ApplicationHandler<HostEvent> for Host {
                     if mic_denied {
                         msg.push_str(" (mic permission denied: System Settings > Privacy & Security > Microphone)");
                     }
-                    match crate::toast::Toast::open(
-                        el,
-                        &msg,
-                        self.cfg.accent_rgb(),
-                        &self.cfg.popup_pos,
-                        self.proxy.clone(),
-                    ) {
-                        Ok(t) => self.toast = Some(t),
-                        Err(e) => log::warn!("audio warning toast: {e:#}"),
-                    }
+                    // Linux: a failure banner is critical and stays up,
+                    // which would put it in the recording
+                    self.toast_done(el, msg, cfg!(target_os = "linux"));
                 }
                 std::thread::spawn(move || {
                     #[cfg(target_os = "macos")]

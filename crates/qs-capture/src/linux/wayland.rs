@@ -207,7 +207,9 @@ impl DamagePoke {
                         let _ = conn.configure_window(w, &ConfigureWindowAux::new().x(x + dx).y(y));
                     }
                     let _ = conn.flush();
-                    std::thread::sleep(std::time::Duration::from_millis(90));
+                    // parked, not asleep: drop() unparks so a finished grab
+                    // never waits out the interval
+                    std::thread::park_timeout(std::time::Duration::from_millis(90));
                 }
                 for &(w, _, _) in &wins {
                     let _ = conn.destroy_window(w);
@@ -230,6 +232,7 @@ impl Drop for DamagePoke {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }

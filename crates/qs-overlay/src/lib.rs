@@ -53,6 +53,12 @@ fn select_hint(copy_key: char) -> String {
         copy_key.to_ascii_uppercase()
     )
 }
+/// A monitor repaints when the selection touches it now, or did last pass.
+fn needs_redraw(prev: Option<Rect>, cur: Rect, vrect: Rect) -> bool {
+    cur.intersection(&vrect).is_some()
+        || prev.is_some_and(|p| p.intersection(&vrect).is_some())
+}
+
 /// Fallback accent — `Prefs::default` and the pixelate preview outline.
 pub(crate) fn accent_default() -> u32 {
     qs_theme::accent()
@@ -229,6 +235,12 @@ impl Overlay {
     pub fn window_event(&mut self, id: WindowId, event: WindowEvent) -> Option<OverlayEvent> {
         self.s.window_event(id, event);
         self.s.outcome()
+    }
+
+    /// Ask before a reset drops this overlay: `false` means strokes are on
+    /// screen and this was the first ask, so keep the overlay.
+    pub fn confirm_discard(&mut self) -> bool {
+        self.s.confirm_discard()
     }
 
     /// Coalesce redraws — call from the host's `about_to_wait`.
@@ -491,6 +503,14 @@ struct Session {
     /// session re-read the emptied state as a spurious Cancelled
     reported: bool,
     dirty: bool,
+    /// a first Esc / repeated capture hotkey asked to throw strokes
+    /// away; the second one does it
+    discard_armed: bool,
+    /// last rect `redraw_dirty` presented — the monitors it left still
+    /// show it until they are redrawn
+    last_preview: Option<Rect>,
+    /// the first-frame timing has been logged
+    presented: bool,
     /// session start — drives the hint/loupe fade-in
     born: std::time::Instant,
     /// first appearance of the toolbar + size bar — drives their fade-in.
@@ -539,6 +559,9 @@ impl Session {
             done: false,
             reported: false,
             dirty: false,
+            discard_armed: false,
+            last_preview: None,
+            presented: false,
             born: std::time::Instant::now(),
             chrome_birth: None,
             wins: Vec::new(),
@@ -709,6 +732,23 @@ impl Session {
             .find(|r| p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom())
             .or_else(|| self.wins.first().map(|w| w.vrect))
             .unwrap_or(self.bounds)
+    }
+
+    /// Anything a cancel would throw away. A grabbed stroke is out of
+    /// `annots` while it moves.
+    fn has_strokes(&self) -> bool {
+        !self.annots.is_empty() || self.active.is_some() || self.grabbed.is_some()
+    }
+
+    /// Whether a cancel may go ahead now. With strokes on screen the first
+    /// ask only arms (and shows the hint); the second one confirms.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.has_strokes() || self.discard_armed {
+            return true;
+        }
+        self.discard_armed = true;
+        self.dirty = true;
+        false
     }
 
     fn finish(&mut self, action: Option<Action>) {
@@ -911,15 +951,16 @@ impl Session {
 
     /// Coalesced dirty pass — during a selection drag only the monitor(s)
     /// touched by the preview rect need a full present.
-    fn redraw_dirty(&self) {
+    fn redraw_dirty(&mut self) {
         let preview = self
             .anchor
             .map(|a| Rect::from_drag(a, self.cursor))
             .or(self.sel);
+        let prev = std::mem::replace(&mut self.last_preview, preview);
         if let Some(r) = preview {
             let mut any = false;
             for w in &self.wins {
-                if r.intersection(&w.vrect).is_some() {
+                if needs_redraw(prev, r, w.vrect) {
                     w.win.request_redraw();
                     any = true;
                 }
@@ -1105,6 +1146,26 @@ mod tests {
         assert_eq!(next_boundary(s, 2), 5);
         assert_eq!(next_boundary(s, s.len()), s.len());
         assert_eq!(prev_boundary(s, 0), 0);
+    }
+
+    #[test]
+    fn a_monitor_the_selection_left_is_repainted_once() {
+        let second = Rect::new(100, 0, 100, 100);
+        let inside = Rect::new(10, 10, 20, 20);
+        let spanning = Rect::new(90, 10, 40, 20);
+        assert!(needs_redraw(Some(spanning), inside, second));
+        assert!(!needs_redraw(Some(inside), inside, second));
+        assert!(!needs_redraw(None, inside, second));
+    }
+
+    #[test]
+    fn strokes_need_two_asks_before_they_are_discarded() {
+        let mut s = Session::default_state();
+        assert!(s.confirm_discard(), "nothing drawn: cancel at once");
+
+        s.annots.push(Annotation::Pixelate(Rect::new(0, 0, 4, 4)));
+        assert!(!s.confirm_discard());
+        assert!(s.confirm_discard());
     }
 
     #[test]

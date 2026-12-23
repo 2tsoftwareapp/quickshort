@@ -3,19 +3,24 @@
 //! the user scrolls, then overlap-stitches the grabs vertically.
 //!
 //! Finish conditions: the content stops moving (three consecutive
-//! identical grabs) or the safety caps (shot count / total time). When a
+//! identical grabs), no scroll starts within about 8 s, the caller asks to
+//! stop, or the safety caps (shot count / total time). When a
 //! grab can't be matched to the previous one — fast scroll past the
 //! frame height, or the page replaced its content — the loop keeps what
 //! it already has rather than emit a broken image.
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(450);
 const MAX_SHOTS: usize = 24;
 const MAX_TIME: Duration = Duration::from_secs(90);
 const IDLE_STOP: u32 = 3;
+/// Polls allowed before the first scroll: the user still has to reach for
+/// the page.
+const FIRST_SCROLL_POLLS: u32 = 18;
 /// Minimum overlap a match may claim — smaller overlaps can't tell a big
 /// scroll from unrelated content.
 const MIN_OVERLAP: usize = 32;
@@ -23,36 +28,54 @@ const MIN_OVERLAP: usize = 32;
 const EPS: f64 = 6.0;
 /// Status hint shown while the guided capture runs.
 pub const HINT: &str = "Scrolling capture — scroll the page; it ends when it stops";
+/// The resident app's hint: there the capture hotkey also ends the run.
+pub const HINT_RESIDENT: &str =
+    "Scrolling capture — scroll the page; it ends when it stops, or on the capture shortcut";
 
 /// Block until the scroll settles, then return the stitched tall image.
-pub fn run(sel: qs_core::Rect) -> Result<RgbaImage> {
+pub fn run(sel: qs_core::Rect, stop: &AtomicBool) -> Result<RgbaImage> {
     let backend = qs_capture::backend()?;
     // One session reused across polls — a fresh portal session each grab
     // would re-prompt for consent on Wayland.
     let mut session = backend.session()?;
-    let mut grab = || -> Result<RgbaImage> {
+    let grab = || -> Result<RgbaImage> {
         let frames = session()?;
         qs_core::stitch(&frames, sel)
             .map(|(i, _)| i)
             .context("selection covers no monitor")
     };
+    collect(grab, stop, POLL)
+}
+
+/// Poll `grab` until the scroll ends and stitch what it saw.
+fn collect(
+    mut grab: impl FnMut() -> Result<RgbaImage>,
+    stop: &AtomicBool,
+    poll: Duration,
+) -> Result<RgbaImage> {
 
     // (image, top offset in the final canvas)
     let mut shots: Vec<(RgbaImage, usize)> = vec![(grab()?, 0)];
     let mut top = 0usize;
     let mut idle = 0u32;
+    let mut waited = 0u32;
     let t0 = Instant::now();
 
-    for _ in 0..MAX_SHOTS - 1 {
-        if t0.elapsed() > MAX_TIME {
-            break;
-        }
-        std::thread::sleep(POLL);
+    while shots.len() < MAX_SHOTS && t0.elapsed() <= MAX_TIME && !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(poll);
         let cur = grab()?;
-        match shift(&shots.last().unwrap().0, &cur) {
+        let moved = shift(&shots.last().unwrap().0, &cur);
+        // never reset: an animated page must not stretch the first wait
+        if shots.len() == 1 && !matches!(moved, Some(dy) if dy > 0) {
+            waited += 1;
+            if waited >= FIRST_SCROLL_POLLS {
+                break;
+            }
+        }
+        match moved {
             Some(0) => {
                 idle += 1;
-                if idle >= IDLE_STOP {
+                if shots.len() > 1 && idle >= IDLE_STOP {
                     break;
                 }
             }
@@ -64,10 +87,7 @@ pub fn run(sel: qs_core::Rect) -> Result<RgbaImage> {
             // the overlay windows are still fading out when the first
             // grab lands (KWin animates the close) — restart from the
             // real content instead of ending on a white frame
-            None if shots.len() == 1 => {
-                shots[0].0 = cur;
-                idle = 0;
-            }
+            None if shots.len() == 1 => shots[0].0 = cur,
             None => break,
         }
     }
@@ -144,6 +164,41 @@ mod tests {
 
     fn crop(src: &RgbaImage, top: u32, h: u32) -> RgbaImage {
         image::imageops::crop_imm(src, 0, top, src.width(), h).to_image()
+    }
+
+    /// Runs `collect` over a page whose scroll position follows `tops`,
+    /// holding the last one.
+    fn replay(tops: &[u32], stop: bool) -> (u32, usize) {
+        let p = page(64, 2000);
+        let mut polls = 0usize;
+        let out = collect(
+            || {
+                let top = tops[polls.min(tops.len() - 1)];
+                polls += 1;
+                Ok(crop(&p, top, 300))
+            },
+            &AtomicBool::new(stop),
+            Duration::ZERO,
+        )
+        .unwrap();
+        (out.height(), polls)
+    }
+
+    #[test]
+    fn a_late_first_scroll_is_still_captured() {
+        let mut tops = vec![100; 10];
+        tops.push(160);
+        assert_eq!(replay(&tops, false).0, 360);
+    }
+
+    #[test]
+    fn a_page_never_scrolled_ends_after_the_first_wait() {
+        assert_eq!(replay(&[100], false), (300, 1 + FIRST_SCROLL_POLLS as usize));
+    }
+
+    #[test]
+    fn stop_keeps_the_first_shot() {
+        assert_eq!(replay(&[100, 160], true), (300, 1));
     }
 
     #[test]

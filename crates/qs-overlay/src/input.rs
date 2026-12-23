@@ -441,7 +441,10 @@ impl Session {
             }
         }
         if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-            self.finish(None);
+            // a held key auto-repeats and would confirm its own discard
+            if !event.repeat && self.confirm_discard() {
+                self.finish(None);
+            }
             return;
         }
         // Copy key before any selection: copy the colour under the
@@ -523,6 +526,29 @@ impl Session {
         let Some(i) = self.wins.iter().position(|w| w.win.id() == id) else {
             return;
         };
+        // any other input means the user carried on: ask again next time.
+        // Modifiers are excluded, they are half of the capture hotkey.
+        let carried_on = match &event {
+            WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+            WindowEvent::KeyboardInput { event, .. } => {
+                event.state == ElementState::Pressed
+                    && !matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Escape
+                                | NamedKey::Shift
+                                | NamedKey::Control
+                                | NamedKey::Alt
+                                | NamedKey::Super
+                        )
+                    )
+            }
+            _ => false,
+        };
+        if carried_on && self.discard_armed {
+            self.discard_armed = false;
+            self.dirty = true;
+        }
         match event {
             WindowEvent::CloseRequested => self.finish(None),
             WindowEvent::RedrawRequested => self.draw(id),
